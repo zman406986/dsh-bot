@@ -1,0 +1,15 @@
+# Dependencies
+node_modules/
+
+# Build output
+lib/
+client/
+*.tsbuildinfo
+
+# Local environment and secrets
+.env
+.env.*
+credentials.json
+credentials*.yml
+*.pem
+*.key
