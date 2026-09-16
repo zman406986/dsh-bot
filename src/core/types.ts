@@ -24,6 +24,24 @@ export interface WorkerRecord {
   title: string;
   status: WorkerStatus;
   startedAtMs: number;
+  toolCallCount: number;
+  transcriptRef: string | null;
+  todoId: string | null;
+}
+
+
+
+
+
+export interface WorkerSummary {
+  workerId: string;
+  parentSessionId: string;
+  streamKey: string;
+  title: string;
+  status: WorkerStatus;
+  startedAtMs: number;
+  elapsedMs: number;
+  toolCallCount: number;
   transcriptRef: string | null;
   todoId: string | null;
 }
@@ -40,6 +58,8 @@ export interface SettledEvent {
   workerId: string;
   status: TerminalWorkerStatus;
   report: string;
+  
+  transcriptRef?: string;
 }
 
 
@@ -48,7 +68,21 @@ export interface SpawnRequest {
   streamKey: string;
   title: string;
   prompt: string;
+  
+  todoId?: string;
 }
+
+
+
+
+
+export type SpawnResult =
+  | { readonly ok: true; readonly workerId: string }
+  | {
+      readonly ok: false;
+      readonly reason: "duplicate-stream-key";
+      readonly detail: string;
+    };
 
 
 
