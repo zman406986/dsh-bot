@@ -14,6 +14,7 @@ import {
   type SteerQueue,
   wrapParentCorrection,
 } from "./steer-queue.js";
+import { createWakeBus, type WakeBus } from "./wake-bus.js";
 import { applyEvent, type WorkerEvent } from "./worker-fsm.js";
 
 
@@ -58,6 +59,13 @@ export interface Multitask {
 
   listWorkers(parentSessionId: string): WorkerSummary[];
   getWorker(workerId: string): WorkerRecord | undefined;
+  
+
+
+
+
+
+  readonly wakeBus: WakeBus;
 }
 
 export function createMultitask(host: DshHost): Multitask {
@@ -65,6 +73,11 @@ export function createMultitask(host: DshHost): Multitask {
   
   const liveByStreamKey = new Map<string, string>();
   const steerQueue: SteerQueue = createSteerQueue();
+  const wakeBus: WakeBus = createWakeBus({
+    onDeliver: (sessionId) => {
+      void host.requestDispatcherWakeup(sessionId);
+    },
+  });
 
   
   function transition(
@@ -97,7 +110,14 @@ export function createMultitask(host: DshHost): Multitask {
     if (event.transcriptRef !== undefined) {
       record.transcriptRef = event.transcriptRef;
     }
-    void host.requestDispatcherWakeup(record.parentSessionId);
+    
+    wakeBus.enqueueWorkerSettled({
+      parentSessionId: record.parentSessionId,
+      workerId: event.workerId,
+      status: event.status,
+      title: record.title,
+      resultText: event.report,
+    });
   });
 
   
@@ -250,6 +270,8 @@ export function createMultitask(host: DshHost): Multitask {
     getWorker(workerId: string): WorkerRecord | undefined {
       return workers.get(workerId);
     },
+
+    wakeBus,
   };
 }
 
