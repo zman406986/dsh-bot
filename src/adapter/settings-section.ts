@@ -26,6 +26,30 @@ export interface SettingsSectionHooksLike<T> {
 }
 
 
+
+
+
+
+
+
+export interface SettingsOwnerScopeLike {
+  get?(): unknown;
+  watch?(onChange: (value: unknown) => void): () => void;
+  update?(value: unknown): unknown;
+  replace?(value: unknown): unknown;
+}
+
+
+export interface SettingsSectionInstallOptions {
+  
+
+
+
+
+  readonly onScope?: (scope: SettingsOwnerScopeLike) => void;
+}
+
+
 export interface SettingsProviderLike {
   installSection(
     owner: unknown,
@@ -33,7 +57,7 @@ export interface SettingsProviderLike {
     schema: unknown,
     entry: unknown,
     hooks: SettingsSectionHooksLike<unknown>,
-  ): void;
+  ): SettingsOwnerScopeLike | void;
 }
 
 
@@ -68,11 +92,12 @@ export function installMultitaskSettingsSection(
   ctx: SettingsInjectContext,
   schema: unknown,
   config: unknown,
+  options?: SettingsSectionInstallOptions,
 ): void {
   ctx.inject(["settings"], (settingsCtx) => {
     const settings = settingsCtx.settings;
     if (settings === undefined) return;
-    settings.installSection(ctx, SETTINGS_NAMESPACE, schema, config, {
+    const scope = settings.installSection(ctx, SETTINGS_NAMESPACE, schema, config, {
       setSource: () => {
         
       },
@@ -80,5 +105,8 @@ export function installMultitaskSettingsSection(
         
       },
     });
+    if (scope !== undefined && options?.onScope !== undefined) {
+      options.onScope(scope);
+    }
   });
 }

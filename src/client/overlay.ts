@@ -19,16 +19,23 @@
 
 
 
+
+
 export const SHELL_OVERLAY_SLOT = "shell.overlay";
 
 
-export const HELLO_ENTRY_ID = "multitask-dispatcher-hello";
+
+
+
+export const ROSTER_ENTRY_ID = "multitask-dispatcher-roster";
 
 
 
 
 
-export const HELLO_OVERLAY_ORDER = 100;
+
+
+export const ROSTER_OVERLAY_ORDER = -10;
 
 
 export const LOCALE_NAMESPACE = "multitask-dispatcher";
@@ -46,11 +53,11 @@ export interface SlotRegistrationOptions {
 }
 
 
-export function helloOverlayRegistration(): SlotRegistrationOptions {
+export function rosterOverlayRegistration(): SlotRegistrationOptions {
   return {
     name: SHELL_OVERLAY_SLOT,
-    id: HELLO_ENTRY_ID,
-    order: HELLO_OVERLAY_ORDER,
+    id: ROSTER_ENTRY_ID,
+    order: ROSTER_OVERLAY_ORDER,
     locale: LOCALE_NAMESPACE,
   };
 }
@@ -59,20 +66,30 @@ export function helloOverlayRegistration(): SlotRegistrationOptions {
 export type LocaleFace = Readonly<Record<string, string>>;
 
 
+export type TranslateFn = (key: string) => string;
+
+
 export interface LocaleDictionary {
   readonly en: LocaleFace;
   readonly zh: LocaleFace;
 }
 
 
+
+
+
+
+
 export const localeDictionary: LocaleDictionary = {
   en: {
-    "panel.title": "Dispatcher",
-    "panel.placeholder": "Panel scaffold — no live worker status yet.",
+    "roster.title": "Workers",
+    "roster.empty": "No workers yet. Ask the dispatcher to start some.",
+    "roster.unavailable": "Worker status is unavailable right now.",
   },
   zh: {
-    "panel.title": "调度器",
-    "panel.placeholder": "面板脚手架 — 暂无实时 worker 状态。",
+    "roster.title": "工作者",
+    "roster.empty": "还没有工作者。让调度器启动一些吧。",
+    "roster.unavailable": "工作者状态暂时不可用。",
   },
 };
 

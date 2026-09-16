@@ -76,6 +76,15 @@ export interface MultitaskOptions {
   readonly access?: MultitaskAccessOptions;
   
   readonly peer?: PeerInboxOptions;
+  
+
+
+
+
+
+
+
+  readonly onRosterChanged?: (parentSessionId: string) => void;
 }
 
 
@@ -254,6 +263,17 @@ export function createMultitask(
   });
 
   
+  function notifyRosterChanged(parentSessionId: string): void {
+    const observer = options?.onRosterChanged;
+    if (observer === undefined) return;
+    try {
+      observer(parentSessionId);
+    } catch {
+      
+    }
+  }
+
+  
   function transition(
     workerId: string,
     event: WorkerEvent,
@@ -269,6 +289,7 @@ export function createMultitask(
         liveByStreamKey.delete(record.streamKey);
       }
     }
+    notifyRosterChanged(record.parentSessionId);
     return next;
   }
 
@@ -407,6 +428,7 @@ export function createMultitask(
       if (durability !== undefined) {
         await Promise.resolve(durability.writeWorkerMarker(toDurableMarker(record)));
       }
+      notifyRosterChanged(request.parentSessionId);
       return { ok: true, workerId };
     },
 
@@ -562,6 +584,9 @@ export function createMultitask(
         };
       const report = runReconcile(sessionId, effectiveWake);
       todoLedger.apply(report.mutations);
+      
+      
+      notifyRosterChanged(sessionId);
       return report;
     },
 
@@ -570,6 +595,7 @@ export function createMultitask(
       if (wake === undefined) return undefined;
       const reconcile = runReconcile(sessionId, wake);
       todoLedger.apply(reconcile.mutations);
+      notifyRosterChanged(sessionId);
       return { wake, reconcile };
     },
 
@@ -640,6 +666,11 @@ export function createMultitask(
           );
         }
         restored.push(record);
+      }
+      
+      
+      if (restored.length > 0) {
+        notifyRosterChanged(parentSessionId);
       }
       return { restored, unknownState };
     },

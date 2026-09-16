@@ -18,14 +18,19 @@
 
 
 
+
+
+
+
 import type { ClientContext } from "./context.js";
 import {
-  helloOverlayRegistration,
   LOCALE_NAMESPACE,
   localeDictionary,
   SHELL_OVERLAY_SLOT,
+  rosterOverlayRegistration,
 } from "./overlay.js";
-import { createHelloPanel } from "./panel.js";
+import { createRosterPanel } from "./panel.js";
+import { createRosterStore, type RosterStore } from "./roster-store.js";
 
 
 export const inject: readonly string[] = ["slots", "locale"];
@@ -34,7 +39,18 @@ export const inject: readonly string[] = ["slots", "locale"];
 
 
 
+
 export function apply(ctx: ClientContext): void {
+  applyClientModule(ctx, createRosterStore());
+}
+
+
+
+
+
+
+
+export function applyClientModule(ctx: ClientContext, store: RosterStore): void {
   
   
   ctx.effect(
@@ -45,10 +61,35 @@ export function apply(ctx: ClientContext): void {
   
   
   
+  
+  ctx.effect(() => {
+    let disposeWatch: (() => void) | undefined;
+    if (typeof ctx.inject !== "function") {
+      store.set({ kind: "channel-missing" });
+      return () => {};
+    }
+    ctx.inject(["settings"], (child) => {
+      const settings = child.settings;
+      if (settings === undefined) {
+        store.set({ kind: "channel-missing" });
+        return;
+      }
+      disposeWatch = settings.watch(LOCALE_NAMESPACE, (value) => {
+        store.applyChannelValue(value);
+      });
+    });
+    return () => {
+      if (disposeWatch !== undefined) disposeWatch();
+    };
+  }, "multitask-dispatcher: roster settings watch");
+
+  
+  
+  
   ctx.slots.inject(SHELL_OVERLAY_SLOT, () => {
     ctx.slots.register(
-      helloOverlayRegistration(),
-      createHelloPanel(ctx.locale.bind(LOCALE_NAMESPACE)),
+      rosterOverlayRegistration(),
+      createRosterPanel(ctx.locale.bind(LOCALE_NAMESPACE), store),
     );
   });
 }

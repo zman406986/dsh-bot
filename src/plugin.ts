@@ -1,5 +1,6 @@
 import z from "@deepseek-ai/schemastery";
 import { createMultitask, type Multitask } from "./core/multitask.js";
+import { projectRosterSnapshot } from "./core/roster-snapshot.js";
 import {
   assemblePeerWakeTurn,
   assembleTurnReminder,
@@ -10,6 +11,7 @@ import {
 import {
   bindDispatcherLifecycle,
   createCordisDshHost,
+  createSettingsRosterChannel,
   createStorageDomainDurability,
   installMultitaskSettingsSection,
   registerDispatcherStartCommand,
@@ -164,7 +166,16 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
 
   
   
-  installMultitaskSettingsSection(ctx, Config, config);
+  
+  
+  
+  
+  
+  
+  const rosterChannel = createSettingsRosterChannel();
+  installMultitaskSettingsSection(ctx, Config, config, {
+    onScope: (scope) => rosterChannel.attach(scope),
+  });
 
   if (!enabled) {
     
@@ -194,8 +205,33 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     ...(accessTimeoutMs !== undefined
       ? { access: { timeoutMs: accessTimeoutMs } }
       : {}),
+    
+    
+    
+    onRosterChanged: (sessionId) => {
+      if (lifecycle.dispatcherSessionId() === sessionId) {
+        publishRosterSnapshot(sessionId);
+      }
+    },
   });
   multitaskRef = multitask;
+
+  
+  
+  
+  
+  
+  
+  
+  const publishRosterSnapshot = (sessionId: string): void => {
+    rosterChannel.publish(
+      projectRosterSnapshot(
+        sessionId,
+        multitask.listWorkers(sessionId),
+        Date.now(),
+      ),
+    );
+  };
 
   
   
@@ -246,7 +282,12 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   const lifecycle = bindDispatcherLifecycle(ctx, host, multitask, {
     policyEnabled: enabled,
-    onActivated: () => activateToolSurface(),
+    onActivated: (sessionId) => {
+      activateToolSurface();
+      
+      
+      publishRosterSnapshot(sessionId);
+    },
     onDeactivated: () => deactivateToolSurface(),
   });
 
