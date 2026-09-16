@@ -1,0 +1,49 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+import type { LocaleDictionary, SlotRegistrationOptions } from "./overlay.js";
+
+
+export interface SlotsServiceLike {
+  
+
+
+
+
+  inject(parent: string, callback: () => unknown): unknown;
+  
+  register(options: SlotRegistrationOptions, component: unknown): unknown;
+}
+
+
+export interface LocaleServiceLike {
+  
+  register(namespace: string, dictionary: LocaleDictionary): unknown;
+  
+  bind(namespace: string): (key: string) => string;
+}
+
+
+export interface ClientEffectContext {
+  effect(execute: () => unknown, label?: string): unknown;
+}
+
+
+export interface ClientContext extends ClientEffectContext {
+  slots: SlotsServiceLike;
+  locale: LocaleServiceLike;
+}
