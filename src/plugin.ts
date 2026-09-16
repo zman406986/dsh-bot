@@ -251,13 +251,15 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
   
+  
+  
+  
   const publishRosterSnapshot = (sessionId: string): void => {
     rosterChannel.publish(
-      projectRosterSnapshot(
-        sessionId,
-        multitask.listWorkers(sessionId),
-        Date.now(),
-      ),
+      projectRosterSnapshot(sessionId, multitask.listWorkers(sessionId), Date.now(), {
+        pendingAccess: multitask.listPendingAccess(sessionId),
+        todos: multitask.listTodos(sessionId),
+      }),
     );
   };
 
