@@ -10,9 +10,11 @@ import {
   bindDispatcherLifecycle,
   createCordisDshHost,
   createStorageDomainDurability,
+  installMultitaskSettingsSection,
   registerDispatcherTools,
   type AdapterContext,
   type CordisDshHost,
+  type SettingsAwareContext,
   type StorageDomainDurability,
 } from "./adapter/index.js";
 import { createWorkerAgentDef } from "./worker/agent-def.js";
@@ -21,7 +23,18 @@ import { createWorkerAgentDef } from "./worker/agent-def.js";
 
 
 
+
+
+
+
+
+
 export const Config = z.object({
+  
+
+
+
+
   enabled: z.boolean().default(true),
 });
 
@@ -51,9 +64,11 @@ export interface PluginConfig {
 
 
 
-type CordisContext = AdapterContext & {
-  effect: (dispose: () => void) => void;
-};
+
+type CordisContext = AdapterContext &
+  SettingsAwareContext & {
+    effect: (dispose: () => void) => void;
+  };
 
 
 
@@ -104,8 +119,25 @@ function composeWakeText(multitask: Multitask, sessionId: string): string | null
 
 
 
+
+
+
+
+
+
+
 export function apply(ctx: CordisContext, config: PluginConfig): void {
-  if (!config.enabled) {
+  
+  
+  const enabled: boolean = Boolean(config.enabled);
+
+  
+  
+  installMultitaskSettingsSection(ctx, Config, config);
+
+  if (!enabled) {
+    
+    
     return;
   }
 
@@ -129,7 +161,7 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
   const lifecycle = bindDispatcherLifecycle(ctx, host, multitask, {
-    policyEnabled: true,
+    policyEnabled: enabled,
   });
 
   
