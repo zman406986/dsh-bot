@@ -94,6 +94,14 @@ export interface CommandDefinitionLike {
   
   readonly name: string;
   readonly description: string;
+  
+
+
+
+  readonly input?: {
+    readonly hint: string;
+    readonly attachments?: boolean;
+  };
   readonly handler: (
     invocation: CommandInvocationLike,
   ) => CommandResultLike | Promise<CommandResultLike>;

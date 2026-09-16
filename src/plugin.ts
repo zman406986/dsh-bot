@@ -15,6 +15,7 @@ import {
   createStorageDomainDurability,
   installMultitaskSettingsSection,
   registerDispatcherStartCommand,
+  registerDispatcherSteerCommand,
   registerDispatcherTools,
   resolveExecSessionId,
   type AdapterContext,
@@ -298,6 +299,17 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     activate: (agent) => lifecycle.activate(agent),
   });
   ctx.effect(disposeCommand);
+
+  
+  
+  
+  
+  const disposeSteerCommand = registerDispatcherSteerCommand({
+    ctx,
+    activeSessionId: () => lifecycle.dispatcherSessionId(),
+    steer: (workerId, message) => multitask.steerWorker(workerId, message),
+  });
+  ctx.effect(disposeSteerCommand);
 
   
   
