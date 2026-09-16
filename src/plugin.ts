@@ -10,6 +10,7 @@ import {
 } from "./core/policy/assembler.js";
 import {
   bindDispatcherLifecycle,
+  createAccessPromptPump,
   createCordisDshHost,
   createSettingsRosterChannel,
   createStorageDomainDurability,
@@ -62,6 +63,8 @@ export const name = "multitask-dispatcher";
 
 
 
+
+
 export const inject: string[] = [
   "subagents",
   "agents",
@@ -69,6 +72,7 @@ export const inject: string[] = [
   "storageDomain",
   "tools",
   "commands",
+  "userQuestions",
 ];
 
 export interface PluginConfig {
@@ -91,7 +95,15 @@ type CordisContext = AdapterContext &
 
 
 
-function composeWakeText(multitask: Multitask, sessionId: string): string | null {
+
+
+
+
+function composeWakeText(
+  multitask: Multitask,
+  sessionId: string,
+  suppressPromptedAccessAsk?: (requestId: string) => boolean,
+): string | null {
   const drained = multitask.drainWake(sessionId);
   if (drained === undefined) return null;
 
@@ -132,13 +144,24 @@ function composeWakeText(multitask: Multitask, sessionId: string): string | null
     seen.add(todo.workerId);
   }
 
-  if (notices.length === 0 && (drained.wake.accessRequests ?? []).length === 0 && (drained.wake.accessNotices ?? []).length === 0) {
+  
+  
+  
+  const accessRequests = (drained.wake.accessRequests ?? []).filter(
+    (request) => suppressPromptedAccessAsk?.(request.requestId) !== true,
+  );
+
+  if (
+    notices.length === 0 &&
+    accessRequests.length === 0 &&
+    (drained.wake.accessNotices ?? []).length === 0
+  ) {
     return null;
   }
 
   const reminder = assembleTurnReminder(multitask.listTodos(sessionId));
   const wake = assembleWakeTurn(notices, {
-    requests: drained.wake.accessRequests ?? [],
+    requests: accessRequests,
     resolved: drained.wake.accessNotices ?? [],
   });
   return `${reminder}\n\n${wake}`;
@@ -194,7 +217,11 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     workerAgentDef: createWorkerAgentDef(),
     composeWakeText: (sessionId) => {
       if (multitaskRef === null) return null;
-      return composeWakeText(multitaskRef, sessionId);
+      
+      
+      return composeWakeText(multitaskRef, sessionId, (requestId) =>
+        accessPrompts.suppressesConversational(requestId),
+      );
     },
   });
   const accessTimeoutMs =
@@ -233,6 +260,41 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       ),
     );
   };
+
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  const accessPrompts = createAccessPromptPump({
+    ...(ctx.userQuestions !== undefined
+      ? { userQuestions: ctx.userQuestions }
+      : {}),
+    isActive: () => lifecycle.dispatcherSessionId() !== null,
+    getAgent: () => host.parentAgent ?? undefined,
+    listPending: () => {
+      const sessionId = lifecycle.dispatcherSessionId();
+      if (sessionId === null) return [];
+      return multitask.listPendingAccess(sessionId);
+    },
+    resolve: (workerId, decision) => multitask.resolveAccess(workerId, decision),
+    requeueConversational: (ticket) => {
+      
+      
+      multitask.wakeBus.enqueueAccessRequest({
+        parentSessionId: ticket.parentSessionId,
+        workerId: ticket.workerId,
+        requestId: ticket.requestId,
+        title: multitask.getWorker(ticket.workerId)?.title ?? ticket.workerId,
+        body: ticket.body,
+      });
+    },
+  });
 
   
   
@@ -288,8 +350,17 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       
       publishRosterSnapshot(sessionId);
+      
+      
+      accessPrompts.sync();
     },
-    onDeactivated: () => deactivateToolSurface(),
+    onDeactivated: () => {
+      deactivateToolSurface();
+      
+      
+      
+      accessPrompts.reset();
+    },
   });
 
   
@@ -314,9 +385,21 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
   
+  
+  
+  host.onAccessRequest(() => {
+    accessPrompts.sync();
+  });
+
+  
+  
+  
   ctx.effect(() => {
     lifecycle.unbind();
     deactivateToolSurface();
+    
+    
+    accessPrompts.reset();
     host.dispose();
     void markers.dispose();
   });

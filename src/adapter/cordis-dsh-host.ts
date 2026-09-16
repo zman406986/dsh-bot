@@ -1,6 +1,7 @@
 import type { DshHost } from "../core/dsh-host.js";
 import type { DurabilityPort } from "../core/durability.js";
 import type { AccessRequestEvent } from "../core/access-types.js";
+import type { UserQuestionsLike } from "./access-prompt.js";
 import type { SettledEvent, SpawnOptions, TerminalWorkerStatus } from "../core/types.js";
 import { assembleWorkerPrompt } from "../worker/prompt.js";
 import {
@@ -130,6 +131,13 @@ export interface AdapterContext {
 
 
   commands?: CommandsLike;
+  
+
+
+
+
+
+  userQuestions?: UserQuestionsLike;
   subagents: {
     startContinuable(spec: ContinuableStartSpecLike): Promise<ContinuableStartLike>;
     interrupt(targetSessionId: unknown, authority: unknown): void;
