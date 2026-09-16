@@ -1,10 +1,11 @@
 import type { DshHost } from "./dsh-host.js";
 import {
-  isTerminalStatus,
   type SpawnRequest,
   type WorkerRecord,
   type WorkerStatus,
 } from "./types.js";
+import { applyEvent, type WorkerEvent } from "./worker-fsm.js";
+
 
 
 
@@ -15,6 +16,12 @@ export interface Multitask {
   spawnWorker(request: SpawnRequest): Promise<string>;
   
   abortWorker(workerId: string): Promise<void>;
+  
+  noteTurnStarted(workerId: string): void;
+  
+  noteSteerReceived(workerId: string): void;
+  
+  noteSteerInjected(workerId: string): void;
   listWorkers(parentSessionId: string): WorkerRecord[];
   getWorker(workerId: string): WorkerRecord | undefined;
 }
@@ -22,12 +29,28 @@ export interface Multitask {
 export function createMultitask(host: DshHost): Multitask {
   const workers = new Map<string, WorkerRecord>();
 
+  
+  function transition(
+    workerId: string,
+    event: WorkerEvent,
+  ): WorkerStatus | undefined {
+    const record = workers.get(workerId);
+    if (record === undefined) return undefined;
+    const next = applyEvent(record.status, event);
+    if (next === null) return undefined;
+    record.status = next;
+    return next;
+  }
+
   host.onWorkerSettled((event) => {
+    const next = transition(event.workerId, {
+      type: "settled",
+      status: event.status,
+    });
+    
+    if (next === undefined) return;
     const record = workers.get(event.workerId);
     if (record === undefined) return;
-    
-    if (isTerminalStatus(record.status)) return;
-    record.status = event.status;
     void host.requestDispatcherWakeup(record.parentSessionId);
   });
 
@@ -57,11 +80,25 @@ export function createMultitask(host: DshHost): Multitask {
       if (record === undefined) {
         throw new Error(`unknown worker: ${workerId}`);
       }
-      if (isTerminalStatus(record.status)) {
+      const next = transition(workerId, { type: "aborted" });
+      if (next === undefined) {
+        
         return;
       }
+      
       await host.interruptWorker(workerId);
-      record.status = "aborted";
+    },
+
+    noteTurnStarted(workerId: string): void {
+      transition(workerId, { type: "turn-started" });
+    },
+
+    noteSteerReceived(workerId: string): void {
+      transition(workerId, { type: "steer-received" });
+    },
+
+    noteSteerInjected(workerId: string): void {
+      transition(workerId, { type: "steer-injected" });
     },
 
     listWorkers(parentSessionId: string): WorkerRecord[] {
