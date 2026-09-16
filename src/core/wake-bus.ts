@@ -2,6 +2,7 @@ import type {
   AccessNotice,
   AccessRequestNotice,
 } from "./access-types.js";
+import type { PeerNotice } from "./peer-types.js";
 import type { TerminalWorkerStatus } from "./types.js";
 
 
@@ -29,6 +30,13 @@ export const WAKE_SOURCES: readonly WakeSource[] = [
 ] as const;
 
 
+
+
+
+
+export type TurnOwner = "user" | "peer" | "worker-settled";
+
+
 export interface SettledWorkerNotice {
   readonly workerId: string;
   readonly status: TerminalWorkerStatus;
@@ -45,6 +53,11 @@ export interface WakeEvent {
   readonly accessRequests?: readonly AccessRequestNotice[];
   
   readonly accessNotices?: readonly AccessNotice[];
+  
+
+
+
+  readonly peerMessages?: readonly PeerNotice[];
 }
 
 export interface EnqueueSettledInput {
@@ -68,6 +81,19 @@ export interface EnqueueAccessNoticeInput {
   notice: AccessNotice;
 }
 
+export interface EnqueuePeerInput {
+  readonly sessionId: string;
+  readonly notice: PeerNotice;
+  
+  readonly effectivePriority: boolean;
+}
+
+
+
+
+
+
+
 
 
 
@@ -89,9 +115,19 @@ export interface WakeBus {
   
   enqueueAccessNotice(input: EnqueueAccessNoticeInput): void;
   
+
+
+
+
+  enqueuePeer(input: EnqueuePeerInput): void;
+  
   enqueueUserWake(sessionId: string): void;
   
-  noteTurnStarted(sessionId: string): void;
+
+
+
+
+  noteTurnStarted(sessionId: string, owner?: TurnOwner): void;
   
   noteTurnEnded(sessionId: string): void;
   
@@ -100,10 +136,19 @@ export interface WakeBus {
   peek(sessionId: string): WakeEvent | undefined;
   
   isBusy(sessionId: string): boolean;
+  
+  getTurnOwner(sessionId: string): TurnOwner | null;
 }
 
 interface SessionWakeState {
   busy: boolean;
+  
+  currentTurn: TurnOwner | null;
+  
+
+
+
+  pendingOwner: TurnOwner | null;
   
   pending: SettledWorkerNotice[];
   
@@ -111,18 +156,34 @@ interface SessionWakeState {
   
   pendingAccessNotices: AccessNotice[];
   
+  priorityPeers: PeerNotice[];
+  
+  normalPeers: PeerNotice[];
+  
   ready: WakeEvent | null;
 }
 
 export interface WakeBusOptions {
   
   onDeliver: (sessionId: string) => void;
+  
+
+
+
+
+  onInterrupt?: (sessionId: string) => void;
+  
+  onDrain?: (event: WakeEvent) => void;
 }
 
 function isBackground(source: WakeSource): boolean {
   return (
     source === "worker-settled" || source === "worker-access-request"
   );
+}
+
+function isNonUser(source: WakeSource): boolean {
+  return isBackground(source) || source === "peer";
 }
 
 function sourceFor(
@@ -137,8 +198,14 @@ function sourceFor(
   return "worker-settled";
 }
 
+function ownerForSource(source: WakeSource): TurnOwner {
+  if (source === "peer") return "peer";
+  if (source === "user") return "user";
+  return "worker-settled";
+}
+
 export function createWakeBus(options: WakeBusOptions): WakeBus {
-  const { onDeliver } = options;
+  const { onDeliver, onInterrupt, onDrain } = options;
   const sessions = new Map<string, SessionWakeState>();
 
   function ensure(sessionId: string): SessionWakeState {
@@ -146,9 +213,13 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
     if (state === undefined) {
       state = {
         busy: false,
+        currentTurn: null,
+        pendingOwner: null,
         pending: [],
         pendingAccessRequests: [],
         pendingAccessNotices: [],
+        priorityPeers: [],
+        normalPeers: [],
         ready: null,
       };
       sessions.set(sessionId, state);
@@ -169,14 +240,99 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
     state.pending = [];
     state.pendingAccessRequests = [];
     state.pendingAccessNotices = [];
+    const source = sourceFor(settledWorkers, accessRequests, accessNotices);
     state.ready = {
       sessionId,
-      source: sourceFor(settledWorkers, accessRequests, accessNotices),
+      source,
       settledWorkers,
       accessRequests,
       accessNotices,
     };
+    state.pendingOwner = ownerForSource(source);
     onDeliver(sessionId);
+  }
+
+  
+  function makePeerWake(
+    sessionId: string,
+    peerMessages: readonly PeerNotice[],
+  ): WakeEvent {
+    return {
+      sessionId,
+      source: "peer",
+      settledWorkers: [],
+      accessRequests: [],
+      accessNotices: [],
+      peerMessages,
+    };
+  }
+
+  
+
+
+
+  function tryFlush(sessionId: string, state: SessionWakeState): void {
+    if (state.ready !== null) return;
+    if (state.priorityPeers.length > 0) {
+      const peerMessages = state.priorityPeers;
+      state.priorityPeers = [];
+      state.ready = makePeerWake(sessionId, peerMessages);
+      state.pendingOwner = "peer";
+      onDeliver(sessionId);
+      return;
+    }
+    if (state.normalPeers.length > 0) {
+      const peerMessages = state.normalPeers;
+      state.normalPeers = [];
+      state.ready = makePeerWake(sessionId, peerMessages);
+      state.pendingOwner = "peer";
+      onDeliver(sessionId);
+      return;
+    }
+    flushBackground(sessionId, state);
+  }
+
+  
+
+
+
+
+  function reclaimReadyNonUser(state: SessionWakeState): void {
+    if (state.ready === null || state.ready.source === "user") return;
+    if (state.ready.source === "peer") {
+      const msgs = state.ready.peerMessages ?? [];
+      const toPriority: PeerNotice[] = [];
+      const toNormal: PeerNotice[] = [];
+      for (const msg of msgs) {
+        if (msg.priority) toPriority.push(msg);
+        else toNormal.push(msg);
+      }
+      state.priorityPeers.unshift(...toPriority);
+      state.normalPeers.unshift(...toNormal);
+    } else {
+      state.pending.unshift(...state.ready.settledWorkers);
+      state.pendingAccessRequests.unshift(
+        ...(state.ready.accessRequests ?? []),
+      );
+      state.pendingAccessNotices.unshift(...(state.ready.accessNotices ?? []));
+    }
+    state.ready = null;
+  }
+
+  
+
+
+
+  function becomeReadyPriorityPeer(
+    sessionId: string,
+    state: SessionWakeState,
+    notice: PeerNotice,
+  ): void {
+    reclaimReadyNonUser(state);
+    const peerMessages = [notice, ...state.priorityPeers];
+    state.priorityPeers = [];
+    state.ready = makePeerWake(sessionId, peerMessages);
+    state.pendingOwner = "peer";
   }
 
   return {
@@ -188,6 +344,7 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
         title: input.title,
         resultText: input.resultText,
       };
+      
       
       if (state.ready !== null && isBackground(state.ready.source)) {
         state.ready = {
@@ -246,15 +403,68 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
       }
     },
 
+    enqueuePeer(input: EnqueuePeerInput): void {
+      const state = ensure(input.sessionId);
+      const { notice, effectivePriority } = input;
+
+      
+      const turnIsUser =
+        state.busy &&
+        (state.currentTurn === null || state.currentTurn === "user");
+
+      if (turnIsUser) {
+        if (effectivePriority) state.priorityPeers.push(notice);
+        else state.normalPeers.push(notice);
+        return;
+      }
+
+      
+      if (
+        state.busy &&
+        (state.currentTurn === "worker-settled" ||
+          state.currentTurn === "peer")
+      ) {
+        if (effectivePriority) {
+          becomeReadyPriorityPeer(input.sessionId, state, notice);
+          onInterrupt?.(input.sessionId);
+          onDeliver(input.sessionId);
+        } else {
+          state.normalPeers.push(notice);
+        }
+        return;
+      }
+
+      
+      if (state.ready !== null && state.ready.source === "user") {
+        if (effectivePriority) state.priorityPeers.push(notice);
+        else state.normalPeers.push(notice);
+        return;
+      }
+
+      
+      if (state.ready !== null) {
+        if (effectivePriority) {
+          becomeReadyPriorityPeer(input.sessionId, state, notice);
+          
+          
+          onDeliver(input.sessionId);
+        } else {
+          
+          state.normalPeers.push(notice);
+        }
+        return;
+      }
+
+      
+      if (effectivePriority) state.priorityPeers.push(notice);
+      else state.normalPeers.push(notice);
+      tryFlush(input.sessionId, state);
+    },
+
     enqueueUserWake(sessionId: string): void {
       const state = ensure(sessionId);
       
-      if (state.ready !== null && isBackground(state.ready.source)) {
-        state.pending.unshift(...state.ready.settledWorkers);
-        state.pendingAccessRequests.unshift(...(state.ready.accessRequests ?? []));
-        state.pendingAccessNotices.unshift(...(state.ready.accessNotices ?? []));
-        state.ready = null;
-      }
+      reclaimReadyNonUser(state);
       
       state.ready = {
         sessionId,
@@ -263,21 +473,28 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
         accessRequests: [],
         accessNotices: [],
       };
+      state.pendingOwner = "user";
     },
 
-    noteTurnStarted(sessionId: string): void {
-      ensure(sessionId).busy = true;
+    noteTurnStarted(sessionId: string, owner?: TurnOwner): void {
+      const state = ensure(sessionId);
+      state.busy = true;
+      
+      
+      state.currentTurn = owner ?? state.pendingOwner ?? "user";
+      state.pendingOwner = null;
     },
 
     noteTurnEnded(sessionId: string): void {
       const state = ensure(sessionId);
       state.busy = false;
+      state.currentTurn = null;
       
       if (state.ready !== null && state.ready.source === "user") {
         return;
       }
       if (state.ready === null) {
-        flushBackground(sessionId, state);
+        tryFlush(sessionId, state);
       }
     },
 
@@ -286,6 +503,7 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
       if (state === undefined || state.ready === null) return undefined;
       const event = state.ready;
       state.ready = null;
+      onDrain?.(event);
       return event;
     },
 
@@ -295,6 +513,10 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
 
     isBusy(sessionId: string): boolean {
       return sessions.get(sessionId)?.busy ?? false;
+    },
+
+    getTurnOwner(sessionId: string): TurnOwner | null {
+      return sessions.get(sessionId)?.currentTurn ?? null;
     },
   };
 }

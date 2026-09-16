@@ -22,6 +22,16 @@ import {
   wrapParentCorrection,
 } from "./steer-queue.js";
 import { createWakeBus, type WakeBus, type WakeEvent } from "./wake-bus.js";
+import {
+  createPeerInbox,
+  type PeerInbox,
+  type PeerInboxOptions,
+} from "./peer-inbox.js";
+import type { PeerEnvelope, PeerSendAck } from "./peer-types.js";
+import {
+  effectivePeerPriority,
+  toPeerNotice,
+} from "./peer-types.js";
 import { applyEvent, type WorkerEvent } from "./worker-fsm.js";
 import {
   createTodoLedger,
@@ -64,6 +74,8 @@ export interface MultitaskOptions {
   readonly durability?: DurabilityPort;
   
   readonly access?: MultitaskAccessOptions;
+  
+  readonly peer?: PeerInboxOptions;
 }
 
 
@@ -154,6 +166,18 @@ export interface Multitask {
 
   readonly wakeBus: WakeBus;
   
+
+
+
+
+  sendPeer(sessionId: string, envelope: PeerEnvelope): PeerSendAck;
+  
+  listPendingPeers(sessionId: string): readonly PeerEnvelope[];
+  
+
+
+  readonly peerInbox: PeerInbox;
+  
   readonly todos: TodoLedger;
   
 
@@ -177,9 +201,25 @@ export function createMultitask(
   const liveByStreamKey = new Map<string, string>();
   const steerQueue: SteerQueue = createSteerQueue();
   const todoLedger: TodoLedger = createTodoLedger();
+  const peerInbox: PeerInbox = createPeerInbox(options?.peer);
   const wakeBus: WakeBus = createWakeBus({
     onDeliver: (sessionId) => {
       void host.requestDispatcherWakeup(sessionId);
+    },
+    onInterrupt: (sessionId) => {
+      
+      
+      if (typeof host.requestDispatcherInterrupt === "function") {
+        void host.requestDispatcherInterrupt(sessionId);
+      }
+    },
+    onDrain: (event) => {
+      
+      
+      if (event.source !== "peer" || event.peerMessages === undefined) return;
+      for (const notice of event.peerMessages) {
+        peerInbox.markDelivered(event.sessionId, notice.messageId);
+      }
     },
   });
   const accessPolicy: AccessPolicyTable = createAccessPolicyTable();
@@ -606,6 +646,26 @@ export function createMultitask(
 
     wakeBus,
     todos: todoLedger,
+    sendPeer(sessionId: string, envelope: PeerEnvelope): PeerSendAck {
+      const result = peerInbox.send(sessionId, envelope);
+      if (!result.ack.ok || !result.appended) {
+        
+        return result.ack;
+      }
+      
+      
+      const priority = effectivePeerPriority(envelope);
+      wakeBus.enqueuePeer({
+        sessionId,
+        notice: toPeerNotice(envelope, priority),
+        effectivePriority: priority,
+      });
+      return result.ack;
+    },
+    listPendingPeers(sessionId: string): readonly PeerEnvelope[] {
+      return peerInbox.listPending(sessionId);
+    },
+    peerInbox,
     resolveAccess(workerId: string, decision: AccessDecision): boolean {
       return accessRelay.resolve(workerId, decision);
     },
@@ -620,6 +680,10 @@ export type {
   AccessDecision,
   AccessTicket,
   CreateTodoInput,
+  PeerEnvelope,
+  PeerInbox,
+  PeerInboxOptions,
+  PeerSendAck,
   ReconcileReport,
   SpawnRequest,
   SpawnResult,

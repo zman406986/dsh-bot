@@ -425,6 +425,16 @@ export function createCordisDshHost(
       agent.followup(wakeUserMessage(text ?? undefined));
     },
 
+    
+
+
+
+
+
+    async requestDispatcherInterrupt(_sessionId: string): Promise<void> {
+      return;
+    },
+
     dispose(): void {
       offSubagentEnd();
       for (const controller of spawnControllers.values()) {

@@ -29,6 +29,13 @@ export interface DshHost {
 
 
 
+
+
+  requestDispatcherInterrupt?(sessionId: string): Promise<void>;
+  
+
+
+
   onAccessRequest(cb: (event: AccessRequestEvent) => void): void;
   
 
