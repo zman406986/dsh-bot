@@ -24,11 +24,27 @@ import {
   type TodoItem,
   type TodoLedger,
 } from "./todo-reconciler.js";
+import {
+  toDurableMarker,
+  type DurabilityPort,
+  type RebuildReport,
+  type UnknownStateWorker,
+} from "./durability.js";
 
 
 export interface DrainedWake {
   readonly wake: WakeEvent;
   readonly reconcile: ReconcileReport;
+}
+
+
+export interface MultitaskOptions {
+  
+
+
+
+
+  readonly durability?: DurabilityPort;
 }
 
 
@@ -108,12 +124,25 @@ export interface Multitask {
 
 
 
+
+
+  rebuildFromDurability(parentSessionId: string): Promise<RebuildReport>;
+  
+
+
+
+
+
   readonly wakeBus: WakeBus;
   
   readonly todos: TodoLedger;
 }
 
-export function createMultitask(host: DshHost): Multitask {
+export function createMultitask(
+  host: DshHost,
+  options?: MultitaskOptions,
+): Multitask {
+  const durability = options?.durability;
   const workers = new Map<string, WorkerRecord>();
   
   const liveByStreamKey = new Map<string, string>();
@@ -190,8 +219,14 @@ export function createMultitask(host: DshHost): Multitask {
       record.transcriptRef = event.transcriptRef;
     }
     
+    
     if (event.status === "aborted") {
       cancelLinkedTodo(record);
+      void durability?.deleteWorkerMarker(record.workerId);
+    } else if (durability !== undefined) {
+      
+      
+      void Promise.resolve(durability.writeWorkerMarker(toDurableMarker(record)));
     }
     
     
@@ -254,6 +289,12 @@ export function createMultitask(host: DshHost): Multitask {
           request.streamKey,
         );
       }
+      
+      
+      
+      if (durability !== undefined) {
+        await Promise.resolve(durability.writeWorkerMarker(toDurableMarker(record)));
+      }
       return { ok: true, workerId };
     },
 
@@ -285,6 +326,8 @@ export function createMultitask(host: DshHost): Multitask {
       steerQueue.clear(workerId);
       
       cancelLinkedTodo(record);
+      
+      void durability?.deleteWorkerMarker(workerId);
       
       
       await host.interruptWorker(workerId);
@@ -381,7 +424,16 @@ export function createMultitask(host: DshHost): Multitask {
     },
 
     markDelivered(todoId: string): boolean {
-      return todoLedger.markDelivered(todoId);
+      const ok = todoLedger.markDelivered(todoId);
+      if (!ok) return false;
+      
+      if (durability !== undefined) {
+        const workerId = todoLedger.get(todoId)?.workerId;
+        if (workerId != null) {
+          void durability.deleteWorkerMarker(workerId);
+        }
+      }
+      return true;
     },
 
     reconcileTodos(sessionId: string, wake?: WakeEvent): ReconcileReport {
@@ -405,6 +457,77 @@ export function createMultitask(host: DshHost): Multitask {
       return { wake, reconcile };
     },
 
+    async rebuildFromDurability(
+      parentSessionId: string,
+    ): Promise<RebuildReport> {
+      const restored: WorkerRecord[] = [];
+      const unknownState: UnknownStateWorker[] = [];
+      if (durability === undefined) {
+        return { restored, unknownState };
+      }
+      const markers = await Promise.resolve(
+        durability.readWorkerMarkers(parentSessionId),
+      );
+      for (const marker of markers) {
+        
+        if (workers.has(marker.workerId)) continue;
+        if (!isTerminalStatus(marker.status)) {
+          
+          
+          
+          
+          unknownState.push({
+            workerId: marker.workerId,
+            parentSessionId: marker.parentSessionId,
+            streamKey: marker.streamKey,
+            title: marker.title,
+            lastKnownStatus: marker.status,
+            transcriptRef: marker.transcriptRef ?? marker.workerId,
+            todoId: marker.todoId,
+          });
+          continue;
+        }
+        
+        
+        const record: WorkerRecord = {
+          workerId: marker.workerId,
+          parentSessionId: marker.parentSessionId,
+          streamKey: marker.streamKey,
+          title: marker.title,
+          status: marker.status,
+          startedAtMs: marker.startedAtMs,
+          toolCallCount: 0,
+          transcriptRef: marker.transcriptRef,
+          todoId: marker.todoId,
+        };
+        workers.set(record.workerId, record);
+        
+        
+        
+        if (
+          marker.status !== "aborted" &&
+          marker.todoId !== null &&
+          todoLedger.get(marker.todoId) === undefined
+        ) {
+          todoLedger.create({
+            sessionId: marker.parentSessionId,
+            id: marker.todoId,
+            title: marker.title,
+            status: "in_progress",
+            streamKey: marker.streamKey,
+            nowMs: marker.updatedAtMs,
+          });
+          todoLedger.linkWorker(
+            marker.todoId,
+            marker.workerId,
+            marker.streamKey,
+          );
+        }
+        restored.push(record);
+      }
+      return { restored, unknownState };
+    },
+
     wakeBus,
     todos: todoLedger,
   };
@@ -423,3 +546,4 @@ export type {
   WorkerStatus,
   WorkerSummary,
 };
+export type { DurabilityPort, RebuildReport };
