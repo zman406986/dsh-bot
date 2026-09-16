@@ -11,6 +11,11 @@
 
 
 
+
+
+
+
+
 export const SETTINGS_NAMESPACE = "multitask-dispatcher";
 
 
@@ -40,6 +45,18 @@ export interface SettingsAwareContext {
 
 
 
+export interface SettingsInjectContext {
+  inject(
+    services: readonly string[],
+    callback: (child: SettingsAwareContext) => void,
+  ): unknown;
+}
+
+
+
+
+
+
 
 
 
@@ -48,18 +65,20 @@ export interface SettingsAwareContext {
 
 
 export function installMultitaskSettingsSection(
-  ctx: SettingsAwareContext,
+  ctx: SettingsInjectContext,
   schema: unknown,
   config: unknown,
 ): void {
-  const settings = ctx.settings;
-  if (settings === undefined) return;
-  settings.installSection(ctx, SETTINGS_NAMESPACE, schema, config, {
-    setSource: () => {
-      
-    },
-    onChange: () => {
-      
-    },
+  ctx.inject(["settings"], (settingsCtx) => {
+    const settings = settingsCtx.settings;
+    if (settings === undefined) return;
+    settings.installSection(ctx, SETTINGS_NAMESPACE, schema, config, {
+      setSource: () => {
+        
+      },
+      onChange: () => {
+        
+      },
+    });
   });
 }
