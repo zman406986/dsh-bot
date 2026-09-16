@@ -51,6 +51,11 @@ export interface SpawnOptions {
   parentSessionId: string;
   streamKey: string;
   title: string;
+  
+
+
+
+  credentialNames?: readonly string[];
 }
 
 
@@ -70,6 +75,8 @@ export interface SpawnRequest {
   prompt: string;
   
   todoId?: string;
+  
+  credentialNames?: readonly string[];
 }
 
 

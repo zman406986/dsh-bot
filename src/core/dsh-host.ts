@@ -1,3 +1,4 @@
+import type { AccessRequestEvent } from "./access-types.js";
 import type { SettledEvent, SpawnOptions } from "./types.js";
 
 
@@ -24,4 +25,17 @@ export interface DshHost {
   onStepBoundary(cb: (workerId: string) => void | Promise<void>): void;
   
   requestDispatcherWakeup(sessionId: string): Promise<void>;
+  
+
+
+
+  onAccessRequest(cb: (event: AccessRequestEvent) => void): void;
+  
+
+
+
+  resolveCredential?(
+    credentialName: string,
+  ): Promise<{ value: string; source: string } | undefined>;
 }
+

@@ -1,4 +1,9 @@
+import type {
+  AccessNotice,
+  AccessRequestNotice,
+} from "./access-types.js";
 import type { TerminalWorkerStatus } from "./types.js";
+
 
 
 
@@ -8,6 +13,7 @@ import type { TerminalWorkerStatus } from "./types.js";
 export type WakeSource =
   | "user"
   | "worker-settled"
+  | "worker-access-request"
   | "peer"
   | "timer"
   | "external-event";
@@ -16,6 +22,7 @@ export type WakeSource =
 export const WAKE_SOURCES: readonly WakeSource[] = [
   "user",
   "worker-settled",
+  "worker-access-request",
   "peer",
   "timer",
   "external-event",
@@ -34,6 +41,10 @@ export interface WakeEvent {
   readonly sessionId: string;
   readonly source: WakeSource;
   readonly settledWorkers: readonly SettledWorkerNotice[];
+  
+  readonly accessRequests?: readonly AccessRequestNotice[];
+  
+  readonly accessNotices?: readonly AccessNotice[];
 }
 
 export interface EnqueueSettledInput {
@@ -42,6 +53,19 @@ export interface EnqueueSettledInput {
   status: TerminalWorkerStatus;
   title: string;
   resultText: string;
+}
+
+export interface EnqueueAccessRequestInput {
+  parentSessionId: string;
+  workerId: string;
+  requestId: string;
+  title: string;
+  body: AccessRequestNotice["body"];
+}
+
+export interface EnqueueAccessNoticeInput {
+  parentSessionId: string;
+  notice: AccessNotice;
 }
 
 
@@ -61,6 +85,10 @@ export interface WakeBus {
   
   enqueueWorkerSettled(input: EnqueueSettledInput): void;
   
+  enqueueAccessRequest(input: EnqueueAccessRequestInput): void;
+  
+  enqueueAccessNotice(input: EnqueueAccessNoticeInput): void;
+  
   enqueueUserWake(sessionId: string): void;
   
   noteTurnStarted(sessionId: string): void;
@@ -79,12 +107,34 @@ interface SessionWakeState {
   
   pending: SettledWorkerNotice[];
   
+  pendingAccessRequests: AccessRequestNotice[];
+  
+  pendingAccessNotices: AccessNotice[];
+  
   ready: WakeEvent | null;
 }
 
 export interface WakeBusOptions {
   
   onDeliver: (sessionId: string) => void;
+}
+
+function isBackground(source: WakeSource): boolean {
+  return (
+    source === "worker-settled" || source === "worker-access-request"
+  );
+}
+
+function sourceFor(
+  settled: readonly SettledWorkerNotice[],
+  accessRequests: readonly AccessRequestNotice[],
+  accessNotices: readonly AccessNotice[],
+): WakeSource {
+  if (settled.length > 0) return "worker-settled";
+  if (accessRequests.length > 0 || accessNotices.length > 0) {
+    return "worker-access-request";
+  }
+  return "worker-settled";
 }
 
 export function createWakeBus(options: WakeBusOptions): WakeBus {
@@ -94,7 +144,13 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
   function ensure(sessionId: string): SessionWakeState {
     let state = sessions.get(sessionId);
     if (state === undefined) {
-      state = { busy: false, pending: [], ready: null };
+      state = {
+        busy: false,
+        pending: [],
+        pendingAccessRequests: [],
+        pendingAccessNotices: [],
+        ready: null,
+      };
       sessions.set(sessionId, state);
     }
     return state;
@@ -102,13 +158,23 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
 
   
   function flushBackground(sessionId: string, state: SessionWakeState): void {
-    if (state.pending.length === 0) return;
+    const hasPending =
+      state.pending.length > 0 ||
+      state.pendingAccessRequests.length > 0 ||
+      state.pendingAccessNotices.length > 0;
+    if (!hasPending) return;
     const settledWorkers = state.pending;
+    const accessRequests = state.pendingAccessRequests;
+    const accessNotices = state.pendingAccessNotices;
     state.pending = [];
+    state.pendingAccessRequests = [];
+    state.pendingAccessNotices = [];
     state.ready = {
       sessionId,
-      source: "worker-settled",
+      source: sourceFor(settledWorkers, accessRequests, accessNotices),
       settledWorkers,
+      accessRequests,
+      accessNotices,
     };
     onDeliver(sessionId);
   }
@@ -123,11 +189,11 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
         resultText: input.resultText,
       };
       
-      if (state.ready !== null && state.ready.source === "worker-settled") {
+      if (state.ready !== null && isBackground(state.ready.source)) {
         state.ready = {
-          sessionId: state.ready.sessionId,
-          source: "worker-settled",
+          ...state.ready,
           settledWorkers: [...state.ready.settledWorkers, notice],
+          source: "worker-settled",
         };
         return;
       }
@@ -138,15 +204,65 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
       }
     },
 
+    enqueueAccessRequest(input: EnqueueAccessRequestInput): void {
+      const state = ensure(input.parentSessionId);
+      const notice: AccessRequestNotice = {
+        workerId: input.workerId,
+        requestId: input.requestId,
+        title: input.title,
+        body: input.body,
+      };
+      if (state.ready !== null && isBackground(state.ready.source)) {
+        const existing = state.ready.accessRequests ?? [];
+        state.ready = {
+          ...state.ready,
+          accessRequests: [...existing, notice],
+          source:
+            state.ready.settledWorkers.length > 0
+              ? state.ready.source
+              : "worker-access-request",
+        };
+        return;
+      }
+      state.pendingAccessRequests.push(notice);
+      if (!state.busy && state.ready === null) {
+        flushBackground(input.parentSessionId, state);
+      }
+    },
+
+    enqueueAccessNotice(input: EnqueueAccessNoticeInput): void {
+      const state = ensure(input.parentSessionId);
+      if (state.ready !== null && isBackground(state.ready.source)) {
+        const existing = state.ready.accessNotices ?? [];
+        state.ready = {
+          ...state.ready,
+          accessNotices: [...existing, input.notice],
+        };
+        return;
+      }
+      state.pendingAccessNotices.push(input.notice);
+      if (!state.busy && state.ready === null) {
+        flushBackground(input.parentSessionId, state);
+      }
+    },
+
     enqueueUserWake(sessionId: string): void {
       const state = ensure(sessionId);
       
-      if (state.ready !== null && state.ready.source === "worker-settled") {
+      if (state.ready !== null && isBackground(state.ready.source)) {
         state.pending.unshift(...state.ready.settledWorkers);
+        state.pendingAccessRequests.unshift(...(state.ready.accessRequests ?? []));
+        state.pendingAccessNotices.unshift(...(state.ready.accessNotices ?? []));
         state.ready = null;
       }
       
-      state.ready = { sessionId, source: "user", settledWorkers: [] };
+      state.ready = {
+        sessionId,
+        source: "user",
+        settledWorkers: [],
+        accessRequests: [],
+        accessNotices: [],
+      };
     },
 
     noteTurnStarted(sessionId: string): void {
