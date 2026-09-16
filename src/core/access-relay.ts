@@ -204,7 +204,15 @@ export function createAccessRelay(options: AccessRelayOptions): AccessRelay {
     decision: AccessDecision,
     body: AccessRequestBody,
   ): Promise<void> {
-    await options.deliver(workerId, wrapAccessDecision(decision, body));
+    try {
+      await options.deliver(workerId, wrapAccessDecision(decision, body));
+    } catch {
+      
+      
+      
+      
+      
+    }
   }
 
   function finish(
