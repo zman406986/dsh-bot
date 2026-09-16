@@ -1,5 +1,11 @@
 import type { Multitask } from "../core/multitask.js";
+import {
+  assembleSessionPolicy,
+  assembleTurnReminder,
+} from "../core/policy/assembler.js";
+import { textBlocks } from "./content-blocks.js";
 import type { AdapterContext, AgentLike, CordisDshHost } from "./cordis-dsh-host.js";
+import { PLUGIN_NAME } from "./wake-copy.js";
 
 
 
@@ -13,12 +19,58 @@ export function isTopLevel(agent: AgentLike): boolean {
   return (parent === null || parent === undefined) && depth === 0;
 }
 
+
+export interface PluginContextMessage {
+  readonly id: string;
+  readonly role: "user";
+  readonly content: ReturnType<typeof textBlocks>;
+  readonly source: {
+    readonly kind: "plugin";
+    readonly plugin: string;
+  };
+}
+
+let injectSeq = 0;
+
+function pluginContextMessage(text: string): PluginContextMessage {
+  injectSeq += 1;
+  return {
+    id: `multitask-policy-${Date.now()}-${injectSeq}`,
+    role: "user",
+    content: textBlocks(text),
+    source: {
+      kind: "plugin",
+      plugin: PLUGIN_NAME,
+    },
+  };
+}
+
+
+function tryInject(agent: AgentLike, text: string): void {
+  if (typeof agent.inject !== "function") return;
+  if (text.length === 0) return;
+  try {
+    agent.inject(pluginContextMessage(text));
+  } catch {
+    
+  }
+}
+
 export interface BindDispatcherLifecycleResult {
   
   dispatcherSessionId(): string | null;
   
   unbind(): void;
 }
+
+export interface BindDispatcherLifecycleOptions {
+  
+
+
+
+  readonly policyEnabled?: boolean;
+}
+
 
 
 
@@ -37,7 +89,9 @@ export function bindDispatcherLifecycle(
   ctx: AdapterContext,
   host: CordisDshHost,
   multitask: Multitask,
+  options?: BindDispatcherLifecycleOptions,
 ): BindDispatcherLifecycleResult {
+  const policyEnabled = options?.policyEnabled ?? true;
   let dispatcherSessionId: string | null = null;
   let parentAgentRef: AgentLike | null = null;
   const disposers: Array<() => void> = [];
@@ -54,6 +108,10 @@ export function bindDispatcherLifecycle(
       parentAgentRef = agent;
       dispatcherSessionId = sessionId;
       host.bindParent(agent, sessionId);
+      
+      if (policyEnabled) {
+        tryInject(agent, assembleSessionPolicy(true));
+      }
     }),
   );
 
@@ -80,6 +138,13 @@ export function bindDispatcherLifecycle(
       if (dispatcherSessionId !== null && agentSessionId === dispatcherSessionId) {
         if (status === "running") {
           multitask.wakeBus.noteTurnStarted(dispatcherSessionId);
+          
+          if (policyEnabled && parentAgentRef !== null) {
+            tryInject(
+              parentAgentRef,
+              assembleTurnReminder(multitask.listTodos(dispatcherSessionId)),
+            );
+          }
         }
         if (status === "idle") {
           multitask.wakeBus.noteTurnEnded(dispatcherSessionId);

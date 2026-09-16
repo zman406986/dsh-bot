@@ -26,6 +26,8 @@ export interface AgentLike {
     };
   };
   followup(message: unknown): void;
+  
+  inject?(message: unknown): void;
 }
 
 export interface ContinuableStartLike {
@@ -62,8 +64,11 @@ export interface JobSnapshotLike {
 
 
 
+
 export interface ToolsLike {
   schemas(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
+  
+  register?(definition: unknown): () => void;
 }
 
 
@@ -101,6 +106,12 @@ export interface CordisDshHostOptions {
   markers?: DurabilityPort;
   
   workerAgentDef?: WorkerAgentDef;
+  
+
+
+
+
+  composeWakeText?: (sessionId: string) => string | null;
 }
 
 
@@ -202,6 +213,7 @@ export function createCordisDshHost(
 ): CordisDshHost {
   const workerAgentDef = options?.workerAgentDef;
   const markers = options?.markers;
+  const composeWakeText = options?.composeWakeText;
 
   let parent: AgentLike | null = null;
   let parentSessionId: string | null = null;
@@ -362,7 +374,15 @@ export function createCordisDshHost(
         }
         return;
       }
-      agent.followup(wakeUserMessage());
+      let text: string | null = null;
+      if (composeWakeText !== undefined) {
+        try {
+          text = composeWakeText(sessionId);
+        } catch {
+          text = null;
+        }
+      }
+      agent.followup(wakeUserMessage(text ?? undefined));
     },
 
     dispose(): void {

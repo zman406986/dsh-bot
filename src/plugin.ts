@@ -1,9 +1,16 @@
 import z from "@deepseek-ai/schemastery";
 import { createMultitask, type Multitask } from "./core/multitask.js";
 import {
+  assembleTurnReminder,
+  assembleWakeTurn,
+  noticeFromSettled,
+  type WakeNotice,
+} from "./core/policy/assembler.js";
+import {
   bindDispatcherLifecycle,
   createCordisDshHost,
   createStorageDomainDurability,
+  registerDispatcherTools,
   type AdapterContext,
   type CordisDshHost,
   type StorageDomainDurability,
@@ -19,6 +26,7 @@ export const Config = z.object({
 });
 
 export const name = "multitask-dispatcher";
+
 
 
 
@@ -51,6 +59,51 @@ type CordisContext = AdapterContext & {
 
 
 
+
+function composeWakeText(multitask: Multitask, sessionId: string): string | null {
+  const drained = multitask.drainWake(sessionId);
+  if (drained === undefined) return null;
+
+  const roster = multitask.listWorkers(sessionId);
+  const byId = new Map(roster.map((row) => [row.workerId, row]));
+
+  const notices: WakeNotice[] = drained.wake.settledWorkers.map((settled) => {
+    const summary = byId.get(settled.workerId);
+    const transcriptRef = summary?.transcriptRef ?? settled.workerId;
+    
+    
+    return noticeFromSettled(settled, transcriptRef);
+  });
+
+  
+  
+  const seen = new Set(notices.map((n) => n.workerId));
+  for (const todo of drained.reconcile.landedUndelivered) {
+    if (todo.workerId === null || seen.has(todo.workerId)) continue;
+    const summary = byId.get(todo.workerId);
+    if (summary === undefined) continue;
+    if (summary.status !== "completed" && summary.status !== "error") continue;
+    notices.push({
+      workerId: todo.workerId,
+      title: summary.title,
+      status: summary.status,
+      report: "",
+      transcriptRef: summary.transcriptRef ?? todo.workerId,
+    });
+    seen.add(todo.workerId);
+  }
+
+  if (notices.length === 0) return null;
+
+  const reminder = assembleTurnReminder(multitask.listTodos(sessionId));
+  const wake = assembleWakeTurn(notices);
+  return `${reminder}\n\n${wake}`;
+}
+
+
+
+
+
 export function apply(ctx: CordisContext, config: PluginConfig): void {
   if (!config.enabled) {
     return;
@@ -60,14 +113,34 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     ctx.storageDomain,
   );
   
+  let multitaskRef: Multitask | null = null;
   const host: CordisDshHost = createCordisDshHost(ctx, {
     markers,
     workerAgentDef: createWorkerAgentDef(),
+    composeWakeText: (sessionId) => {
+      if (multitaskRef === null) return null;
+      return composeWakeText(multitaskRef, sessionId);
+    },
   });
   const multitask: Multitask = createMultitask(host, { durability: markers });
+  multitaskRef = multitask;
 
   
-  const lifecycle = bindDispatcherLifecycle(ctx, host, multitask);
+  
+  
+  const lifecycle = bindDispatcherLifecycle(ctx, host, multitask, {
+    policyEnabled: true,
+  });
+
+  
+  const toolDisposers = registerDispatcherTools({
+    ctx,
+    multitask,
+    getSessionId: () => lifecycle.dispatcherSessionId(),
+  });
+  for (const dispose of toolDisposers) {
+    ctx.effect(dispose);
+  }
 
   ctx.effect(() => () => {
     lifecycle.unbind();
