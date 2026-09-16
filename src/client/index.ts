@@ -22,6 +22,9 @@
 
 
 
+
+
+
 import type { ClientContext } from "./context.js";
 import {
   LOCALE_NAMESPACE,
@@ -31,6 +34,12 @@ import {
 } from "./overlay.js";
 import { createRosterPanel } from "./panel.js";
 import { createRosterStore, type RosterStore } from "./roster-store.js";
+import { createToolviewComponent } from "./toolview-panel.js";
+import {
+  TOOLVIEW_TOOL_NAMES,
+  TOOL_CALL_TOOLVIEW_SLOT,
+  toolviewRegistration,
+} from "./toolviews.js";
 
 
 export const inject: readonly string[] = ["slots", "locale"];
@@ -91,5 +100,21 @@ export function applyClientModule(ctx: ClientContext, store: RosterStore): void 
       rosterOverlayRegistration(),
       createRosterPanel(ctx.locale.bind(LOCALE_NAMESPACE), store),
     );
+  });
+
+  
+  
+  
+  
+  
+  
+  ctx.slots.inject(TOOL_CALL_TOOLVIEW_SLOT, () => {
+    const t = ctx.locale.bind(LOCALE_NAMESPACE);
+    for (const toolName of TOOLVIEW_TOOL_NAMES) {
+      ctx.slots.register(
+        toolviewRegistration(toolName),
+        createToolviewComponent(toolName, t),
+      );
+    }
   });
 }

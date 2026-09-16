@@ -16,6 +16,11 @@
 
 
 import type { LocaleDictionary, SlotRegistrationOptions } from "./overlay.js";
+import type { ToolviewRegistrationOptions } from "./toolviews.js";
+
+
+
+export type SlotEntryOptions = SlotRegistrationOptions | ToolviewRegistrationOptions;
 
 
 export interface SlotsServiceLike {
@@ -26,7 +31,7 @@ export interface SlotsServiceLike {
 
   inject(parent: string, callback: () => unknown): unknown;
   
-  register(options: SlotRegistrationOptions, component: unknown): unknown;
+  register(options: SlotEntryOptions, component: unknown): unknown;
 }
 
 
