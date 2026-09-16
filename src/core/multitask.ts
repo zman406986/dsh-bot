@@ -1,9 +1,15 @@
 import type { DshHost } from "./dsh-host.js";
 import {
   type SpawnRequest,
+  type SteerResult,
   type WorkerRecord,
   type WorkerStatus,
 } from "./types.js";
+import {
+  createSteerQueue,
+  type SteerQueue,
+  wrapParentCorrection,
+} from "./steer-queue.js";
 import { applyEvent, type WorkerEvent } from "./worker-fsm.js";
 
 
@@ -17,6 +23,12 @@ export interface Multitask {
   
   abortWorker(workerId: string): Promise<void>;
   
+
+
+
+
+  steerWorker(workerId: string, message: string): Promise<SteerResult>;
+  
   noteTurnStarted(workerId: string): void;
   
   noteSteerReceived(workerId: string): void;
@@ -28,6 +40,7 @@ export interface Multitask {
 
 export function createMultitask(host: DshHost): Multitask {
   const workers = new Map<string, WorkerRecord>();
+  const steerQueue: SteerQueue = createSteerQueue();
 
   
   function transition(
@@ -52,6 +65,19 @@ export function createMultitask(host: DshHost): Multitask {
     const record = workers.get(event.workerId);
     if (record === undefined) return;
     void host.requestDispatcherWakeup(record.parentSessionId);
+  });
+
+  
+  
+  
+  host.onStepBoundary((workerId) => {
+    const record = workers.get(workerId);
+    if (record === undefined || record.status !== "steering") return;
+    const latest = steerQueue.pop(workerId);
+    if (latest === undefined) return;
+    return host.sendMessage(workerId, wrapParentCorrection(latest)).then(() => {
+      transition(workerId, { type: "steer-injected" });
+    });
   });
 
   return {
@@ -89,6 +115,41 @@ export function createMultitask(host: DshHost): Multitask {
       await host.interruptWorker(workerId);
     },
 
+    async steerWorker(workerId: string, message: string): Promise<SteerResult> {
+      const record = workers.get(workerId);
+      if (record === undefined) {
+        return {
+          ok: false,
+          reason: "unknown-worker",
+          detail: `unknown worker: ${workerId}`,
+        };
+      }
+      
+      
+      if (record.status !== "running" && record.status !== "steering") {
+        return {
+          ok: false,
+          reason: "not-running",
+          detail: `worker ${workerId} is not running; it may already be done`,
+        };
+      }
+
+      
+      steerQueue.park(workerId, message);
+
+      if (record.status === "running") {
+        transition(workerId, { type: "steer-received" });
+        await host.interruptWorker(workerId);
+        
+        
+        if (workers.get(workerId)?.status !== "steering") {
+          steerQueue.clear(workerId);
+        }
+      }
+      
+      return { ok: true };
+    },
+
     noteTurnStarted(workerId: string): void {
       transition(workerId, { type: "turn-started" });
     },
@@ -113,4 +174,4 @@ export function createMultitask(host: DshHost): Multitask {
   };
 }
 
-export type { SpawnRequest, WorkerRecord, WorkerStatus };
+export type { SpawnRequest, SteerResult, WorkerRecord, WorkerStatus };

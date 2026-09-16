@@ -11,7 +11,17 @@ export interface DshHost {
   
   interruptWorker(workerId: string): Promise<void>;
   
+
+
+
+  sendMessage(workerId: string, message: string): Promise<void>;
+  
   onWorkerSettled(cb: (event: SettledEvent) => void): void;
+  
+
+
+
+  onStepBoundary(cb: (workerId: string) => void | Promise<void>): void;
   
   requestDispatcherWakeup(sessionId: string): Promise<void>;
 }

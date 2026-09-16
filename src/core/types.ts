@@ -49,3 +49,15 @@ export interface SpawnRequest {
   title: string;
   prompt: string;
 }
+
+
+
+
+
+export type SteerResult =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly reason: "unknown-worker" | "not-running";
+      readonly detail: string;
+    };
