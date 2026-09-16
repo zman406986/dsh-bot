@@ -1,9 +1,17 @@
 import type { DshHost } from "../core/dsh-host.js";
 import type { DurabilityPort } from "../core/durability.js";
 import type { SettledEvent, SpawnOptions, TerminalWorkerStatus } from "../core/types.js";
+import { assembleWorkerPrompt } from "../worker/prompt.js";
+import {
+  normalizeWorkerErrorReport,
+  normalizeWorkerReport as normalizeWorkerTextReport,
+} from "../worker/report.js";
+import type { WorkerAgentDef } from "../worker/agent-def.js";
 import { blocksToText, textBlocks, type ContentBlock } from "./content-blocks.js";
 import type { StorageDomainLike } from "./durable-marker.js";
 import { wakeUserMessage } from "./wake-copy.js";
+
+export type { WorkerAgentDef };
 
 
 
@@ -54,7 +62,20 @@ export interface JobSnapshotLike {
 
 
 
+export interface ToolsLike {
+  schemas(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
+}
+
+
+
+
+
 export interface AdapterContext {
+  
+
+
+
+  tools?: ToolsLike;
   subagents: {
     startContinuable(spec: ContinuableStartSpecLike): Promise<ContinuableStartLike>;
     interrupt(targetSessionId: unknown, authority: unknown): void;
@@ -73,14 +94,6 @@ export interface AdapterContext {
   };
   storageDomain: StorageDomainLike;
   on(name: string, cb: (payload: never) => void): () => void;
-}
-
-
-export interface WorkerAgentDef {
-  
-  buildPrompt(prompt: string): string;
-  
-  resolveToolFilter?(): unknown;
 }
 
 export interface CordisDshHostOptions {
@@ -137,12 +150,45 @@ export function mapStopReason(stopReason: string): TerminalWorkerStatus {
 }
 
 
+
+
+
+
+export function normalizeSettleReport(
+  status: TerminalWorkerStatus,
+  lastAssistantMessage: readonly ContentBlock[] | undefined,
+): string {
+  const text = blocksToText(lastAssistantMessage);
+  if (status === "aborted") {
+    
+    return text.trim();
+  }
+  if (status === "error") {
+    return normalizeWorkerErrorReport(text);
+  }
+  return normalizeWorkerTextReport(text);
+}
+
+
+
+
+
 export function normalizeWorkerReport(
   lastAssistantMessage: readonly ContentBlock[] | undefined,
 ): string {
-  const text = blocksToText(lastAssistantMessage).trim();
-  if (text.length > 0) return text;
-  return "(worker finished without a closing message)";
+  return normalizeSettleReport("completed", lastAssistantMessage);
+}
+
+
+export function listGlobalToolNames(ctx: AdapterContext): ReadonlySet<string> {
+  const tools = ctx.tools;
+  if (tools === undefined) return new Set();
+  try {
+    const schemas = tools.schemas();
+    return new Set(schemas.map((schema) => schema.name));
+  } catch {
+    return new Set();
+  }
 }
 
 interface WorkerEntry {
@@ -177,10 +223,11 @@ export function createCordisDshHost(
     };
     const workerId = String(end.id);
     if (!workers.has(workerId)) return;
+    const status = mapStopReason(end.stopReason);
     const event: SettledEvent = {
       workerId,
-      status: mapStopReason(end.stopReason),
-      report: normalizeWorkerReport(end.lastAssistantMessage),
+      status,
+      report: normalizeSettleReport(status, end.lastAssistantMessage),
       transcriptRef: workerId,
     };
     for (const cb of [...settledCallbacks]) {
@@ -240,18 +287,28 @@ export function createCordisDshHost(
         );
       }
       const controller = new AbortController();
-      const assembled = workerAgentDef?.buildPrompt(prompt) ?? prompt;
-      const toolFilter = workerAgentDef?.resolveToolFilter?.();
+      
+      
+      const assembled =
+        workerAgentDef === undefined
+          ? prompt
+          : assembleWorkerPrompt(workerAgentDef.systemPrompt, prompt);
+      
+      const toolFilter =
+        workerAgentDef === undefined
+          ? undefined
+          : workerAgentDef.resolveToolFilter(listGlobalToolNames(ctx));
+      const maxDepth = workerAgentDef?.maxDepth ?? 0;
       const request: ContinuableStartSpecLike["request"] = {
         prompt: textBlocks(assembled),
         parent,
         signal: controller.signal,
         
-        maxDepth: 0,
+        maxDepth,
       };
       
-      if (toolFilter !== undefined) {
-        (request as { toolFilter?: unknown }).toolFilter = toolFilter;
+      if (toolFilter !== undefined && toolFilter.deny.length > 0) {
+        (request as { toolFilter?: unknown }).toolFilter = { deny: toolFilter.deny };
       }
       const started = await ctx.subagents.startContinuable({
         provider: SPAWN_PROVIDER,

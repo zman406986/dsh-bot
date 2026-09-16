@@ -8,6 +8,7 @@ import {
   type CordisDshHost,
   type StorageDomainDurability,
 } from "./adapter/index.js";
+import { createWorkerAgentDef } from "./worker/agent-def.js";
 
 
 
@@ -25,11 +26,13 @@ export const name = "multitask-dispatcher";
 
 
 
+
 export const inject: string[] = [
   "subagents",
   "agents",
   "jobs",
   "storageDomain",
+  "tools",
 ];
 
 export interface PluginConfig {
@@ -56,7 +59,11 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   const markers: StorageDomainDurability = createStorageDomainDurability(
     ctx.storageDomain,
   );
-  const host: CordisDshHost = createCordisDshHost(ctx, { markers });
+  
+  const host: CordisDshHost = createCordisDshHost(ctx, {
+    markers,
+    workerAgentDef: createWorkerAgentDef(),
+  });
   const multitask: Multitask = createMultitask(host, { durability: markers });
 
   
