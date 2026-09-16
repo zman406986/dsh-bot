@@ -12,7 +12,9 @@ import {
   createCordisDshHost,
   createStorageDomainDurability,
   installMultitaskSettingsSection,
+  registerDispatcherStartCommand,
   registerDispatcherTools,
+  resolveExecSessionId,
   type AdapterContext,
   type CordisDshHost,
   type SettingsInjectContext,
@@ -55,12 +57,15 @@ export const name = "multitask-dispatcher";
 
 
 
+
+
 export const inject: string[] = [
   "subagents",
   "agents",
   "jobs",
   "storageDomain",
   "tools",
+  "commands",
 ];
 
 export interface PluginConfig {
@@ -147,6 +152,11 @@ function composeWakeText(multitask: Multitask, sessionId: string): string | null
 
 
 
+
+
+
+
+
 export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
@@ -190,51 +200,70 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
   
+  
+  
+  
+  
+  let activationTools: Array<() => void> = [];
+  const activateToolSurface = (): void => {
+    if (activationTools.length > 0) return;
+    
+    
+    const toolDisposers = registerDispatcherTools({
+      ctx,
+      multitask,
+      getSessionId: () => lifecycle.dispatcherSessionId(),
+      resolveCallerSessionId: resolveExecSessionId,
+    });
+    
+    const disposeAccessTool = registerWorkerAccessTool({
+      ctx,
+      deps: {
+        resolveWorkerId: (exec) => {
+          
+          const sessionId = resolveExecSessionId(exec);
+          if (sessionId === null) return null;
+          return host.owns(sessionId) ? sessionId : null;
+        },
+        hasPendingAsk: (workerId) =>
+          multitask.listPendingAccess().some((t) => t.workerId === workerId),
+        emit: (event) => {
+          host.emitAccessRequest(event);
+        },
+      },
+    });
+    activationTools = [...toolDisposers, disposeAccessTool];
+  };
+  const deactivateToolSurface = (): void => {
+    for (const dispose of activationTools) {
+      dispose();
+    }
+    activationTools = [];
+  };
+
+  
+  
+  
   const lifecycle = bindDispatcherLifecycle(ctx, host, multitask, {
     policyEnabled: enabled,
+    onActivated: () => activateToolSurface(),
+    onDeactivated: () => deactivateToolSurface(),
   });
 
   
-  const toolDisposers = registerDispatcherTools({
+  const disposeCommand = registerDispatcherStartCommand({
     ctx,
-    multitask,
-    getSessionId: () => lifecycle.dispatcherSessionId(),
+    activeSessionId: () => lifecycle.dispatcherSessionId(),
+    activate: (agent) => lifecycle.activate(agent),
   });
-  for (const dispose of toolDisposers) {
-    ctx.effect(dispose);
-  }
+  ctx.effect(disposeCommand);
 
   
-  const disposeAccessTool = registerWorkerAccessTool({
-    ctx,
-    deps: {
-      resolveWorkerId: (exec) => {
-        
-        const record = exec as {
-          agent?: { session?: { id?: unknown } };
-          session?: { id?: unknown };
-          sessionId?: unknown;
-        } | null | undefined;
-        if (record == null || typeof record !== "object") return null;
-        const raw =
-          record.agent?.session?.id ??
-          record.session?.id ??
-          record.sessionId;
-        if (raw === undefined || raw === null) return null;
-        const workerId = String(raw);
-        return host.owns(workerId) ? workerId : null;
-      },
-      hasPendingAsk: (workerId) =>
-        multitask.listPendingAccess().some((t) => t.workerId === workerId),
-      emit: (event) => {
-        host.emitAccessRequest(event);
-      },
-    },
-  });
-  ctx.effect(disposeAccessTool);
-
-  ctx.effect(() => () => {
+  
+  
+  ctx.effect(() => {
     lifecycle.unbind();
+    deactivateToolSurface();
     host.dispose();
     void markers.dispose();
   });

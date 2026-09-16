@@ -56,7 +56,29 @@ function tryInject(agent: AgentLike, text: string): void {
   }
 }
 
+
+
+
+
+
+export type ActivationOutcome =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly reason:
+        | "not-top-level"
+        | "already-active-here"
+        | "already-active-elsewhere"
+        | "unbound";
+    };
+
 export interface BindDispatcherLifecycleResult {
+  
+
+
+
+
+  activate(agent: AgentLike): ActivationOutcome;
   
   dispatcherSessionId(): string | null;
   
@@ -69,7 +91,23 @@ export interface BindDispatcherLifecycleOptions {
 
 
   readonly policyEnabled?: boolean;
+  
+
+
+
+  readonly onActivated?: (sessionId: string) => void;
+  
+
+
+
+
+  readonly onDeactivated?: () => void;
 }
+
+
+
+
+
 
 
 
@@ -92,36 +130,26 @@ export function bindDispatcherLifecycle(
   options?: BindDispatcherLifecycleOptions,
 ): BindDispatcherLifecycleResult {
   const policyEnabled = options?.policyEnabled ?? true;
+  const onActivated = options?.onActivated;
+  const onDeactivated = options?.onDeactivated;
   let dispatcherSessionId: string | null = null;
   let parentAgentRef: AgentLike | null = null;
+  let unbound = false;
   const disposers: Array<() => void> = [];
 
-  disposers.push(
-    ctx.on("agent/session-start", (payload: never) => {
-      const { agent } = payload as { agent: AgentLike };
-      if (!isTopLevel(agent)) return;
-      if (parentAgentRef !== null) {
-        
-        return;
-      }
-      const sessionId = String(agent.session.id);
-      parentAgentRef = agent;
-      dispatcherSessionId = sessionId;
-      host.bindParent(agent, sessionId);
-      
-      if (policyEnabled) {
-        tryInject(agent, assembleSessionPolicy(true));
-      }
-    }),
-  );
+  function deactivate(): void {
+    if (parentAgentRef === null && dispatcherSessionId === null) return;
+    parentAgentRef = null;
+    dispatcherSessionId = null;
+    host.unbindParent();
+    onDeactivated?.();
+  }
 
   disposers.push(
     ctx.on("agent/disposed", (payload: never) => {
       const { agent } = payload as { agent: AgentLike };
       if (parentAgentRef === agent) {
-        parentAgentRef = null;
-        dispatcherSessionId = null;
-        host.unbindParent();
+        deactivate();
       }
     }),
   );
@@ -167,16 +195,44 @@ export function bindDispatcherLifecycle(
   );
 
   return {
+    activate(agent: AgentLike): ActivationOutcome {
+      
+      if (unbound) {
+        return { ok: false, reason: "unbound" };
+      }
+      
+      
+      if (!isTopLevel(agent)) {
+        return { ok: false, reason: "not-top-level" };
+      }
+      const sessionId = String(agent.session.id);
+      if (parentAgentRef !== null) {
+        return dispatcherSessionId === sessionId
+          ? { ok: false, reason: "already-active-here" }
+          : { ok: false, reason: "already-active-elsewhere" };
+      }
+      parentAgentRef = agent;
+      dispatcherSessionId = sessionId;
+      host.bindParent(agent, sessionId);
+      
+      if (policyEnabled) {
+        tryInject(agent, assembleSessionPolicy(true));
+      }
+      onActivated?.(sessionId);
+      return { ok: true };
+    },
+
     dispatcherSessionId(): string | null {
       return dispatcherSessionId;
     },
+
     unbind(): void {
+      deactivate();
+      unbound = true;
       for (const dispose of disposers) {
         dispose();
       }
       disposers.length = 0;
-      parentAgentRef = null;
-      dispatcherSessionId = null;
     },
   };
 }

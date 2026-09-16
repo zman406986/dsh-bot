@@ -76,12 +76,52 @@ export interface ToolsLike {
 
 
 
+export interface CommandInvocationLike {
+  readonly commandId: string;
+  
+  readonly agent: AgentLike;
+  readonly rawInput?: string;
+}
+
+
+export interface CommandResultLike {
+  readonly kind: "success" | "error";
+  readonly text?: string;
+}
+
+
+export interface CommandDefinitionLike {
+  
+  readonly name: string;
+  readonly description: string;
+  readonly handler: (
+    invocation: CommandInvocationLike,
+  ) => CommandResultLike | Promise<CommandResultLike>;
+}
+
+
+
+
+
+export interface CommandsLike {
+  register(definition: CommandDefinitionLike): () => void;
+}
+
+
+
+
+
 export interface AdapterContext {
   
 
 
 
   tools?: ToolsLike;
+  
+
+
+
+  commands?: CommandsLike;
   subagents: {
     startContinuable(spec: ContinuableStartSpecLike): Promise<ContinuableStartLike>;
     interrupt(targetSessionId: unknown, authority: unknown): void;
@@ -335,7 +375,7 @@ export function createCordisDshHost(
     async spawnWorker(prompt: string, opts: SpawnOptions): Promise<string> {
       if (parent === null) {
         throw new Error(
-          "CordisDshHost: no parent agent bound; cannot spawn before agent/session-start",
+          "CordisDshHost: no parent agent bound; cannot spawn before dispatcher activation",
         );
       }
       const controller = new AbortController();
