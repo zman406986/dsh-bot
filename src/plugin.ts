@@ -315,6 +315,9 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       multitask,
       getSessionId: () => lifecycle.dispatcherSessionId(),
       resolveCallerSessionId: resolveExecSessionId,
+      
+      
+      recentActivity: (workerId) => host.recentActivity(workerId),
     });
     
     const disposeAccessTool = registerWorkerAccessTool({

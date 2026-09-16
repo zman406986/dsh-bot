@@ -118,10 +118,13 @@ export interface ToolviewField {
 
 
 
+
+
 export interface ToolviewStatusRow {
   readonly workerId: string;
   readonly title: string;
   readonly statusLabel: string | null;
+  readonly activity: string | null;
 }
 
 
@@ -252,6 +255,10 @@ function describeCheck(payload: ToolCallPayload): ToolviewModel {
         title: asString(record.title) ?? rowWorker,
         
         statusLabel: asString(record.status),
+        
+        
+        
+        activity: clampText(record.recent_activity),
       });
     }
   }

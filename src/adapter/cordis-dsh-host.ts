@@ -1,6 +1,7 @@
 import type { DshHost } from "../core/dsh-host.js";
 import type { DurabilityPort } from "../core/durability.js";
 import type { AccessRequestEvent } from "../core/access-types.js";
+import { clampActivity } from "../core/report-clamp.js";
 import type { UserQuestionsLike } from "./access-prompt.js";
 import type { SettledEvent, SpawnOptions, TerminalWorkerStatus } from "../core/types.js";
 import { assembleWorkerPrompt } from "../worker/prompt.js";
@@ -155,7 +156,8 @@ export interface AdapterContext {
     list(caller?: unknown): readonly JobSnapshotLike[];
   };
   storageDomain: StorageDomainLike;
-  on(name: string, cb: (payload: never) => void): () => void;
+  
+  on(name: string, cb: (...args: never[]) => void): () => void;
 }
 
 export interface CordisDshHostOptions {
@@ -193,6 +195,13 @@ export interface CordisDshHost extends DshHost {
   
   owns(workerId: string): boolean;
   
+
+
+
+
+
+  recentActivity(workerId: string): string | null;
+  
   emitStepBoundary(workerId: string): void;
   
   onWorkerTurnStarted?: (workerId: string) => void;
@@ -206,6 +215,69 @@ export interface CordisDshHost extends DshHost {
 
 
 export const SPAWN_PROVIDER = "spawn";
+
+
+export const ACTIVITY_HINT_CHARS = 60;
+
+
+
+
+
+
+export interface SessionEventLike {
+  readonly type?: unknown;
+  readonly data?: unknown;
+}
+
+
+export interface SessionRefLike {
+  readonly id?: unknown;
+}
+
+
+
+
+
+
+
+export function describeToolActivity(data: unknown): string | null {
+  if (typeof data !== "object" || data === null) return null;
+  const record = data as Record<string, unknown>;
+  if (typeof record.name !== "string" || record.name.length === 0) {
+    return null;
+  }
+  const hint = primaryArgumentHint(record.arguments);
+  return clampActivity(hint === null ? record.name : `${record.name}: ${hint}`);
+}
+
+
+
+
+
+
+function primaryArgumentHint(rawArguments: unknown): string | null {
+  if (typeof rawArguments !== "string" || rawArguments.length === 0) {
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawArguments);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return null;
+  }
+  for (const value of Object.values(parsed as Record<string, unknown>)) {
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, ACTIVITY_HINT_CHARS);
+    }
+  }
+  return null;
+}
 
 
 
@@ -284,6 +356,9 @@ export function createCordisDshHost(
   const settledCallbacks: Array<(event: SettledEvent) => void> = [];
   const stepBoundaryCallbacks: Array<(workerId: string) => void | Promise<void>> = [];
   const accessRequestCallbacks: Array<(event: AccessRequestEvent) => void> = [];
+  
+  
+  const workerActivity = new Map<string, string>();
   let wakeMissingLogged = false;
 
   function ownsSession(agentSessionId: string): string | undefined {
@@ -298,6 +373,9 @@ export function createCordisDshHost(
     };
     const workerId = String(end.id);
     if (!workers.has(workerId)) return;
+    
+    
+    workerActivity.delete(workerId);
     const status = mapStopReason(end.stopReason);
     const event: SettledEvent = {
       workerId,
@@ -308,6 +386,19 @@ export function createCordisDshHost(
     for (const cb of [...settledCallbacks]) {
       cb(event);
     }
+  });
+
+  const offSessionEvent = ctx.on("session/event", (...args: never[]) => {
+    const [sessionRef, rawEvent] = args as unknown as [unknown, unknown];
+    const event = rawEvent as SessionEventLike | null;
+    if (typeof event !== "object" || event === null) return;
+    if (event.type !== "tool/call") return;
+    const session = sessionRef as SessionRefLike | null;
+    if (typeof session !== "object" || session === null) return;
+    const workerId = String(session.id);
+    if (!workers.has(workerId)) return;
+    const phrase = describeToolActivity(event.data);
+    if (phrase !== null) workerActivity.set(workerId, phrase);
   });
 
   const host: CordisDshHost = {
@@ -347,6 +438,10 @@ export function createCordisDshHost(
 
     owns(workerId: string): boolean {
       return workers.has(workerId);
+    },
+
+    recentActivity(workerId: string): string | null {
+      return workerActivity.get(workerId) ?? null;
     },
 
     emitStepBoundary(workerId: string): void {
@@ -493,11 +588,13 @@ export function createCordisDshHost(
 
     dispose(): void {
       offSubagentEnd();
+      offSessionEvent();
       for (const controller of spawnControllers.values()) {
         controller.abort();
       }
       spawnControllers.clear();
       workers.clear();
+      workerActivity.clear();
       settledCallbacks.length = 0;
       stepBoundaryCallbacks.length = 0;
       accessRequestCallbacks.length = 0;
