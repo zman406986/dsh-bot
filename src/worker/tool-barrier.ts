@@ -27,6 +27,12 @@ export const WORKER_DENIED_TOOL_CANDIDATES: readonly string[] = [
   "job_kill",
   
   "todo_write",
+  
+  "spawn_worker",
+  "check_workers",
+  "steer_worker",
+  "stop_worker",
+  "deliver_result",
 ] as const;
 
 
