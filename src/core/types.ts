@@ -61,3 +61,15 @@ export type SteerResult =
       readonly reason: "unknown-worker" | "not-running";
       readonly detail: string;
     };
+
+
+
+
+
+export type StopResult =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly reason: "already-settled";
+      readonly detail: string;
+    };

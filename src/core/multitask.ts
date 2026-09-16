@@ -1,7 +1,9 @@
 import type { DshHost } from "./dsh-host.js";
 import {
+  isTerminalStatus,
   type SpawnRequest,
   type SteerResult,
+  type StopResult,
   type WorkerRecord,
   type WorkerStatus,
 } from "./types.js";
@@ -21,7 +23,15 @@ export interface Multitask {
   
   spawnWorker(request: SpawnRequest): Promise<string>;
   
-  abortWorker(workerId: string): Promise<void>;
+
+
+
+
+
+
+
+
+  abortWorker(workerId: string): Promise<StopResult>;
   
 
 
@@ -101,18 +111,36 @@ export function createMultitask(host: DshHost): Multitask {
       return workerId;
     },
 
-    async abortWorker(workerId: string): Promise<void> {
+    async abortWorker(workerId: string): Promise<StopResult> {
       const record = workers.get(workerId);
       if (record === undefined) {
         throw new Error(`unknown worker: ${workerId}`);
       }
+      if (isTerminalStatus(record.status)) {
+        
+        
+        
+        return {
+          ok: false,
+          reason: "already-settled",
+          detail: `worker ${workerId} is not running; it may already be done`,
+        };
+      }
       const next = transition(workerId, { type: "aborted" });
       if (next === undefined) {
         
-        return;
+        return {
+          ok: false,
+          reason: "already-settled",
+          detail: `worker ${workerId} is not running; it may already be done`,
+        };
       }
       
+      steerQueue.clear(workerId);
+      
+      
       await host.interruptWorker(workerId);
+      return { ok: true };
     },
 
     async steerWorker(workerId: string, message: string): Promise<SteerResult> {
@@ -174,4 +202,10 @@ export function createMultitask(host: DshHost): Multitask {
   };
 }
 
-export type { SpawnRequest, SteerResult, WorkerRecord, WorkerStatus };
+export type {
+  SpawnRequest,
+  SteerResult,
+  StopResult,
+  WorkerRecord,
+  WorkerStatus,
+};
