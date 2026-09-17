@@ -167,6 +167,16 @@ export function assembleAccessSection(
       if (decision.kind === "deny" && decision.detail.length > 0) {
         lines.push(`  ${decision.detail}`);
       }
+      
+      
+      
+      if (
+        decision.kind === "allow" &&
+        decision.note !== undefined &&
+        decision.note.length > 0
+      ) {
+        lines.push(`  ${decision.note}`);
+      }
     }
   }
   lines.push("");

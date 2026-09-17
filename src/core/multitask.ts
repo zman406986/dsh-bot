@@ -84,6 +84,10 @@ export interface MultitaskOptions {
 
 
 
+
+
+
+
   readonly onRosterChanged?: (parentSessionId: string) => void;
 }
 
@@ -197,6 +201,12 @@ export interface Multitask {
   
   listPendingAccess(parentSessionId?: string): readonly AccessTicket[];
   
+
+
+
+
+  clearSessionAccessPolicy(): void;
+  
   readonly accessPolicy: AccessPolicyTable;
 }
 
@@ -253,6 +263,9 @@ export function createMultitask(
     },
     onResolved: (notice, parentSessionId) => {
       
+      
+      
+      notifyRosterChanged(parentSessionId);
       wakeBus.enqueueAccessNotice({ parentSessionId, notice });
     },
     getWorkerTitle: (workerId) => workers.get(workerId)?.title ?? workerId,
@@ -376,10 +389,18 @@ export function createMultitask(
 
   
   
+  
+  
+  
+  
   host.onAccessRequest((event) => {
     const record = workers.get(event.workerId);
     if (record === undefined || isTerminalStatus(record.status)) return;
+    const pendingBefore = accessRelay.listPending(record.parentSessionId).length;
     accessRelay.noteRequest(event, record.parentSessionId);
+    if (accessRelay.listPending(record.parentSessionId).length > pendingBefore) {
+      notifyRosterChanged(record.parentSessionId);
+    }
   });
 
   return {
@@ -563,6 +584,9 @@ export function createMultitask(
       const ok = todoLedger.markDelivered(todoId);
       if (!ok) return false;
       
+      const todo = todoLedger.get(todoId);
+      if (todo !== undefined) notifyRosterChanged(todo.sessionId);
+      
       if (durability !== undefined) {
         const workerId = todoLedger.get(todoId)?.workerId;
         if (workerId != null) {
@@ -698,10 +722,22 @@ export function createMultitask(
     },
     peerInbox,
     resolveAccess(workerId: string, decision: AccessDecision): boolean {
-      return accessRelay.resolve(workerId, decision);
+      const resolved = accessRelay.resolve(workerId, decision);
+      
+      
+      if (resolved) {
+        const record = workers.get(workerId);
+        if (record !== undefined) notifyRosterChanged(record.parentSessionId);
+      }
+      return resolved;
     },
     listPendingAccess(parentSessionId?: string): readonly AccessTicket[] {
       return accessRelay.listPending(parentSessionId);
+    },
+    clearSessionAccessPolicy(): void {
+      
+      
+      accessPolicy.clearSession();
     },
     accessPolicy,
   };

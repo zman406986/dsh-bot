@@ -9,16 +9,21 @@ import {
   type WakeNotice,
 } from "./core/policy/assembler.js";
 import {
+  accessExpiredNotice,
+  assembleRestartNotice,
   bindDispatcherLifecycle,
   createAccessPromptPump,
   createCordisDshHost,
   createSettingsRosterChannel,
   createStorageDomainDurability,
   installMultitaskSettingsSection,
+  isWildcardAccessTarget,
   registerDispatcherStartCommand,
   registerDispatcherSteerCommand,
   registerDispatcherTools,
   resolveExecSessionId,
+  RESTART_DEGRADED_NOTICE,
+  secretStoredAccessNotice,
   type AdapterContext,
   type CordisDshHost,
   type SettingsInjectContext,
@@ -251,13 +256,19 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
   
+  
+  
+  
+  
+  
+  
   const publishRosterSnapshot = (sessionId: string): void => {
     rosterChannel.publish(
-      projectRosterSnapshot(
-        sessionId,
-        multitask.listWorkers(sessionId),
-        Date.now(),
-      ),
+      projectRosterSnapshot(sessionId, multitask.listWorkers(sessionId), Date.now(), {
+        pendingAccess: multitask.listPendingAccess(sessionId),
+        todos: multitask.listTodos(sessionId),
+        recentResultOf: (workerId) => host.recentResult(workerId),
+      }),
     );
   };
 
@@ -283,6 +294,47 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       return multitask.listPendingAccess(sessionId);
     },
     resolve: (workerId, decision) => multitask.resolveAccess(workerId, decision),
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    alwaysAllow: (ticket) => {
+      if (isWildcardAccessTarget(ticket.body.target)) return;
+      multitask.accessPolicy.set({
+        class: ticket.body.class,
+        targetPattern: ticket.body.target,
+        decision: "allow",
+        scope: "session",
+      });
+    },
+    
+    
+    
+    notifyExpired: (ticket) => {
+      multitask.wakeBus.enqueueAccessNotice({
+        parentSessionId: ticket.parentSessionId,
+        notice: accessExpiredNotice(
+          ticket,
+          multitask.getWorker(ticket.workerId)?.title ?? ticket.workerId,
+        ),
+      });
+    },
+    
+    
+    notifySecretStored: (ticket) => {
+      multitask.wakeBus.enqueueAccessNotice({
+        parentSessionId: ticket.parentSessionId,
+        notice: secretStoredAccessNotice(
+          ticket,
+          multitask.getWorker(ticket.workerId)?.title ?? ticket.workerId,
+        ),
+      });
+    },
     requeueConversational: (ticket) => {
       
       
@@ -313,6 +365,9 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       multitask,
       getSessionId: () => lifecycle.dispatcherSessionId(),
       resolveCallerSessionId: resolveExecSessionId,
+      
+      
+      recentActivity: (workerId) => host.recentActivity(workerId),
     });
     
     const disposeAccessTool = registerWorkerAccessTool({
@@ -343,19 +398,49 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
   
+  
+  
+  
+  
+  
+  
+  
+  
+  const rebuildAndNotice = async (sessionId: string): Promise<void> => {
+    let notice: string | null = null;
+    try {
+      notice = assembleRestartNotice(
+        await multitask.rebuildFromDurability(sessionId),
+      );
+    } catch {
+      
+      
+      notice = RESTART_DEGRADED_NOTICE;
+    }
+    
+    
+    if (lifecycle.dispatcherSessionId() !== sessionId) return;
+    publishRosterSnapshot(sessionId);
+    
+    accessPrompts.sync();
+    if (notice !== null) lifecycle.injectNotice(notice);
+  };
+
   const lifecycle = bindDispatcherLifecycle(ctx, host, multitask, {
     policyEnabled: enabled,
     onActivated: (sessionId) => {
       activateToolSurface();
       
       
-      publishRosterSnapshot(sessionId);
       
       
-      accessPrompts.sync();
+      void rebuildAndNotice(sessionId);
     },
     onDeactivated: () => {
       deactivateToolSurface();
+      
+      
+      multitask.clearSessionAccessPolicy();
       
       
       
@@ -397,6 +482,8 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   ctx.effect(() => {
     lifecycle.unbind();
     deactivateToolSurface();
+    
+    multitask.clearSessionAccessPolicy();
     
     
     accessPrompts.reset();

@@ -41,6 +41,11 @@ export interface AccessPolicyTable {
   
   set(entry: PolicyEntry): void;
   list(): readonly PolicyEntry[];
+  
+
+
+
+  clearSession(): void;
 }
 
 function rowKey(entry: PolicyEntry): string {
@@ -86,6 +91,11 @@ export function createAccessPolicyTable(
     },
     list(): readonly PolicyEntry[] {
       return [...rows.values()];
+    },
+    clearSession(): void {
+      for (const [key, entry] of [...rows]) {
+        if (entry.scope === "session") rows.delete(key);
+      }
     },
   };
 }

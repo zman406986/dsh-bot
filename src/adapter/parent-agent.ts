@@ -80,6 +80,12 @@ export interface BindDispatcherLifecycleResult {
 
   activate(agent: AgentLike): ActivationOutcome;
   
+
+
+
+
+  injectNotice(text: string): void;
+  
   dispatcherSessionId(): string | null;
   
   unbind(): void;
@@ -220,6 +226,13 @@ export function bindDispatcherLifecycle(
       }
       onActivated?.(sessionId);
       return { ok: true };
+    },
+
+    injectNotice(text: string): void {
+      
+      
+      if (parentAgentRef === null) return;
+      tryInject(parentAgentRef, text);
     },
 
     dispatcherSessionId(): string | null {
