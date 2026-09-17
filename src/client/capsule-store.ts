@@ -38,6 +38,32 @@
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 import {
   ROSTER_STALE_WINDOW_MS,
   isRosterSnapshotStale,
@@ -190,3 +216,118 @@ export const CAPSULE_DOT_KEYS: Readonly<Record<CapsuleChipDot, string>> = {
   active: "capsule.dot.active",
   error: "capsule.dot.error",
 };
+
+
+
+
+
+
+
+export type CapsuleActivationIntent = "start" | "stop";
+
+
+export type OnActivationIntent = (intent: CapsuleActivationIntent) => void;
+
+
+
+
+
+export function noopOnActivationIntent(_intent: CapsuleActivationIntent): void {
+  
+}
+
+
+
+
+
+
+
+export interface CapsuleActivationAffordance {
+  readonly intent: CapsuleActivationIntent;
+  readonly labelKey: string;
+}
+
+
+
+
+
+
+
+export type CapsuleActivationComposition =
+  | "dormant"
+  | "activated"
+  | "unavailable";
+
+
+export interface CapsuleActivationRowView {
+  readonly composition: CapsuleActivationComposition;
+  
+
+
+
+  readonly stateKey: string;
+  
+
+
+
+  readonly affordance: CapsuleActivationAffordance | null;
+}
+
+
+
+
+
+
+
+
+
+export function describeCapsuleActivationRow(
+  state: RosterPanelState,
+  nowMs: number,
+  windowMs: number = ROSTER_STALE_WINDOW_MS,
+): CapsuleActivationRowView {
+  if (state.kind === "waiting") {
+    return {
+      composition: "dormant",
+      stateKey: CAPSULE_DOT_KEYS.dormant,
+      affordance: { intent: "start", labelKey: CAPSULE_ACTIVATION_START_KEY },
+    };
+  }
+  if (
+    state.kind !== "snapshot" ||
+    isRosterSnapshotStale(state.snapshot, nowMs, windowMs)
+  ) {
+    return {
+      composition: "unavailable",
+      stateKey: CAPSULE_DOT_KEYS.error,
+      affordance: null,
+    };
+  }
+  return {
+    composition: "activated",
+    stateKey: CAPSULE_DOT_KEYS.active,
+    affordance: { intent: "stop", labelKey: CAPSULE_ACTIVATION_STOP_KEY },
+  };
+}
+
+
+
+
+
+
+
+export function dispatchActivationIntent(
+  affordance: CapsuleActivationAffordance,
+  onActivationIntent: OnActivationIntent,
+): void {
+  onActivationIntent(affordance.intent);
+}
+
+
+export const CAPSULE_ACTIVATION_START_KEY = "capsule.activation.start";
+
+
+export const CAPSULE_ACTIVATION_STOP_KEY = "capsule.activation.stop";
+
+
+export const CAPSULE_ACTIVATION_PITCH_KEY = "capsule.activation.pitch";

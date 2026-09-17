@@ -92,6 +92,12 @@ export interface LocaleDictionary {
 
 
 
+
+
+
+
+
+
 export const localeDictionary: LocaleDictionary = {
   en: {
     "roster.title": "Workers",
@@ -141,6 +147,13 @@ export const localeDictionary: LocaleDictionary = {
     "capsule.dot.dormant": "Dispatcher not started",
     "capsule.dot.active": "Dispatcher active",
     "capsule.dot.error": "Worker status unavailable",
+    
+    
+    
+    "capsule.activation.start": "Start dispatcher in this chat",
+    "capsule.activation.stop": "Ask the dispatcher to stop",
+    "capsule.activation.pitch":
+      "Start the dispatcher to run workers in this chat; results arrive here as they finish.",
   },
   zh: {
     "roster.title": "工作者",
@@ -176,6 +189,10 @@ export const localeDictionary: LocaleDictionary = {
     "capsule.dot.dormant": "调度器未启动",
     "capsule.dot.active": "调度器运行中",
     "capsule.dot.error": "工作者状态不可用",
+    "capsule.activation.start": "在本聊天中启动调度器",
+    "capsule.activation.stop": "请求调度器停止",
+    "capsule.activation.pitch":
+      "启动调度器以在本聊天中运行工作者；结果完成后会送达此处。",
   },
 };
 

@@ -30,16 +30,36 @@
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 import { useEffect, useSyncExternalStore } from "react";
 import type { JSX } from "react";
 import {
+  CAPSULE_ACTIVATION_PITCH_KEY,
   CAPSULE_CHIP_OPEN_KEY,
   CAPSULE_CHIP_WAKE_KEY,
   CAPSULE_CHIP_WORKERS_KEY,
   CAPSULE_COLLAPSE_KEY,
   CAPSULE_DOT_KEYS,
+  describeCapsuleActivationRow,
   describeCapsuleChip,
+  dispatchActivationIntent,
+  noopOnActivationIntent,
   type CapsuleStore,
+  type OnActivationIntent,
 } from "./capsule-store.js";
 import { createRosterPanel } from "./panel.js";
 import {
@@ -70,7 +90,17 @@ export const CAPSULE_CSS = `
 .${CAPSULE_CLASS}__card-bar{display:flex;justify-content:flex-end;margin-bottom:6px}
 .${CAPSULE_CLASS}__collapse{border:none;background:transparent;color:inherit;opacity:.6;cursor:pointer;font:inherit;font-size:11px;padding:0}
 .${CAPSULE_CLASS}__collapse:hover{opacity:1}
+.${CAPSULE_CLASS}__activation{display:flex;flex-direction:column;gap:8px}
+.${CAPSULE_CLASS}__activation[data-composition="activated"]{margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid #30363d}
+.${CAPSULE_CLASS}__activation-state{font-weight:600}
+.${CAPSULE_CLASS}__activation-pitch{opacity:.7}
+.${CAPSULE_CLASS}__activation-button{align-self:flex-start;padding:3px 10px;border-radius:6px;border:1px solid #30363d;background:#21262d;color:inherit;cursor:pointer;font:inherit}
+.${CAPSULE_CLASS}__activation-button:hover{border-color:#8b949e}
 `;
+
+
+
+
 
 
 
@@ -81,12 +111,16 @@ export function createDispatcherCapsule(
   t: TranslateFn,
   store: RosterStore,
   capsule: CapsuleStore,
+  onActivationIntent: OnActivationIntent = noopOnActivationIntent,
 ): () => JSX.Element {
   const Panel = createRosterPanel(t, store);
   return () => {
     const box = useSyncExternalStore(store.subscribe, store.getBox);
     const expansion = useSyncExternalStore(capsule.subscribe, capsule.getBox);
-    const chip = describeCapsuleChip(box.state, Date.now());
+    const now = Date.now();
+    const chip = describeCapsuleChip(box.state, now);
+    const activation = describeCapsuleActivationRow(box.state, now);
+    const affordance = activation.affordance;
 
     
     
@@ -112,8 +146,39 @@ export function createDispatcherCapsule(
               </button>
             </div>
             {
+
+
 }
-            <Panel />
+            <div
+              className={`${CAPSULE_CLASS}__activation`}
+              data-composition={activation.composition}
+            >
+              <div className={`${CAPSULE_CLASS}__activation-state`}>
+                {t(activation.stateKey)}
+              </div>
+              {activation.composition === "dormant" ? (
+                <div className={`${CAPSULE_CLASS}__activation-pitch`}>
+                  {t(CAPSULE_ACTIVATION_PITCH_KEY)}
+                </div>
+              ) : null}
+              {affordance !== null ? (
+                <button
+                  type="button"
+                  className={`${CAPSULE_CLASS}__activation-button`}
+                  data-intent={affordance.intent}
+                  onClick={() =>
+                    dispatchActivationIntent(affordance, onActivationIntent)
+                  }
+                >
+                  {t(affordance.labelKey)}
+                </button>
+              ) : null}
+            </div>
+            {
+
+
+}
+            {activation.composition === "activated" ? <Panel /> : null}
           </div>
         </div>
       );
