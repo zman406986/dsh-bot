@@ -10,6 +10,7 @@ import {
 } from "./core/policy/assembler.js";
 import {
   accessExpiredNotice,
+  assembleRestartNotice,
   bindDispatcherLifecycle,
   createAccessPromptPump,
   createCordisDshHost,
@@ -20,6 +21,7 @@ import {
   registerDispatcherSteerCommand,
   registerDispatcherTools,
   resolveExecSessionId,
+  RESTART_DEGRADED_NOTICE,
   secretStoredAccessNotice,
   type AdapterContext,
   type CordisDshHost,
@@ -385,16 +387,43 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
   
+  
+  
+  
+  
+  
+  
+  
+  
+  const rebuildAndNotice = async (sessionId: string): Promise<void> => {
+    let notice: string | null = null;
+    try {
+      notice = assembleRestartNotice(
+        await multitask.rebuildFromDurability(sessionId),
+      );
+    } catch {
+      
+      
+      notice = RESTART_DEGRADED_NOTICE;
+    }
+    
+    
+    if (lifecycle.dispatcherSessionId() !== sessionId) return;
+    publishRosterSnapshot(sessionId);
+    
+    accessPrompts.sync();
+    if (notice !== null) lifecycle.injectNotice(notice);
+  };
+
   const lifecycle = bindDispatcherLifecycle(ctx, host, multitask, {
     policyEnabled: enabled,
     onActivated: (sessionId) => {
       activateToolSurface();
       
       
-      publishRosterSnapshot(sessionId);
       
       
-      accessPrompts.sync();
+      void rebuildAndNotice(sessionId);
     },
     onDeactivated: () => {
       deactivateToolSurface();
