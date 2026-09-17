@@ -9,6 +9,7 @@ import {
   type WakeNotice,
 } from "./core/policy/assembler.js";
 import {
+  accessExpiredNotice,
   bindDispatcherLifecycle,
   createAccessPromptPump,
   createCordisDshHost,
@@ -19,6 +20,7 @@ import {
   registerDispatcherSteerCommand,
   registerDispatcherTools,
   resolveExecSessionId,
+  secretStoredAccessNotice,
   type AdapterContext,
   type CordisDshHost,
   type SettingsInjectContext,
@@ -285,6 +287,41 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       return multitask.listPendingAccess(sessionId);
     },
     resolve: (workerId, decision) => multitask.resolveAccess(workerId, decision),
+    
+    
+    
+    
+    alwaysAllow: (ticket) => {
+      multitask.accessPolicy.set({
+        class: ticket.body.class,
+        targetPattern: ticket.body.target,
+        decision: "allow",
+        scope: "session",
+      });
+    },
+    
+    
+    
+    notifyExpired: (ticket) => {
+      multitask.wakeBus.enqueueAccessNotice({
+        parentSessionId: ticket.parentSessionId,
+        notice: accessExpiredNotice(
+          ticket,
+          multitask.getWorker(ticket.workerId)?.title ?? ticket.workerId,
+        ),
+      });
+    },
+    
+    
+    notifySecretStored: (ticket) => {
+      multitask.wakeBus.enqueueAccessNotice({
+        parentSessionId: ticket.parentSessionId,
+        notice: secretStoredAccessNotice(
+          ticket,
+          multitask.getWorker(ticket.workerId)?.title ?? ticket.workerId,
+        ),
+      });
+    },
     requeueConversational: (ticket) => {
       
       
@@ -363,6 +400,9 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       deactivateToolSurface();
       
       
+      multitask.clearSessionAccessPolicy();
+      
+      
       
       accessPrompts.reset();
     },
@@ -402,6 +442,8 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   ctx.effect(() => {
     lifecycle.unbind();
     deactivateToolSurface();
+    
+    multitask.clearSessionAccessPolicy();
     
     
     accessPrompts.reset();
