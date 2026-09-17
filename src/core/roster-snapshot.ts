@@ -1,6 +1,8 @@
 import type { WorkerStatus, WorkerSummary } from "./types.js";
+import { isTerminalStatus } from "./types.js";
 import { ACCESS_CLASSES, type AccessClass, type AccessTicket } from "./access-types.js";
 import type { TodoItem } from "./todo-reconciler.js";
+import { RECENT_RESULT_EXCERPT_CHARS, clampRecentResultExcerpt } from "./report-clamp.js";
 
 
 
@@ -27,7 +29,11 @@ import type { TodoItem } from "./todo-reconciler.js";
 
 
 
-export const ROSTER_SNAPSHOT_SCHEMA_VERSION = 2;
+
+
+
+
+export const ROSTER_SNAPSHOT_SCHEMA_VERSION = 3;
 
 
 
@@ -70,6 +76,19 @@ export interface RosterSnapshotBlocked {
 
 
 
+
+
+export interface RosterSnapshotRecentResult {
+  readonly workerId: string;
+  readonly title: string;
+  readonly text: string;
+}
+
+
+
+
+
+
 export interface RosterSnapshotWorker {
   
   readonly kind: "worker";
@@ -101,6 +120,26 @@ export interface RosterSnapshot {
   
   readonly publishedAtMs: number;
   readonly workers: readonly RosterSnapshotWorker[];
+  
+
+
+
+
+
+  readonly recentResult: RosterSnapshotRecentResult | null;
+}
+
+
+
+
+
+
+
+export interface RosterRecentResultSource {
+  
+  readonly text: string;
+  
+  readonly settledAtMs: number;
 }
 
 
@@ -114,6 +153,42 @@ export interface RosterProjectionSources {
   readonly pendingAccess?: readonly AccessTicket[];
   
   readonly todos?: readonly TodoItem[];
+  
+
+
+
+
+  readonly recentResultOf?: (workerId: string) => RosterRecentResultSource | null;
+}
+
+
+
+
+
+
+
+
+function pickRecentResult(
+  workers: readonly RosterSnapshotWorker[],
+  recentResultOf: ((workerId: string) => RosterRecentResultSource | null) | undefined,
+): RosterSnapshotRecentResult | null {
+  if (recentResultOf === undefined) return null;
+  let best: RosterSnapshotRecentResult | null = null;
+  let bestSettledAtMs = Number.NEGATIVE_INFINITY;
+  for (const row of workers) {
+    
+    
+    if (!isTerminalStatus(row.status) || row.delivered) continue;
+    const source = recentResultOf(row.workerId);
+    if (source === null || source === undefined) continue;
+    const text = clampRecentResultExcerpt(source.text);
+    if (text === null) continue;
+    if (source.settledAtMs >= bestSettledAtMs) {
+      best = { workerId: row.workerId, title: row.title, text };
+      bestSettledAtMs = source.settledAtMs;
+    }
+  }
+  return best;
 }
 
 
@@ -129,11 +204,7 @@ export function projectRosterSnapshot(
 ): RosterSnapshot {
   const pendingAccess = sources.pendingAccess ?? [];
   const todos = sources.todos ?? [];
-  return {
-    schemaVersion: ROSTER_SNAPSHOT_SCHEMA_VERSION,
-    dispatcherSessionId,
-    publishedAtMs,
-    workers: roster.map((worker) => {
+  const projected: RosterSnapshotWorker[] = roster.map((worker) => {
       
       const ask = pendingAccess.find((ticket) => ticket.workerId === worker.workerId);
       const linkedTodo =
@@ -157,9 +228,16 @@ export function projectRosterSnapshot(
               
               { class: ask.body.class, target: ask.body.target },
       };
-    }),
-  };
-}
+    });
+    return {
+      schemaVersion: ROSTER_SNAPSHOT_SCHEMA_VERSION,
+      dispatcherSessionId,
+      publishedAtMs,
+      workers: projected,
+      recentResult: pickRecentResult(projected, sources.recentResultOf),
+    };
+  }
+
 
 
 
@@ -221,12 +299,43 @@ export function parseRosterSnapshot(value: unknown): RosterSnapshot | null {
       blocked,
     });
   }
+  const recentResult = parseRecentResult(record.recentResult);
+  if (recentResult === undefined) return null;
   return {
     schemaVersion: ROSTER_SNAPSHOT_SCHEMA_VERSION,
     dispatcherSessionId: record.dispatcherSessionId,
     publishedAtMs: record.publishedAtMs,
     workers,
+    recentResult,
   };
+}
+
+
+
+
+
+
+
+
+
+function parseRecentResult(
+  value: unknown,
+): RosterSnapshotRecentResult | null | undefined {
+  if (value === null) return null;
+  if (typeof value !== "object") return undefined;
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record.workerId !== "string" ||
+    record.workerId.length === 0 ||
+    typeof record.title !== "string"
+  ) {
+    return undefined;
+  }
+  if (typeof record.text !== "string" || record.text.length === 0) {
+    return undefined;
+  }
+  if (record.text.length > RECENT_RESULT_EXCERPT_CHARS) return undefined;
+  return { workerId: record.workerId, title: record.title, text: record.text };
 }
 
 

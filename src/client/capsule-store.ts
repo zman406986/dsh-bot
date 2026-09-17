@@ -64,10 +64,20 @@
 
 
 
+
+
+
+
+
+
+
+
+
 import {
   ROSTER_STALE_WINDOW_MS,
   isRosterSnapshotStale,
   type RosterSnapshot,
+  type RosterSnapshotRecentResult,
 } from "../core/roster-snapshot.js";
 import { isTerminalStatus } from "../core/types.js";
 import type { RosterPanelState } from "./roster-store.js";
@@ -136,6 +146,8 @@ function countSettledUndelivered(snapshot: RosterSnapshot): number {
 
 export interface CapsuleStoreBox {
   readonly expanded: boolean;
+  
+  readonly deliverablesOpen: boolean;
   readonly version: number;
 }
 
@@ -149,6 +161,8 @@ export interface CapsuleStore {
   
   toggle(): void;
   
+  toggleDeliverables(): void;
+  
   subscribe(listener: () => void): () => void;
 }
 
@@ -159,18 +173,23 @@ export interface CapsuleStore {
 
 export function createCapsuleStore(): CapsuleStore {
   let expanded = false;
+  let deliverablesOpen = false;
   let version = 0;
-  let box: CapsuleStoreBox = { expanded, version };
+  let box: CapsuleStoreBox = { expanded, deliverablesOpen, version };
   const listeners = new Set<() => void>();
+
+  function notify(): void {
+    version += 1;
+    box = { expanded, deliverablesOpen, version };
+    for (const listener of [...listeners]) {
+      listener();
+    }
+  }
 
   function set(next: boolean): void {
     if (next === expanded) return;
     expanded = next;
-    version += 1;
-    box = { expanded, version };
-    for (const listener of [...listeners]) {
-      listener();
-    }
+    notify();
   }
 
   return {
@@ -185,6 +204,10 @@ export function createCapsuleStore(): CapsuleStore {
     },
     toggle() {
       set(!expanded);
+    },
+    toggleDeliverables() {
+      deliverablesOpen = !deliverablesOpen;
+      notify();
     },
     subscribe(listener: () => void) {
       listeners.add(listener);
@@ -331,3 +354,59 @@ export const CAPSULE_ACTIVATION_STOP_KEY = "capsule.activation.stop";
 
 
 export const CAPSULE_ACTIVATION_PITCH_KEY = "capsule.activation.pitch";
+
+
+export const CAPSULE_DELIVERABLES_LABEL_KEY = "capsule.deliverables.label";
+
+
+export const CAPSULE_DELIVERABLES_COUNT_KEY = "capsule.deliverables.count";
+
+
+export const CAPSULE_DELIVERABLES_EXPAND_KEY = "capsule.deliverables.expand";
+
+
+export const CAPSULE_DELIVERABLES_COLLAPSE_KEY = "capsule.deliverables.collapse";
+
+
+
+
+
+
+
+
+
+
+
+
+export interface CapsuleDeliverablesView {
+  
+  readonly visible: boolean;
+  
+  readonly count: number | null;
+  
+  readonly excerpt: RosterSnapshotRecentResult | null;
+}
+
+
+
+
+
+
+export function describeCapsuleDeliverables(
+  state: RosterPanelState,
+  nowMs: number,
+  windowMs: number = ROSTER_STALE_WINDOW_MS,
+): CapsuleDeliverablesView {
+  if (
+    state.kind !== "snapshot" ||
+    isRosterSnapshotStale(state.snapshot, nowMs, windowMs)
+  ) {
+    return { visible: false, count: null, excerpt: null };
+  }
+  const count = countSettledUndelivered(state.snapshot);
+  return {
+    visible: count > 0,
+    count,
+    excerpt: count > 0 ? state.snapshot.recentResult ?? null : null,
+  };
+}

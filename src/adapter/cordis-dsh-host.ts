@@ -1,9 +1,10 @@
 import type { DshHost } from "../core/dsh-host.js";
 import type { DurabilityPort } from "../core/durability.js";
 import type { AccessRequestEvent } from "../core/access-types.js";
-import { clampActivity } from "../core/report-clamp.js";
+import { clampActivity, clampRecentResultExcerpt } from "../core/report-clamp.js";
 import type { UserQuestionsLike } from "./access-prompt.js";
 import type { SettledEvent, SpawnOptions, TerminalWorkerStatus } from "../core/types.js";
+import type { RosterRecentResultSource } from "../core/roster-snapshot.js";
 import { assembleWorkerPrompt } from "../worker/prompt.js";
 import {
   normalizeWorkerErrorReport,
@@ -202,6 +203,15 @@ export interface CordisDshHost extends DshHost {
 
   recentActivity(workerId: string): string | null;
   
+
+
+
+
+
+
+
+  recentResult(workerId: string): RosterRecentResultSource | null;
+  
   emitStepBoundary(workerId: string): void;
   
   onWorkerTurnStarted?: (workerId: string) => void;
@@ -359,6 +369,11 @@ export function createCordisDshHost(
   
   
   const workerActivity = new Map<string, string>();
+  
+  
+  
+  
+  const workerResults = new Map<string, RosterRecentResultSource>();
   let wakeMissingLogged = false;
 
   function ownsSession(agentSessionId: string): string | undefined {
@@ -383,6 +398,16 @@ export function createCordisDshHost(
       report: normalizeSettleReport(status, end.lastAssistantMessage),
       transcriptRef: workerId,
     };
+    
+    
+    
+    
+    const excerpt = clampRecentResultExcerpt(event.report);
+    if (excerpt !== null) {
+      workerResults.set(workerId, { text: excerpt, settledAtMs: Date.now() });
+    } else {
+      workerResults.delete(workerId);
+    }
     for (const cb of [...settledCallbacks]) {
       cb(event);
     }
@@ -442,6 +467,10 @@ export function createCordisDshHost(
 
     recentActivity(workerId: string): string | null {
       return workerActivity.get(workerId) ?? null;
+    },
+
+    recentResult(workerId: string): RosterRecentResultSource | null {
+      return workerResults.get(workerId) ?? null;
     },
 
     emitStepBoundary(workerId: string): void {
@@ -595,6 +624,7 @@ export function createCordisDshHost(
       spawnControllers.clear();
       workers.clear();
       workerActivity.clear();
+      workerResults.clear();
       settledCallbacks.length = 0;
       stepBoundaryCallbacks.length = 0;
       accessRequestCallbacks.length = 0;

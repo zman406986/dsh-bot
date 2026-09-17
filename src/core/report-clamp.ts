@@ -14,6 +14,14 @@ export const ERROR_CLAMP_CHARS = 800;
 export const CHECK_ACTIVITY_CHARS = 120;
 
 
+
+
+
+
+
+export const RECENT_RESULT_EXCERPT_CHARS = 200;
+
+
 export const TOOL_RESULT_SUMMARY_MAX_ROWS = 20;
 
 
@@ -93,4 +101,22 @@ export function clampActivity(
   if (text.length === 0) return null;
   if (text.length <= limit) return text;
   return `${text.slice(0, limit)}…`;
+}
+
+
+
+
+
+
+
+
+export function clampRecentResultExcerpt(
+  raw: string | null | undefined,
+  limit: number = RECENT_RESULT_EXCERPT_CHARS,
+): string | null {
+  if (raw === undefined || raw === null) return null;
+  const text = raw.trim();
+  if (text.length === 0) return null;
+  if (text.length <= limit) return text;
+  return `${text.slice(0, limit - 1)}…`;
 }
