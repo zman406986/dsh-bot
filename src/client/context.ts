@@ -74,8 +74,72 @@ export interface ClientEffectContext {
 }
 
 
+
+
+
+
+
+
+
+export interface ScopedAgentContextLike {
+  conversation?: {
+    
+    send(text: string): Promise<void>;
+  };
+}
+
+
+
+
+
+
+
+export interface ClientSessionsLike {
+  list: { getSnapshot(): { current?: string } };
+  scope(id: string): ScopedAgentContextLike | undefined;
+}
+
+
+
+
+
+
+
+export interface ClientConversationLike {
+  input: {
+    for(actx: unknown): { setDraft(text: string): void };
+  };
+}
+
+
+
+
+
+
+export interface ClientRemoteLike {
+  commands: {
+    execute(
+      sessionId: string,
+      line: string,
+      attachments: readonly unknown[],
+    ): Promise<unknown>;
+  };
+}
+
+
+
+
+
+
+
+
+
+
 export interface ClientContext extends ClientEffectContext {
   slots: SlotsServiceLike;
   locale: LocaleServiceLike;
   inject?: ClientInjectFn;
+  remote?: ClientRemoteLike;
+  sessions?: ClientSessionsLike;
+  conversation?: ClientConversationLike;
 }

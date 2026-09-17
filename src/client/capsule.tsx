@@ -61,6 +61,11 @@ import {
   type CapsuleStore,
   type OnActivationIntent,
 } from "./capsule-store.js";
+import {
+  type CapsuleActionStatus,
+  type CapsuleActionStatusBox,
+  type SteerPrefillOutcome,
+} from "./actions.js";
 import { createRosterPanel } from "./panel.js";
 import {
   ROSTER_STALE_RECHECK_MS,
@@ -71,6 +76,11 @@ import type { TranslateFn } from "./overlay.js";
 
 
 const CAPSULE_CLASS = "multitask-dispatcher-capsule";
+
+
+const noopSubscribe = () => () => {};
+const IDLE_STATUS_BOX: CapsuleActionStatusBox = { copyKey: null, version: 0 };
+const noopStatusBox = (): CapsuleActionStatusBox => IDLE_STATUS_BOX;
 
 
 
@@ -96,7 +106,13 @@ export const CAPSULE_CSS = `
 .${CAPSULE_CLASS}__activation-pitch{opacity:.7}
 .${CAPSULE_CLASS}__activation-button{align-self:flex-start;padding:3px 10px;border-radius:6px;border:1px solid #30363d;background:#21262d;color:inherit;cursor:pointer;font:inherit}
 .${CAPSULE_CLASS}__activation-button:hover{border-color:#8b949e}
+.${CAPSULE_CLASS}__action-notice{opacity:.85;color:#f85149;font-size:11px}
 `;
+
+
+
+
+
 
 
 
@@ -112,11 +128,17 @@ export function createDispatcherCapsule(
   store: RosterStore,
   capsule: CapsuleStore,
   onActivationIntent: OnActivationIntent = noopOnActivationIntent,
+  actionStatus?: CapsuleActionStatus,
+  onRowSteer?: (workerId: string) => SteerPrefillOutcome,
 ): () => JSX.Element {
-  const Panel = createRosterPanel(t, store);
+  const Panel = createRosterPanel(t, store, onRowSteer);
   return () => {
     const box = useSyncExternalStore(store.subscribe, store.getBox);
     const expansion = useSyncExternalStore(capsule.subscribe, capsule.getBox);
+    const actionBox = useSyncExternalStore(
+      actionStatus?.subscribe ?? noopSubscribe,
+      actionStatus?.getBox ?? noopStatusBox,
+    );
     const now = Date.now();
     const chip = describeCapsuleChip(box.state, now);
     const activation = describeCapsuleActivationRow(box.state, now);
@@ -172,6 +194,16 @@ export function createDispatcherCapsule(
                 >
                   {t(affordance.labelKey)}
                 </button>
+              ) : null}
+              {
+
+
+
+}
+              {actionBox.copyKey !== null ? (
+                <div className={`${CAPSULE_CLASS}__action-notice`}>
+                  {t(actionBox.copyKey)}
+                </div>
               ) : null}
             </div>
             {

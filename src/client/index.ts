@@ -27,6 +27,18 @@
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
 import type { ClientContext } from "./context.js";
 import {
   LOCALE_NAMESPACE,
@@ -34,8 +46,23 @@ import {
   SHELL_OVERLAY_SLOT,
   rosterOverlayRegistration,
 } from "./overlay.js";
-import { createDispatcherCapsule } from "./capsule.js";
-import { createCapsuleStore, type CapsuleStore } from "./capsule-store.js";
+import {
+  CAPSULE_STOP_MESSAGE_KEY,
+  activationOutcomeCopyKey,
+  bindCommandTransport,
+  createCapsuleActionStatus,
+  sendActivationIntent,
+  tryPrefillSteer,
+  type SteerPrefillOutcome,
+} from "./actions.js";
+import {
+  createDispatcherCapsule
+} from "./capsule.js";
+import {
+  createCapsuleStore,
+  type CapsuleStore,
+  type OnActivationIntent,
+} from "./capsule-store.js";
 import { createRosterStore, type RosterStore } from "./roster-store.js";
 import { createToolviewComponent } from "./toolview-panel.js";
 import {
@@ -107,9 +134,49 @@ export function applyClientModule(
   
   
   ctx.slots.inject(SHELL_OVERLAY_SLOT, () => {
+    const t = ctx.locale.bind(LOCALE_NAMESPACE);
+
+    
+    
+    
+    
+    const transport = bindCommandTransport({
+      remote: () => ctx.remote,
+      sessions: () => ctx.sessions,
+    });
+    const actionStatus = createCapsuleActionStatus();
+    const currentSessionId = () => ctx.sessions?.list.getSnapshot().current;
+    const onActivationIntent: OnActivationIntent = (intent) => {
+      
+      
+      actionStatus.set(null);
+      const seat = ctx.locale.bind(LOCALE_NAMESPACE);
+      void sendActivationIntent(
+        transport,
+        currentSessionId,
+        intent,
+        seat(CAPSULE_STOP_MESSAGE_KEY),
+      ).then((outcome) => actionStatus.set(activationOutcomeCopyKey(outcome)));
+    };
+    const onRowSteer = (workerId: string): SteerPrefillOutcome =>
+      tryPrefillSteer(
+        {
+          sessions: () => ctx.sessions,
+          conversation: () => ctx.conversation,
+        },
+        workerId,
+      );
+
     ctx.slots.register(
       rosterOverlayRegistration(),
-      createDispatcherCapsule(ctx.locale.bind(LOCALE_NAMESPACE), store, capsule),
+      createDispatcherCapsule(
+        t,
+        store,
+        capsule,
+        onActivationIntent,
+        actionStatus,
+        onRowSteer,
+      ),
     );
   });
 
