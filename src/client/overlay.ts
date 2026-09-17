@@ -117,6 +117,14 @@ export const localeDictionary: LocaleDictionary = {
     "toolview.field.steer": "Steer",
     "toolview.field.delivered": "Delivered",
     "toolview.field.attachments": "Attachments",
+    
+    
+    
+    
+    
+    
+    "activation.presence-hint":
+      "The Workers panel shows live progress; results arrive in this chat as they finish.",
   },
   zh: {
     "roster.title": "工作者",
@@ -143,6 +151,8 @@ export const localeDictionary: LocaleDictionary = {
     "toolview.field.steer": "纠偏",
     "toolview.field.delivered": "已送达",
     "toolview.field.attachments": "附件",
+    "activation.presence-hint":
+      "“工作者”面板会显示实时进度；结果完成后会直接送达本聊天。",
   },
 };
 

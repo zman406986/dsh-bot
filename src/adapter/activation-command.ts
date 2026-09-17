@@ -23,9 +23,24 @@ export const DISPATCHER_START_DESCRIPTION =
   "Turn this chat into the multitask dispatcher for this session.";
 
 
+
+
+
+
+
+
+
+
+
+export const ACTIVATION_PRESENCE_HINT =
+  "The Workers panel shows live progress; results arrive in this chat as " +
+  "they finish.";
+
+
 export const DISPATCHER_START_SUCCESS =
   "Dispatcher active in this chat. Workers spawned here report back here; " +
-  "use /dispatcher-steer to nudge a running worker.";
+  "use /dispatcher-steer to nudge a running worker. " +
+  ACTIVATION_PRESENCE_HINT;
 
 
 export const DISPATCHER_START_ALREADY_HERE =
