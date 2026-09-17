@@ -90,9 +90,14 @@ export interface PluginConfig {
 
 
 
+
+
+
+
+
 type CordisContext = AdapterContext &
   SettingsInjectContext & {
-    effect: (dispose: () => void) => void;
+    effect: (execute: () => unknown, label?: string) => unknown;
   };
 
 
@@ -449,23 +454,30 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   });
 
   
-  const disposeCommand = registerDispatcherStartCommand({
-    ctx,
-    activeSessionId: () => lifecycle.dispatcherSessionId(),
-    activate: (agent) => lifecycle.activate(agent),
-  });
-  ctx.effect(disposeCommand);
+  
+  
+  
+  
+  ctx.effect(function* () {
+    yield registerDispatcherStartCommand({
+      ctx,
+      activeSessionId: () => lifecycle.dispatcherSessionId(),
+      activate: (agent) => lifecycle.activate(agent),
+    });
+  }, "multitask-dispatcher: dispatcher-start command");
 
   
   
   
   
-  const disposeSteerCommand = registerDispatcherSteerCommand({
-    ctx,
-    activeSessionId: () => lifecycle.dispatcherSessionId(),
-    steer: (workerId, message) => multitask.steerWorker(workerId, message),
-  });
-  ctx.effect(disposeSteerCommand);
+  
+  ctx.effect(function* () {
+    yield registerDispatcherSteerCommand({
+      ctx,
+      activeSessionId: () => lifecycle.dispatcherSessionId(),
+      steer: (workerId, message) => multitask.steerWorker(workerId, message),
+    });
+  }, "multitask-dispatcher: dispatcher-steer command");
 
   
   
@@ -479,15 +491,22 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
   
-  ctx.effect(() => {
-    lifecycle.unbind();
-    deactivateToolSurface();
-    
-    multitask.clearSessionAccessPolicy();
-    
-    
-    accessPrompts.reset();
-    host.dispose();
-    void markers.dispose();
-  });
+  
+  
+  
+  
+  ctx.effect(
+    () => () => {
+      lifecycle.unbind();
+      deactivateToolSurface();
+      
+      multitask.clearSessionAccessPolicy();
+      
+      
+      accessPrompts.reset();
+      host.dispose();
+      void markers.dispose();
+    },
+    "multitask-dispatcher: plugin teardown",
+  );
 }
