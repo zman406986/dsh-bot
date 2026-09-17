@@ -1,0 +1,158 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+import { useEffect, useSyncExternalStore } from "react";
+import type { JSX } from "react";
+import {
+  CAPSULE_CHIP_OPEN_KEY,
+  CAPSULE_CHIP_WAKE_KEY,
+  CAPSULE_CHIP_WORKERS_KEY,
+  CAPSULE_COLLAPSE_KEY,
+  CAPSULE_DOT_KEYS,
+  describeCapsuleChip,
+  type CapsuleStore,
+} from "./capsule-store.js";
+import { createRosterPanel } from "./panel.js";
+import {
+  ROSTER_STALE_RECHECK_MS,
+  formatTemplate,
+  type RosterStore,
+} from "./roster-store.js";
+import type { TranslateFn } from "./overlay.js";
+
+
+const CAPSULE_CLASS = "multitask-dispatcher-capsule";
+
+
+
+
+
+
+
+export const CAPSULE_CSS = `
+.${CAPSULE_CLASS}{position:absolute;top:8px;right:8px;font-size:12px;line-height:1.5}
+.${CAPSULE_CLASS}__chip{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:12px;border:1px solid #30363d;background:#161b22;color:#c9d1d9;cursor:pointer;font:inherit}
+.${CAPSULE_CLASS}__dot{flex:none;width:8px;height:8px;border-radius:50%;background:#8b949e}
+.${CAPSULE_CLASS}__dot[data-dot="active"]{background:#2f81f7}
+.${CAPSULE_CLASS}__dot[data-dot="error"]{background:#f85149}
+.${CAPSULE_CLASS}__count{opacity:.75}
+.${CAPSULE_CLASS}__wake{padding:0 6px;border-radius:8px;border:1px solid currentColor;color:#2ea043}
+.${CAPSULE_CLASS}__card{width:320px;max-width:calc(100vw - 16px);max-height:60vh;overflow:auto;padding:10px;border:1px solid #30363d;border-radius:8px;background:#161b22;color:#c9d1d9;box-shadow:0 8px 24px rgba(0,0,0,.4)}
+.${CAPSULE_CLASS}__card-bar{display:flex;justify-content:flex-end;margin-bottom:6px}
+.${CAPSULE_CLASS}__collapse{border:none;background:transparent;color:inherit;opacity:.6;cursor:pointer;font:inherit;font-size:11px;padding:0}
+.${CAPSULE_CLASS}__collapse:hover{opacity:1}
+`;
+
+
+
+
+
+
+export function createDispatcherCapsule(
+  t: TranslateFn,
+  store: RosterStore,
+  capsule: CapsuleStore,
+): () => JSX.Element {
+  const Panel = createRosterPanel(t, store);
+  return () => {
+    const box = useSyncExternalStore(store.subscribe, store.getBox);
+    const expansion = useSyncExternalStore(capsule.subscribe, capsule.getBox);
+    const chip = describeCapsuleChip(box.state, Date.now());
+
+    
+    
+    
+    
+    useEffect(() => {
+      const handle = setInterval(store.refresh, ROSTER_STALE_RECHECK_MS);
+      return () => clearInterval(handle);
+    }, [store]);
+
+    if (expansion.expanded) {
+      return (
+        <div className={CAPSULE_CLASS} data-expanded="true">
+          <style>{CAPSULE_CSS}</style>
+          <div className={`${CAPSULE_CLASS}__card`}>
+            <div className={`${CAPSULE_CLASS}__card-bar`}>
+              <button
+                type="button"
+                className={`${CAPSULE_CLASS}__collapse`}
+                onClick={capsule.collapse}
+              >
+                {t(CAPSULE_COLLAPSE_KEY)}
+              </button>
+            </div>
+            {
+}
+            <Panel />
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className={CAPSULE_CLASS} data-expanded="false">
+        <style>{CAPSULE_CSS}</style>
+        <button
+          type="button"
+          className={`${CAPSULE_CLASS}__chip`}
+          data-dot={chip.dot}
+          aria-label={t(CAPSULE_CHIP_OPEN_KEY)}
+          onClick={capsule.expand}
+        >
+          {
+}
+          <span
+            className={`${CAPSULE_CLASS}__dot`}
+            data-dot={chip.dot}
+            role="img"
+            aria-label={t(CAPSULE_DOT_KEYS[chip.dot])}
+          />
+          {chip.workerCount !== null ? (
+            <span className={`${CAPSULE_CLASS}__count`}>
+              {formatTemplate(t(CAPSULE_CHIP_WORKERS_KEY), {
+                count: String(chip.workerCount),
+              })}
+            </span>
+          ) : null}
+          {chip.wakeCount !== null && chip.wakeCount > 0 ? (
+            <span className={`${CAPSULE_CLASS}__wake`}>
+              {formatTemplate(t(CAPSULE_CHIP_WAKE_KEY), {
+                count: String(chip.wakeCount),
+              })}
+            </span>
+          ) : null}
+        </button>
+      </div>
+    );
+  };
+}

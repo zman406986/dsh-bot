@@ -25,6 +25,8 @@
 
 
 
+
+
 import type { ClientContext } from "./context.js";
 import {
   LOCALE_NAMESPACE,
@@ -32,7 +34,8 @@ import {
   SHELL_OVERLAY_SLOT,
   rosterOverlayRegistration,
 } from "./overlay.js";
-import { createRosterPanel } from "./panel.js";
+import { createDispatcherCapsule } from "./capsule.js";
+import { createCapsuleStore, type CapsuleStore } from "./capsule-store.js";
 import { createRosterStore, type RosterStore } from "./roster-store.js";
 import { createToolviewComponent } from "./toolview-panel.js";
 import {
@@ -50,7 +53,7 @@ export const inject: readonly string[] = ["slots", "locale"];
 
 
 export function apply(ctx: ClientContext): void {
-  applyClientModule(ctx, createRosterStore());
+  applyClientModule(ctx, createRosterStore(), createCapsuleStore());
 }
 
 
@@ -59,7 +62,13 @@ export function apply(ctx: ClientContext): void {
 
 
 
-export function applyClientModule(ctx: ClientContext, store: RosterStore): void {
+
+
+export function applyClientModule(
+  ctx: ClientContext,
+  store: RosterStore,
+  capsule: CapsuleStore = createCapsuleStore(),
+): void {
   
   
   ctx.effect(
@@ -95,10 +104,12 @@ export function applyClientModule(ctx: ClientContext, store: RosterStore): void 
   
   
   
+  
+  
   ctx.slots.inject(SHELL_OVERLAY_SLOT, () => {
     ctx.slots.register(
       rosterOverlayRegistration(),
-      createRosterPanel(ctx.locale.bind(LOCALE_NAMESPACE), store),
+      createDispatcherCapsule(ctx.locale.bind(LOCALE_NAMESPACE), store, capsule),
     );
   });
 
