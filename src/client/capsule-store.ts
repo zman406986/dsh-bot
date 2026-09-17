@@ -73,6 +73,23 @@
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 import {
   ROSTER_STALE_WINDOW_MS,
   isRosterSnapshotStale,
@@ -366,6 +383,106 @@ export const CAPSULE_DELIVERABLES_EXPAND_KEY = "capsule.deliverables.expand";
 
 
 export const CAPSULE_DELIVERABLES_COLLAPSE_KEY = "capsule.deliverables.collapse";
+
+
+
+
+
+
+
+
+
+export const FLAG_SETTINGS_KEY = "enabled";
+
+
+export const CAPSULE_FOOTER_FLAG_ON_KEY = "capsule.footer.flag.on";
+
+
+export const CAPSULE_FOOTER_FLAG_OFF_KEY = "capsule.footer.flag.off";
+
+
+
+
+
+
+export const CAPSULE_FOOTER_SETTINGS_HINT_KEY = "capsule.footer.settings-hint";
+
+
+
+
+
+
+
+export interface CapsuleFooterView {
+  readonly flagEnabled: boolean | null;
+}
+
+
+
+
+
+
+export function describeCapsuleFooter(channelValue: unknown): CapsuleFooterView {
+  if (typeof channelValue !== "object" || channelValue === null) {
+    return { flagEnabled: null };
+  }
+  const enabled = (channelValue as Record<string, unknown>)[FLAG_SETTINGS_KEY];
+  return { flagEnabled: typeof enabled === "boolean" ? enabled : null };
+}
+
+
+export interface CapsuleFooterBox {
+  readonly flagEnabled: boolean | null;
+  readonly version: number;
+}
+
+export interface CapsuleFooterStore {
+  
+  getBox(): CapsuleFooterBox;
+  
+
+
+
+
+
+  applyChannelValue(value: unknown): void;
+  
+  subscribe(listener: () => void): () => void;
+}
+
+
+
+
+
+
+export function createCapsuleFooterStore(): CapsuleFooterStore {
+  let flagEnabled: boolean | null = null;
+  let version = 0;
+  let box: CapsuleFooterBox = { flagEnabled, version };
+  const listeners = new Set<() => void>();
+
+  return {
+    getBox() {
+      return box;
+    },
+    applyChannelValue(value: unknown) {
+      const view = describeCapsuleFooter(value);
+      if (view.flagEnabled === null || view.flagEnabled === flagEnabled) return;
+      flagEnabled = view.flagEnabled;
+      version += 1;
+      box = { flagEnabled, version };
+      for (const listener of [...listeners]) {
+        listener();
+      }
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
 
 
 

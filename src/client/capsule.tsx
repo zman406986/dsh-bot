@@ -48,6 +48,18 @@
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
 import { useEffect, useSyncExternalStore } from "react";
 import type { JSX } from "react";
 import {
@@ -61,11 +73,16 @@ import {
   CAPSULE_DELIVERABLES_EXPAND_KEY,
   CAPSULE_DELIVERABLES_LABEL_KEY,
   CAPSULE_DOT_KEYS,
+  CAPSULE_FOOTER_FLAG_OFF_KEY,
+  CAPSULE_FOOTER_FLAG_ON_KEY,
+  CAPSULE_FOOTER_SETTINGS_HINT_KEY,
   describeCapsuleActivationRow,
   describeCapsuleChip,
   describeCapsuleDeliverables,
   dispatchActivationIntent,
   noopOnActivationIntent,
+  type CapsuleFooterBox,
+  type CapsuleFooterStore,
   type CapsuleStore,
   type OnActivationIntent,
 } from "./capsule-store.js";
@@ -89,6 +106,8 @@ const CAPSULE_CLASS = "multitask-dispatcher-capsule";
 const noopSubscribe = () => () => {};
 const IDLE_STATUS_BOX: CapsuleActionStatusBox = { copyKey: null, version: 0 };
 const noopStatusBox = (): CapsuleActionStatusBox => IDLE_STATUS_BOX;
+const IDLE_FOOTER_BOX: CapsuleFooterBox = { flagEnabled: null, version: 0 };
+const noopFooterBox = (): CapsuleFooterBox => IDLE_FOOTER_BOX;
 
 
 
@@ -121,7 +140,10 @@ export const CAPSULE_CSS = `
 .${CAPSULE_CLASS}__deliverables-toggle{border:none;background:transparent;color:inherit;opacity:.6;cursor:pointer;font:inherit;font-size:11px;padding:0}
 .${CAPSULE_CLASS}__deliverables-toggle:hover{opacity:1}
 .${CAPSULE_CLASS}__deliverables-excerpt{flex-basis:100%;white-space:pre-wrap;word-break:break-word;opacity:.85;font-size:11px}
+.${CAPSULE_CLASS}__footer{display:flex;flex-wrap:wrap;gap:2px 12px;margin-top:10px;padding-top:8px;border-top:1px solid #30363d;opacity:.7;font-size:11px}
 `;
+
+
 
 
 
@@ -144,6 +166,7 @@ export function createDispatcherCapsule(
   onActivationIntent: OnActivationIntent = noopOnActivationIntent,
   actionStatus?: CapsuleActionStatus,
   onRowSteer?: (workerId: string) => SteerPrefillOutcome,
+  footer?: CapsuleFooterStore,
 ): () => JSX.Element {
   const Panel = createRosterPanel(t, store, onRowSteer);
   return () => {
@@ -152,6 +175,10 @@ export function createDispatcherCapsule(
     const actionBox = useSyncExternalStore(
       actionStatus?.subscribe ?? noopSubscribe,
       actionStatus?.getBox ?? noopStatusBox,
+    );
+    const footerBox = useSyncExternalStore(
+      footer?.subscribe ?? noopSubscribe,
+      footer?.getBox ?? noopFooterBox,
     );
     const now = Date.now();
     const chip = describeCapsuleChip(box.state, now);
@@ -269,6 +296,39 @@ export function createDispatcherCapsule(
                 ) : null}
               </div>
             ) : null}
+            {
+
+
+
+
+
+
+
+
+}
+            <div
+              className={`${CAPSULE_CLASS}__footer`}
+              data-flag={
+                footerBox.flagEnabled === null
+                  ? "unknown"
+                  : footerBox.flagEnabled
+                    ? "on"
+                    : "off"
+              }
+            >
+              {footerBox.flagEnabled !== null ? (
+                <span className={`${CAPSULE_CLASS}__footer-flag`}>
+                  {t(
+                    footerBox.flagEnabled
+                      ? CAPSULE_FOOTER_FLAG_ON_KEY
+                      : CAPSULE_FOOTER_FLAG_OFF_KEY,
+                  )}
+                </span>
+              ) : null}
+              <span className={`${CAPSULE_CLASS}__footer-hint`}>
+                {t(CAPSULE_FOOTER_SETTINGS_HINT_KEY)}
+              </span>
+            </div>
           </div>
         </div>
       );

@@ -112,6 +112,14 @@ export interface LocaleDictionary {
 
 
 
+
+
+
+
+
+
+
+
 export const localeDictionary: LocaleDictionary = {
   en: {
     "roster.title": "Workers",
@@ -169,6 +177,14 @@ export const localeDictionary: LocaleDictionary = {
     "capsule.deliverables.count": "{count} awaiting delivery",
     "capsule.deliverables.expand": "Show latest result",
     "capsule.deliverables.collapse": "Hide latest result",
+    
+    
+    
+    
+    "capsule.footer.flag.on": "Dispatcher setting: enabled",
+    "capsule.footer.flag.off": "Dispatcher setting: disabled",
+    "capsule.footer.settings-hint":
+      "Change it in Settings → Multitask Dispatcher — takes effect in new chats.",
     
     
     
@@ -235,6 +251,13 @@ export const localeDictionary: LocaleDictionary = {
     "capsule.deliverables.count": "{count} 个等待送达",
     "capsule.deliverables.expand": "显示最新结果",
     "capsule.deliverables.collapse": "隐藏最新结果",
+    
+    
+    
+    "capsule.footer.flag.on": "调度器设置：已启用",
+    "capsule.footer.flag.off": "调度器设置：已停用",
+    "capsule.footer.settings-hint":
+      "可在 设置 → Multitask Dispatcher 中更改——对新会话生效。",
     "capsule.activation.start": "在本聊天中启动调度器",
     "capsule.activation.stop": "请求调度器停止",
     "capsule.activation.pitch":

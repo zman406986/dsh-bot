@@ -39,6 +39,7 @@
 
 
 
+
 import type { ClientContext } from "./context.js";
 import {
   LOCALE_NAMESPACE,
@@ -59,7 +60,9 @@ import {
   createDispatcherCapsule
 } from "./capsule.js";
 import {
+  createCapsuleFooterStore,
   createCapsuleStore,
+  type CapsuleFooterStore,
   type CapsuleStore,
   type OnActivationIntent,
 } from "./capsule-store.js";
@@ -80,8 +83,14 @@ export const inject: readonly string[] = ["slots", "locale"];
 
 
 export function apply(ctx: ClientContext): void {
-  applyClientModule(ctx, createRosterStore(), createCapsuleStore());
+  applyClientModule(
+    ctx,
+    createRosterStore(),
+    createCapsuleStore(),
+    createCapsuleFooterStore(),
+  );
 }
+
 
 
 
@@ -95,6 +104,7 @@ export function applyClientModule(
   ctx: ClientContext,
   store: RosterStore,
   capsule: CapsuleStore = createCapsuleStore(),
+  footer: CapsuleFooterStore = createCapsuleFooterStore(),
 ): void {
   
   
@@ -103,6 +113,8 @@ export function applyClientModule(
     "multitask-dispatcher: locale dictionaries",
   );
 
+  
+  
   
   
   
@@ -121,6 +133,7 @@ export function applyClientModule(
       }
       disposeWatch = settings.watch(LOCALE_NAMESPACE, (value) => {
         store.applyChannelValue(value);
+        footer.applyChannelValue(value);
       });
     });
     return () => {
@@ -176,6 +189,7 @@ export function applyClientModule(
         onActivationIntent,
         actionStatus,
         onRowSteer,
+        footer,
       ),
     );
   });
