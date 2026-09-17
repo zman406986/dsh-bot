@@ -21,6 +21,34 @@
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 import {
   ROSTER_SETTINGS_KEY,
   ROSTER_STALE_WINDOW_MS,
@@ -28,6 +56,7 @@ import {
   parseRosterSnapshot,
   type RosterSnapshot,
   type RosterSnapshotBlocked,
+  type RosterSnapshotWorker,
 } from "../core/roster-snapshot.js";
 import { isTerminalStatus, type WorkerStatus } from "../core/types.js";
 import type { AccessClass } from "../core/access-types.js";
@@ -122,12 +151,44 @@ export function createRosterStore(): RosterStore {
 }
 
 
+export type RosterSectionId = "active" | "needs-you" | "finished";
+
+
+export const ROSTER_SECTION_IDS: readonly RosterSectionId[] = [
+  "active",
+  "needs-you",
+  "finished",
+];
+
+
+export const ROSTER_SECTION_KEYS: Readonly<Record<RosterSectionId, string>> = {
+  active: "roster.section.active",
+  "needs-you": "roster.section.needs-you",
+  finished: "roster.section.finished",
+};
+
+
+export const ROSTER_FINISHED_COUNT_KEY = "roster.finished.count";
+
+
 
 
 
 export interface RosterRowView {
   readonly workerId: string;
+  
+
+
+
+
   readonly title: string;
+  
+
+
+
+
+
+  readonly kindLabel: string;
   
   readonly statusLabel: string;
   
@@ -147,16 +208,72 @@ export interface RosterRowView {
   
   readonly finished: boolean;
   
+
+
+
+  readonly section: RosterSectionId;
+  
+
+
+
+
+  readonly collapsed: boolean;
+  
+  readonly startText: string;
+  
   readonly elapsedText: string;
   readonly toolCallCount: number;
 }
+
+
+export interface RosterSectionView {
+  readonly id: RosterSectionId;
+  
+  readonly titleKey: string;
+  
+
+
+
+
+  readonly rows: readonly RosterRowView[];
+  
+
+
+
+
+  readonly collapsedCount: number;
+}
+
+
+
+
 
 
 export type RosterPanelView =
   | { readonly kind: "unavailable" }
   | { readonly kind: "loading" }
   | { readonly kind: "empty" }
-  | { readonly kind: "rows"; readonly rows: readonly RosterRowView[] };
+  | { readonly kind: "rows"; readonly sections: readonly RosterSectionView[] };
+
+
+
+
+
+
+
+
+export function rosterViewCopyKey(view: RosterPanelView): string | null {
+  switch (view.kind) {
+    case "unavailable":
+      return "roster.unavailable";
+    case "loading":
+      return "roster.loading";
+    case "empty":
+      return "roster.empty";
+    case "rows":
+      return null;
+  }
+}
 
 
 
@@ -230,6 +347,65 @@ export function formatRosterElapsed(ms: number): string {
 
 
 
+export function rosterKindLabel(kind: RosterSnapshotWorker["kind"]): string {
+  const labels: Readonly<Record<string, string>> = { worker: "worker" };
+  return labels[kind] ?? kind;
+}
+
+
+
+
+
+
+export function rosterGenericTitle(
+  kind: RosterSnapshotWorker["kind"],
+  workerId: string,
+): string {
+  return `${rosterKindLabel(kind)} ${workerId}`;
+}
+
+
+
+
+
+
+export function formatRosterStartTime(ms: number): string {
+  const date = new Date(ms);
+  const hours = String(date.getHours()).padStart(2, "0");
+  const minutes = String(date.getMinutes()).padStart(2, "0");
+  return `${hours}:${minutes}`;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export function rosterSectionFor(
+  status: WorkerStatus,
+  blocked: RosterSnapshotBlocked | null,
+  delivered: boolean,
+): RosterSectionId {
+  if (blocked !== null) return "needs-you";
+  if (isTerminalStatus(status)) return delivered ? "finished" : "needs-you";
+  return "active";
+}
+
+
+
+
+
+
+
+
 export function describeRosterPanel(
   state: RosterPanelState,
   nowMs: number,
@@ -241,27 +417,52 @@ export function describeRosterPanel(
     return { kind: "unavailable" };
   }
   if (state.snapshot.workers.length === 0) return { kind: "empty" };
+
+  const rows = state.snapshot.workers.map((worker): RosterRowView => {
+    const finished = isTerminalStatus(worker.status);
+    const landed = finished && !worker.delivered;
+    const section = rosterSectionFor(
+      worker.status,
+      worker.blocked,
+      worker.delivered,
+    );
+    return {
+      workerId: worker.workerId,
+      title:
+        worker.title.length > 0
+          ? worker.title
+          : rosterGenericTitle(worker.kind, worker.workerId),
+      kindLabel: rosterKindLabel(worker.kind),
+      statusLabel: rosterStatusLabel(worker.status),
+      visual: rosterStatusVisual(worker.status),
+      todoId: worker.todoId,
+      blocked: worker.blocked,
+      marker:
+        worker.blocked !== null
+          ? { kind: "blocked", blocked: worker.blocked }
+          : landed
+            ? { kind: "landed" }
+            : null,
+      finished,
+      section,
+      
+      
+      collapsed: section === "finished",
+      startText: formatRosterStartTime(worker.startedAtMs),
+      elapsedText: formatRosterElapsed(nowMs - worker.startedAtMs),
+      toolCallCount: worker.toolCallCount,
+    };
+  });
+
   return {
     kind: "rows",
-    rows: state.snapshot.workers.map((worker) => {
-      const finished = isTerminalStatus(worker.status);
-      const landed = finished && !worker.delivered;
+    sections: ROSTER_SECTION_IDS.map((id): RosterSectionView => {
+      const inSection = rows.filter((row) => row.section === id);
       return {
-        workerId: worker.workerId,
-        title: worker.title.length > 0 ? worker.title : worker.workerId,
-        statusLabel: rosterStatusLabel(worker.status),
-        visual: rosterStatusVisual(worker.status),
-        todoId: worker.todoId,
-        blocked: worker.blocked,
-        marker:
-          worker.blocked !== null
-            ? { kind: "blocked", blocked: worker.blocked }
-            : landed
-              ? { kind: "landed" }
-              : null,
-        finished,
-        elapsedText: formatRosterElapsed(nowMs - worker.startedAtMs),
-        toolCallCount: worker.toolCallCount,
+        id,
+        titleKey: ROSTER_SECTION_KEYS[id],
+        rows: inSection,
+        collapsedCount: inSection.filter((row) => row.collapsed).length,
       };
     }),
   };

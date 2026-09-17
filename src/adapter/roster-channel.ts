@@ -23,6 +23,19 @@ import type { SettingsOwnerScopeLike } from "./settings-section.js";
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
 export interface RosterChannelStats {
   
   readonly attached: boolean;
