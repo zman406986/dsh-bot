@@ -62,6 +62,13 @@
 
 
 
+
+
+
+
+
+
+
 import type {
   AccessDecision,
   AccessNotice,
@@ -214,6 +221,20 @@ export function describeAccessAction(body: AccessRequestBody): string {
 
 
 
+
+
+export function isWildcardAccessTarget(target: string): boolean {
+  return target.includes("*");
+}
+
+
+
+
+
+
+
+
+
 export function accessPromptQuestion(ticket: {
   workerId: string;
   requestId: string;
@@ -228,11 +249,13 @@ export function accessPromptQuestion(ticket: {
     id: accessPromptQuestionId(ticket.requestId),
     question: `Worker ${ticket.workerId} needs approval to ${describeAccessAction(ticket.body)}.`,
     detail,
-    options: [
-      { label: ACCESS_PROMPT_ALLOW },
-      { label: ACCESS_PROMPT_ALWAYS_ALLOW },
-      { label: ACCESS_PROMPT_DENY },
-    ],
+    options: isWildcardAccessTarget(ticket.body.target)
+      ? [{ label: ACCESS_PROMPT_ALLOW }, { label: ACCESS_PROMPT_DENY }]
+      : [
+          { label: ACCESS_PROMPT_ALLOW },
+          { label: ACCESS_PROMPT_ALWAYS_ALLOW },
+          { label: ACCESS_PROMPT_DENY },
+        ],
   };
 }
 
@@ -324,6 +347,8 @@ export interface AccessPromptPumpOptions {
 
   readonly resolve: (workerId: string, decision: AccessDecision) => boolean;
   
+
+
 
 
 
@@ -435,7 +460,15 @@ export function createAccessPromptPump(
         options.notifyExpired?.(ticket);
         return;
       }
-      if (choice === "always-allow") {
+      if (
+        choice === "always-allow" &&
+        !isWildcardAccessTarget(ticket.body.target)
+      ) {
+        
+        
+        
+        
+        
         
         
         options.alwaysAllow?.(ticket);

@@ -17,6 +17,7 @@ import {
   createSettingsRosterChannel,
   createStorageDomainDurability,
   installMultitaskSettingsSection,
+  isWildcardAccessTarget,
   registerDispatcherStartCommand,
   registerDispatcherSteerCommand,
   registerDispatcherTools,
@@ -293,7 +294,13 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     
     
     
+    
+    
+    
+    
+    
     alwaysAllow: (ticket) => {
+      if (isWildcardAccessTarget(ticket.body.target)) return;
       multitask.accessPolicy.set({
         class: ticket.body.class,
         targetPattern: ticket.body.target,
