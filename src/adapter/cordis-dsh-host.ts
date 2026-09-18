@@ -31,6 +31,21 @@ export interface AgentLike {
   followup(message: unknown): void;
   
   inject?(message: unknown): void;
+  
+
+
+
+
+
+
+
+
+
+
+
+  readonly ctx?: {
+    readonly tools?: ToolsLike;
+  };
 }
 
 export interface ContinuableStartLike {
@@ -187,13 +202,22 @@ export interface CordisDshHostOptions {
 
 export interface CordisDshHost extends DshHost {
   
+
   bindParent(agent: AgentLike, sessionId: string): void;
   
-  unbindParent(): void;
+
+
+
+
+  unbindParent(sessionId?: string): void;
   
   hasParent(): boolean;
   
-  readonly parentAgent: AgentLike | null;
+
+
+
+
+  parentAgentOf(sessionId: string): AgentLike | undefined;
   
   listLiveJobs(): readonly JobSnapshotLike[];
   
@@ -382,8 +406,14 @@ export function createCordisDshHost(
   const markers = options?.markers;
   const composeWakeText = options?.composeWakeText;
 
-  let parent: AgentLike | null = null;
-  let parentSessionId: string | null = null;
+  
+
+
+
+
+
+
+  const parents = new Map<string, AgentLike>();
   const workers = new Map<string, WorkerEntry>();
   const spawnControllers = new Map<string, AbortController>();
   const settledCallbacks: Array<(event: SettledEvent) => void> = [];
@@ -465,21 +495,23 @@ export function createCordisDshHost(
 
   const host: CordisDshHost = {
     bindParent(agent: AgentLike, sessionId: string): void {
-      parent = agent;
-      parentSessionId = sessionId;
+      parents.set(sessionId, agent);
     },
 
-    unbindParent(): void {
-      parent = null;
-      parentSessionId = null;
+    unbindParent(sessionId?: string): void {
+      if (sessionId === undefined) {
+        parents.clear();
+        return;
+      }
+      parents.delete(sessionId);
     },
 
     hasParent(): boolean {
-      return parent !== null;
+      return parents.size > 0;
     },
 
-    get parentAgent(): AgentLike | null {
-      return parent;
+    parentAgentOf(sessionId: string): AgentLike | undefined {
+      return parents.get(sessionId);
     },
 
     get markers(): DurabilityPort | undefined {
@@ -570,9 +602,11 @@ export function createCordisDshHost(
     },
 
     async spawnWorker(prompt: string, opts: SpawnOptions): Promise<string> {
-      if (parent === null) {
+      
+      const parent = parents.get(opts.parentSessionId);
+      if (parent === undefined) {
         throw new Error(
-          "CordisDshHost: no parent agent bound; cannot spawn before dispatcher activation",
+          `CordisDshHost: no parent agent bound for session ${opts.parentSessionId}; cannot spawn before that dispatcher activation`,
         );
       }
       const controller = new AbortController();
@@ -623,7 +657,12 @@ export function createCordisDshHost(
     },
 
     async interruptWorker(workerId: string): Promise<void> {
-      if (parent === null) return;
+      
+      
+      const entry = workers.get(workerId);
+      const parent =
+        entry !== undefined ? parents.get(entry.parentSessionId) : undefined;
+      if (parent === undefined) return;
       
       ctx.subagents.interrupt(workerId, {
         kind: "ancestor",
@@ -632,7 +671,12 @@ export function createCordisDshHost(
     },
 
     async sendMessage(workerId: string, message: string): Promise<void> {
-      if (parent === null) {
+      
+      
+      const entry = workers.get(workerId);
+      const parent =
+        entry !== undefined ? parents.get(entry.parentSessionId) : undefined;
+      if (parent === undefined) {
         throw new Error("CordisDshHost: no parent agent bound; cannot send");
       }
       const controller = new AbortController();
@@ -693,8 +737,7 @@ export function createCordisDshHost(
       stepBoundaryCallbacks.length = 0;
       accessRequestCallbacks.length = 0;
       toolCallCallbacks.length = 0;
-      parent = null;
-      parentSessionId = null;
+      parents.clear();
     },
   };
 

@@ -115,7 +115,11 @@ export function parseSteerInput(
 export interface RegisterDispatcherSteerCommandOptions {
   readonly ctx: AdapterContext;
   
-  readonly activeSessionId: () => string | null;
+
+
+
+
+  readonly activeSessionIds: () => readonly string[];
   
 
 
@@ -138,13 +142,13 @@ export function createDispatcherSteerCommand(
     input: { hint: DISPATCHER_STEER_INPUT_HINT },
     handler(invocation) {
       const agent: AgentLike | undefined = invocation?.agent;
-      const active = options.activeSessionId();
+      const active = options.activeSessionIds();
       const sessionId =
         agent?.session == null ? undefined : String(agent.session.id);
-      if (active === null || sessionId === undefined) {
+      if (active.length === 0 || sessionId === undefined) {
         return { kind: "error", text: DISPATCHER_STEER_NOT_ACTIVE };
       }
-      if (sessionId !== active) {
+      if (!active.includes(sessionId)) {
         return { kind: "error", text: DISPATCHER_STEER_NOT_DISPATCHER };
       }
       const parsed = parseSteerInput(invocation.rawInput);

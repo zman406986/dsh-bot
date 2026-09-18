@@ -47,9 +47,10 @@ export const DISPATCHER_START_ALREADY_HERE =
   "The dispatcher is already active in this chat.";
 
 
-export const DISPATCHER_START_ALREADY_ELSEWHERE =
-  "The dispatcher is already active in another chat. Finish or clear that " +
-  "session first.";
+
+
+
+
 
 
 export const DISPATCHER_START_NOT_TOP_LEVEL =
@@ -61,9 +62,11 @@ export const DISPATCHER_START_UNRESOLVED =
   "from the chat you want to use as the dispatcher.";
 
 
-export const DISPATCHER_TOOL_GATE_REFUSAL =
-  "Dispatcher tools are only available in the activated dispatcher chat. " +
-  "Run /dispatcher-start there first.";
+
+
+
+
+
 
 export interface RegisterDispatcherStartCommandOptions {
   readonly ctx: AdapterContext;
@@ -83,8 +86,6 @@ export function activationResultCopy(
   switch (outcome.reason) {
     case "not-top-level":
       return { kind: "error", text: DISPATCHER_START_NOT_TOP_LEVEL };
-    case "already-active-elsewhere":
-      return { kind: "error", text: DISPATCHER_START_ALREADY_ELSEWHERE };
     case "already-active-here":
       return { kind: "success", text: DISPATCHER_START_ALREADY_HERE };
     case "unbound":

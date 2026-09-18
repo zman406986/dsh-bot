@@ -24,6 +24,7 @@ import {
   resolveExecSessionId,
   RESTART_DEGRADED_NOTICE,
   secretStoredAccessNotice,
+  type AccessPromptPump,
   type AdapterContext,
   type CordisDshHost,
   type SettingsInjectContext,
@@ -230,7 +231,7 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       
       return composeWakeText(multitaskRef, sessionId, (requestId) =>
-        accessPrompts.suppressesConversational(requestId),
+        pumpFor(sessionId).suppressesConversational(requestId),
       );
     },
   });
@@ -246,8 +247,11 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     
     
     
+    
+    
+    
     onRosterChanged: (sessionId) => {
-      if (lifecycle.dispatcherSessionId() === sessionId) {
+      if (lifecycle.isDispatcherSession(sessionId)) {
         publishRosterSnapshot(sessionId);
       }
     },
@@ -294,75 +298,82 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
   
-  const accessPrompts = createAccessPromptPump({
-    ...(ctx.userQuestions !== undefined
-      ? { userQuestions: ctx.userQuestions }
-      : {}),
-    isActive: () => lifecycle.dispatcherSessionId() !== null,
-    getAgent: () => host.parentAgent ?? undefined,
-    listPending: () => {
-      const sessionId = lifecycle.dispatcherSessionId();
-      if (sessionId === null) return [];
-      return multitask.listPendingAccess(sessionId);
-    },
-    resolve: (workerId, decision) => multitask.resolveAccess(workerId, decision),
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    alwaysAllow: (ticket) => {
-      if (isWildcardAccessTarget(ticket.body.target)) return;
-      multitask.accessPolicy.set({
-        class: ticket.body.class,
-        targetPattern: ticket.body.target,
-        decision: "allow",
-        scope: "session",
+  
+  const accessPumps = new Map<string, AccessPromptPump>();
+  const pumpFor = (sessionId: string): AccessPromptPump => {
+    let pump = accessPumps.get(sessionId);
+    if (pump === undefined) {
+      pump = createAccessPromptPump({
+        ...(ctx.userQuestions !== undefined
+          ? { userQuestions: ctx.userQuestions }
+          : {}),
+        isActive: () => lifecycle.isDispatcherSession(sessionId),
+        getAgent: () => host.parentAgentOf(sessionId),
+        listPending: () => multitask.listPendingAccess(sessionId),
+        resolve: (workerId, decision) =>
+          multitask.resolveAccess(workerId, decision),
         
         
         
-        session: ticket.parentSessionId,
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        alwaysAllow: (ticket) => {
+          if (isWildcardAccessTarget(ticket.body.target)) return;
+          multitask.accessPolicy.set({
+            class: ticket.body.class,
+            targetPattern: ticket.body.target,
+            decision: "allow",
+            scope: "session",
+            session: ticket.parentSessionId,
+          });
+        },
+        
+        
+        
+        notifyExpired: (ticket) => {
+          multitask.wakeBus.enqueueAccessNotice({
+            parentSessionId: ticket.parentSessionId,
+            notice: accessExpiredNotice(
+              ticket,
+              multitask.getWorker(ticket.workerId)?.title ?? ticket.workerId,
+            ),
+          });
+        },
+        
+        
+        notifySecretStored: (ticket) => {
+          multitask.wakeBus.enqueueAccessNotice({
+            parentSessionId: ticket.parentSessionId,
+            notice: secretStoredAccessNotice(
+              ticket,
+              multitask.getWorker(ticket.workerId)?.title ?? ticket.workerId,
+            ),
+          });
+        },
+        requeueConversational: (ticket) => {
+          
+          
+          multitask.wakeBus.enqueueAccessRequest({
+            parentSessionId: ticket.parentSessionId,
+            workerId: ticket.workerId,
+            requestId: ticket.requestId,
+            title:
+              multitask.getWorker(ticket.workerId)?.title ?? ticket.workerId,
+            body: ticket.body,
+          });
+        },
       });
-    },
-    
-    
-    
-    notifyExpired: (ticket) => {
-      multitask.wakeBus.enqueueAccessNotice({
-        parentSessionId: ticket.parentSessionId,
-        notice: accessExpiredNotice(
-          ticket,
-          multitask.getWorker(ticket.workerId)?.title ?? ticket.workerId,
-        ),
-      });
-    },
-    
-    
-    notifySecretStored: (ticket) => {
-      multitask.wakeBus.enqueueAccessNotice({
-        parentSessionId: ticket.parentSessionId,
-        notice: secretStoredAccessNotice(
-          ticket,
-          multitask.getWorker(ticket.workerId)?.title ?? ticket.workerId,
-        ),
-      });
-    },
-    requeueConversational: (ticket) => {
-      
-      
-      multitask.wakeBus.enqueueAccessRequest({
-        parentSessionId: ticket.parentSessionId,
-        workerId: ticket.workerId,
-        requestId: ticket.requestId,
-        title: multitask.getWorker(ticket.workerId)?.title ?? ticket.workerId,
-        body: ticket.body,
-      });
-    },
-  });
+      accessPumps.set(sessionId, pump);
+    }
+    return pump;
+  };
 
   
   
@@ -371,26 +382,26 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
   
-  let activationTools: Array<() => void> = [];
-  const activateToolSurface = (): void => {
-    if (activationTools.length > 0) return;
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  const sessionToolDisposers = new Map<string, Array<() => void>>();
+  let globalAccessDisposer: (() => void) | null = null;
+  let accessToolHolders = 0;
+
+  const acquireGlobalAccessTool = (): void => {
+    accessToolHolders += 1;
+    if (globalAccessDisposer !== null) return;
     
     
-    const toolDisposers = registerDispatcherTools({
-      ctx,
-      multitask,
-      getSessionId: () => lifecycle.dispatcherSessionId(),
-      resolveCallerSessionId: resolveExecSessionId,
-      
-      
-      recentActivity: (workerId) => host.recentActivity(workerId),
-      
-      
-      
-      lastActivityAtMs: (workerId) => host.lastActivityAtMs(workerId),
-    });
     
-    const disposeAccessTool = registerWorkerAccessTool({
+    globalAccessDisposer = registerWorkerAccessTool({
       ctx,
       deps: {
         resolveWorkerId: (exec) => {
@@ -406,13 +417,63 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
         },
       },
     });
-    activationTools = [...toolDisposers, disposeAccessTool];
   };
-  const deactivateToolSurface = (): void => {
-    for (const dispose of activationTools) {
-      dispose();
+
+  const releaseGlobalAccessTool = (): void => {
+    if (accessToolHolders > 0) accessToolHolders -= 1;
+    if (accessToolHolders > 0 || globalAccessDisposer === null) return;
+    globalAccessDisposer();
+    globalAccessDisposer = null;
+  };
+
+  const activateToolSurface = (sessionId: string): void => {
+    if (sessionToolDisposers.has(sessionId)) return;
+    const agent = host.parentAgentOf(sessionId);
+    
+    
+    
+    const toolDeps = {
+      multitask,
+      getSessionId: () => sessionId,
+      
+      
+      recentActivity: (workerId: string) => host.recentActivity(workerId),
+      
+      
+      
+      lastActivityAtMs: (workerId: string) => host.lastActivityAtMs(workerId),
+    };
+    
+    
+    
+    
+    
+    const scopedTools = agent?.ctx?.tools;
+    const disposers =
+      scopedTools !== undefined && typeof scopedTools.register === "function"
+        ? registerDispatcherTools({ ctx: { tools: scopedTools }, ...toolDeps })
+        : registerDispatcherTools({ ctx, ...toolDeps });
+    acquireGlobalAccessTool();
+    sessionToolDisposers.set(sessionId, disposers);
+  };
+
+  const deactivateToolSurface = (sessionId: string): void => {
+    const disposers = sessionToolDisposers.get(sessionId);
+    if (disposers !== undefined) {
+      
+      
+      for (const dispose of disposers) {
+        dispose();
+      }
+      sessionToolDisposers.delete(sessionId);
     }
-    activationTools = [];
+    releaseGlobalAccessTool();
+  };
+
+  const deactivateAllToolSurfaces = (): void => {
+    for (const sessionId of [...sessionToolDisposers.keys()]) {
+      deactivateToolSurface(sessionId);
+    }
   };
 
   
@@ -439,10 +500,12 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     }
     
     
-    if (lifecycle.dispatcherSessionId() !== sessionId) return;
+    
+    if (!lifecycle.isDispatcherSession(sessionId)) return;
     publishRosterSnapshot(sessionId);
     
-    accessPrompts.sync();
+    
+    pumpFor(sessionId).sync();
     if (notice !== null) {
       
       
@@ -451,7 +514,7 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       
       
-      lifecycle.wakeNotice(notice);
+      lifecycle.wakeNotice(sessionId, notice);
     }
     
     
@@ -465,22 +528,25 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   const lifecycle = bindDispatcherLifecycle(ctx, host, multitask, {
     policyEnabled: enabled,
     onActivated: (sessionId) => {
-      activateToolSurface();
+      activateToolSurface(sessionId);
       
       
       
       
       void rebuildAndNotice(sessionId);
     },
-    onDeactivated: () => {
-      deactivateToolSurface();
+    
+    
+    onDeactivated: (sessionId) => {
+      deactivateToolSurface(sessionId);
       
       
-      multitask.clearSessionAccessPolicy();
+      
+      multitask.clearSessionAccessPolicy(sessionId);
       
       
       
-      accessPrompts.reset();
+      accessPumps.get(sessionId)?.reset();
     },
   });
 
@@ -502,10 +568,11 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
   
+  
   ctx.effect(function* () {
     yield registerDispatcherSteerCommand({
       ctx,
-      activeSessionId: () => lifecycle.dispatcherSessionId(),
+      activeSessionIds: () => lifecycle.dispatcherSessionIds(),
       steer: (workerId, message) => multitask.steerWorker(workerId, message),
     });
   }, "multitask-dispatcher: dispatcher-steer command");
@@ -515,10 +582,16 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
   
+  
   host.onAccessRequest(() => {
-    accessPrompts.sync();
+    for (const sessionId of lifecycle.dispatcherSessionIds()) {
+      pumpFor(sessionId).sync();
+    }
   });
 
+  
+  
+  
   
   
   
@@ -529,12 +602,15 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   ctx.effect(
     () => () => {
       lifecycle.unbind();
-      deactivateToolSurface();
+      deactivateAllToolSurfaces();
+      
       
       multitask.clearSessionAccessPolicy();
       
       
-      accessPrompts.reset();
+      for (const pump of accessPumps.values()) {
+        pump.reset();
+      }
       host.dispose();
       void markers.dispose();
     },

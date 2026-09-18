@@ -84,19 +84,19 @@ function tryWake(agent: AgentLike, text: string): void {
 
 
 
+
+
+
 export type ActivationOutcome =
   | { readonly ok: true }
   | {
       readonly ok: false;
-      readonly reason:
-        | "not-top-level"
-        | "already-active-here"
-        | "already-active-elsewhere"
-        | "unbound";
+      readonly reason: "not-top-level" | "already-active-here" | "unbound";
     };
 
 export interface BindDispatcherLifecycleResult {
   
+
 
 
 
@@ -112,9 +112,19 @@ export interface BindDispatcherLifecycleResult {
 
 
 
-  wakeNotice(text: string): void;
+  wakeNotice(sessionId: string, text: string): void;
   
+
+
+
+
+
+
   dispatcherSessionId(): string | null;
+  
+  isDispatcherSession(sessionId: string): boolean;
+  
+  dispatcherSessionIds(): readonly string[];
   
   unbind(): void;
 }
@@ -135,8 +145,12 @@ export interface BindDispatcherLifecycleOptions {
 
 
 
-  readonly onDeactivated?: () => void;
+
+  readonly onDeactivated?: (sessionId: string) => void;
 }
+
+
+
 
 
 
@@ -166,24 +180,32 @@ export function bindDispatcherLifecycle(
   const policyEnabled = options?.policyEnabled ?? true;
   const onActivated = options?.onActivated;
   const onDeactivated = options?.onDeactivated;
-  let dispatcherSessionId: string | null = null;
-  let parentAgentRef: AgentLike | null = null;
+  
+
+
+
+
+  const sessions = new Map<string, AgentLike>();
   let unbound = false;
   const disposers: Array<() => void> = [];
 
-  function deactivate(): void {
-    if (parentAgentRef === null && dispatcherSessionId === null) return;
-    parentAgentRef = null;
-    dispatcherSessionId = null;
-    host.unbindParent();
-    onDeactivated?.();
+  function deactivateSession(sessionId: string): void {
+    if (!sessions.has(sessionId)) return;
+    sessions.delete(sessionId);
+    host.unbindParent(sessionId);
+    onDeactivated?.(sessionId);
   }
 
   disposers.push(
     ctx.on("agent/disposed", (payload: never) => {
       const { agent } = payload as { agent: AgentLike };
-      if (parentAgentRef === agent) {
-        deactivate();
+      
+      
+      for (const [sessionId, bound] of sessions) {
+        if (bound === agent) {
+          deactivateSession(sessionId);
+          return;
+        }
       }
     }),
   );
@@ -197,14 +219,15 @@ export function bindDispatcherLifecycle(
       const agentSessionId = String(agent.session.id);
 
       
-      if (dispatcherSessionId !== null && agentSessionId === dispatcherSessionId) {
+      const boundAgent = sessions.get(agentSessionId);
+      if (boundAgent !== undefined) {
         if (status === "running") {
-          multitask.wakeBus.noteTurnStarted(dispatcherSessionId);
+          multitask.wakeBus.noteTurnStarted(agentSessionId);
           
-          if (policyEnabled && parentAgentRef !== null) {
+          if (policyEnabled) {
             tryInject(
-              parentAgentRef,
-              assembleTurnReminder(multitask.listTodos(dispatcherSessionId)),
+              boundAgent,
+              assembleTurnReminder(multitask.listTodos(agentSessionId)),
             );
           }
         }
@@ -216,9 +239,9 @@ export function bindDispatcherLifecycle(
           
           
           if (policyEnabled) {
-            multitask.redriveUndelivered(dispatcherSessionId);
+            multitask.redriveUndelivered(agentSessionId);
           }
-          multitask.wakeBus.noteTurnEnded(dispatcherSessionId);
+          multitask.wakeBus.noteTurnEnded(agentSessionId);
         }
         return;
       }
@@ -249,13 +272,12 @@ export function bindDispatcherLifecycle(
         return { ok: false, reason: "not-top-level" };
       }
       const sessionId = String(agent.session.id);
-      if (parentAgentRef !== null) {
-        return dispatcherSessionId === sessionId
-          ? { ok: false, reason: "already-active-here" }
-          : { ok: false, reason: "already-active-elsewhere" };
+      if (sessions.has(sessionId)) {
+        return { ok: false, reason: "already-active-here" };
       }
-      parentAgentRef = agent;
-      dispatcherSessionId = sessionId;
+      
+      
+      sessions.set(sessionId, agent);
       host.bindParent(agent, sessionId);
       
       if (policyEnabled) {
@@ -265,21 +287,34 @@ export function bindDispatcherLifecycle(
       return { ok: true };
     },
 
-    wakeNotice(text: string): void {
+    wakeNotice(sessionId: string, text: string): void {
       
       
       
       
-      if (parentAgentRef === null) return;
-      tryWake(parentAgentRef, text);
+      const agent = sessions.get(sessionId);
+      if (agent === undefined) return;
+      tryWake(agent, text);
     },
 
     dispatcherSessionId(): string | null {
-      return dispatcherSessionId;
+      
+      const ids = [...sessions.keys()];
+      return ids.length === 0 ? null : (ids.at(-1) ?? null);
+    },
+
+    isDispatcherSession(sessionId: string): boolean {
+      return sessions.has(sessionId);
+    },
+
+    dispatcherSessionIds(): readonly string[] {
+      return [...sessions.keys()];
     },
 
     unbind(): void {
-      deactivate();
+      for (const sessionId of [...sessions.keys()]) {
+        deactivateSession(sessionId);
+      }
       unbound = true;
       for (const dispose of disposers) {
         dispose();
