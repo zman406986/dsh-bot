@@ -547,6 +547,10 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       
       accessPumps.get(sessionId)?.reset();
+      
+      
+      
+      rosterChannel.clearSession(sessionId);
     },
   });
 
@@ -611,6 +615,10 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       for (const pump of accessPumps.values()) {
         pump.reset();
       }
+      
+      
+      
+      rosterChannel.clearAllSessions();
       host.dispose();
       void markers.dispose();
     },

@@ -20,14 +20,39 @@
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 import { useSyncExternalStore } from "react";
 import type { JSX } from "react";
 import type { TranslateFn } from "./overlay.js";
-import { formatTemplate } from "./roster-store.js";
+import { formatTemplate, rosterBlockedKey } from "./roster-store.js";
 import {
+  describeRowPreview,
   describeShellPanes,
   describeShellSidebar,
   type DispatcherShellStore,
+  type ShellRowView,
+  type ShellWaitingMarker,
 } from "./shell-store.js";
 
 
@@ -49,18 +74,62 @@ export const SHELL_CSS = `
 .multitask-dispatcher-shell__row{display:flex;flex-direction:column;gap:2px;padding:6px 8px;border-radius:8px;border:1px solid transparent;cursor:pointer;min-width:0;text-align:left;background:transparent;color:inherit;font:inherit}
 .multitask-dispatcher-shell__row:hover{background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 75%,transparent)}
 .multitask-dispatcher-shell__row[data-selected="true"]{background:var(--dsw-alias-bg-layer-1);border-color:var(--dsw-alias-border-l3)}
+.multitask-dispatcher-shell__row-head{display:flex;align-items:center;gap:6px;min-width:0}
+.multitask-dispatcher-shell__dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--dsw-alias-label-tertiary)}
+.multitask-dispatcher-shell__dot[data-presence="working"]{background:var(--dsw-alias-state-business-primary)}
+.multitask-dispatcher-shell__dot[data-presence="needs-you"]{background:var(--dsw-alias-state-warn-primary)}
+.multitask-dispatcher-shell__dot[data-presence="finished"]{background:var(--dsw-alias-state-success-primary)}
 .multitask-dispatcher-shell__row-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .multitask-dispatcher-shell__row-presence{display:flex;gap:6px;flex-wrap:wrap;font-size:11px;opacity:.8}
 .multitask-dispatcher-shell__chip--working{color:var(--dsw-alias-state-business-primary)}
 .multitask-dispatcher-shell__chip--needs-you{color:var(--dsw-alias-state-warn-primary)}
 .multitask-dispatcher-shell__chip--finished{color:var(--dsw-alias-state-success-primary)}
 .multitask-dispatcher-shell__chip--unavailable{color:var(--dsw-alias-label-tertiary)}
+.multitask-dispatcher-shell__chip--waiting{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 6px;border-radius:8px;border:1px solid currentColor;color:var(--dsw-alias-state-warn-primary)}
+.multitask-dispatcher-shell__row-preview{display:none;opacity:.6;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.multitask-dispatcher-shell__row:hover .multitask-dispatcher-shell__row-preview,.multitask-dispatcher-shell__row:focus-visible .multitask-dispatcher-shell__row-preview{display:block}
 .multitask-dispatcher-shell__main{display:flex;flex-direction:column;min-width:0;min-height:0}
 .multitask-dispatcher-shell__main-header{padding:10px 14px;border-bottom:1px solid var(--dsw-alias-border-l3);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .multitask-dispatcher-shell__conversation-pending{padding:14px;opacity:.6}
 .multitask-dispatcher-shell__noselection{margin:auto;opacity:.6;padding:14px}
 .multitask-dispatcher-shell__right{min-height:0;overflow-y:auto;border-left:1px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-3);padding:10px}
 `;
+
+
+
+
+
+
+
+export function describePresenceDot(
+  row: Pick<ShellRowView, "presence" | "presenceAvailable">,
+): "working" | "needs-you" | "finished" | "idle" | "unavailable" {
+  const presence = row.presence;
+  if (!row.presenceAvailable || presence === null) return "unavailable";
+  if (presence.working > 0) return "working";
+  if (presence.needsYou > 0) return "needs-you";
+  if (presence.finished > 0) return "finished";
+  return "idle";
+}
+
+
+
+
+
+
+
+export function waitingPhrase(
+  t: TranslateFn,
+  waiting: Exclude<ShellWaitingMarker, null>,
+): string {
+  if (waiting.kind === "landed") return t("roster.landed");
+  const template = t(rosterBlockedKey(waiting.blocked.class));
+  const safe =
+    template === rosterBlockedKey(waiting.blocked.class)
+      ? t("roster.blocked.other")
+      : template;
+  return formatTemplate(safe, { target: waiting.blocked.target });
+}
 
 
 export interface ShellHosts {
@@ -71,26 +140,26 @@ export interface ShellHosts {
 
 
   readonly rosterPanel?: (sessionId: string) => JSX.Element | null;
+  
+
+
+
+
+
+  readonly onSelectSession?: (sessionId: string) => void;
 }
 
 
 function ShellRow(props: {
   t: TranslateFn;
-  row: {
-    sessionId: string;
-    title: string;
-    dispatcher: boolean;
-    presence: {
-      working: number;
-      needsYou: number;
-      finished: number;
-    } | null;
-    selected: boolean;
-  };
+  row: ShellRowView;
   onSelect: (sessionId: string) => void;
 }): JSX.Element {
   const { t, row, onSelect } = props;
   const presence = row.presence;
+  const presenceAvailable = row.presenceAvailable;
+  const dot = describePresenceDot(row);
+  const preview = describeRowPreview(row, presenceAvailable);
   return (
     <li>
       <button
@@ -99,11 +168,19 @@ function ShellRow(props: {
         data-session-id={row.sessionId}
         data-dispatcher={row.dispatcher ? "true" : "false"}
         data-selected={row.selected ? "true" : "false"}
+        data-presence={dot}
         onClick={() => onSelect(row.sessionId)}
       >
-        <span className={`${SHELL_CLASS}__row-title`}>{row.title}</span>
+        <span className={`${SHELL_CLASS}__row-head`}>
+          <span
+            className={`${SHELL_CLASS}__dot`}
+            data-presence={dot}
+            aria-hidden="true"
+          />
+          <span className={`${SHELL_CLASS}__row-title`}>{row.title}</span>
+        </span>
         <span className={`${SHELL_CLASS}__row-presence`}>
-          {presence === null ? (
+          {!presenceAvailable || presence === null ? (
             <span className={`${SHELL_CLASS}__chip--unavailable`}>
               {t("shell.row.presence-unavailable")}
             </span>
@@ -130,9 +207,25 @@ function ShellRow(props: {
                   })}
                 </span>
               ) : null}
+              {row.waiting !== null ? (
+                <span className={`${SHELL_CLASS}__chip--waiting`}>
+                  {waitingPhrase(t, row.waiting)}
+                </span>
+              ) : null}
             </>
           )}
         </span>
+        {preview !== null ? (
+          <span
+            className={`${SHELL_CLASS}__row-preview`}
+            data-preview-kind={preview.kind}
+            aria-hidden="true"
+          >
+            {preview.kind === "waiting"
+              ? waitingPhrase(t, preview.waiting)
+              : preview.text}
+          </span>
+        ) : null}
       </button>
     </li>
   );
@@ -150,7 +243,7 @@ export function createDispatcherShell(
 ): () => JSX.Element {
   return () => {
     const box = useSyncExternalStore(store.subscribe, store.getBox);
-    const sidebar = describeShellSidebar(box.state);
+    const sidebar = describeShellSidebar(box.state, Date.now());
     const panes = describeShellPanes(box.state);
 
     const selectedTitle = (() => {
@@ -179,7 +272,10 @@ export function createDispatcherShell(
                   key={row.sessionId}
                   t={t}
                   row={row}
-                  onSelect={(sessionId) => store.select(sessionId)}
+                  onSelect={(sessionId) => {
+                    store.select(sessionId);
+                    hosts.onSelectSession?.(sessionId);
+                  }}
                 />
               ))}
             </ul>

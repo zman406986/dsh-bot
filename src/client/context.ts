@@ -174,9 +174,41 @@ export interface ScopedAgentContextLike {
 
 
 
+export interface ClientSessionSummaryLike {
+  readonly id: string;
+  readonly displayTitle?: string;
+  readonly title?: string;
+  readonly origin?: string;
+}
+
+
+
+
+
+
+
+export interface ClientSessionsFeedSnapshotLike {
+  readonly ids?: readonly string[];
+  readonly byId?: Readonly<Record<string, ClientSessionSummaryLike>>;
+  readonly current?: string;
+}
+
+
+
+
+
+
+
+
+
+
 export interface ClientSessionsLike {
-  list: { getSnapshot(): { current?: string } };
+  list: {
+    getSnapshot(): ClientSessionsFeedSnapshotLike;
+    subscribe?(listener: () => void): () => void;
+  };
   scope(id: string): ScopedAgentContextLike | undefined;
+  open?(id: string): void;
 }
 
 

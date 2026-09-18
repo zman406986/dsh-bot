@@ -22,10 +22,46 @@
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 import type {
   RosterSnapshot,
-  RosterSnapshotWorker,
+  RosterSnapshotBlocked,
+  RosterSnapshotRecentResult,
 } from "../core/roster-snapshot.js";
+import { ROSTER_STALE_WINDOW_MS, parseRosterSnapshot } from "../core/roster-snapshot.js";
+import { isTerminalStatus } from "../core/types.js";
 import { rosterSectionFor } from "./roster-store.js";
 
 
@@ -39,6 +75,16 @@ export interface ShellPresenceSummary {
 }
 
 
+
+
+
+
+export type ShellWaitingMarker =
+  | { readonly kind: "blocked"; readonly blocked: RosterSnapshotBlocked }
+  | { readonly kind: "landed" }
+  | null;
+
+
 export interface ShellSessionRow {
   readonly sessionId: string;
   readonly title: string;
@@ -49,7 +95,26 @@ export interface ShellSessionRow {
 
 
   readonly presence: ShellPresenceSummary | null;
+  
+
+
+
+  readonly waiting: ShellWaitingMarker;
+  
+
+
+
+  readonly recentResult: RosterSnapshotRecentResult | null;
 }
+
+
+
+
+
+export type ShellMirror =
+  | { readonly kind: "snapshot"; readonly snapshot: RosterSnapshot }
+  | { readonly kind: "cleared" }
+  | { readonly kind: "unavailable" };
 
 
 export type ShellSelection =
@@ -61,6 +126,8 @@ export interface ShellState {
   readonly rows: ReadonlyMap<string, ShellSessionRow>;
   readonly order: readonly string[];
   readonly selection: ShellSelection;
+  
+  readonly mirrors: ReadonlyMap<string, ShellMirror>;
 }
 
 
@@ -79,7 +146,7 @@ export function describePresence(
   snapshot: RosterSnapshot,
 ): ShellPresenceSummary {
   const counters = { working: 0, needsYou: 0, finished: 0 };
-  for (const worker of snapshot.workers as readonly RosterSnapshotWorker[]) {
+  for (const worker of snapshot.workers) {
     const section = rosterSectionFor(
       worker.status,
       worker.blocked,
@@ -93,8 +160,39 @@ export function describePresence(
 }
 
 
+
+
+
+
+
+export function describeWaiting(
+  snapshot: RosterSnapshot,
+): ShellWaitingMarker {
+  for (const worker of snapshot.workers) {
+    if (worker.blocked !== null) {
+      return { kind: "blocked", blocked: worker.blocked };
+    }
+  }
+  if (
+    snapshot.workers.some(
+      (worker) => isTerminalStatus(worker.status) && !worker.delivered,
+    )
+  ) {
+    return { kind: "landed" };
+  }
+  return null;
+}
+
+
 export interface ShellRowView extends ShellSessionRow {
   readonly selected: boolean;
+  
+
+
+
+
+
+  readonly presenceAvailable: boolean;
 }
 
 
@@ -107,29 +205,80 @@ export type ShellSidebarView =
 
 
 
-export function describeShellSidebar(state: ShellState): ShellSidebarView {
+
+
+
+
+
+export function describeShellSidebar(
+  state: ShellState,
+  nowMs?: number,
+): ShellSidebarView {
   if (state.order.length === 0) return { kind: "empty" };
   const rows: ShellRowView[] = [];
   for (const id of state.order) {
     const row = state.rows.get(id);
     if (row?.dispatcher === true) {
-      rows.push({ ...row, selected: isSelected(state, id) });
+      rows.push(view(row, state, nowMs, isSelected(state, id)));
     }
   }
   for (const id of state.order) {
     const row = state.rows.get(id);
     if (row?.dispatcher === false) {
-      rows.push({ ...row, selected: isSelected(state, id) });
+      rows.push(view(row, state, nowMs, isSelected(state, id)));
     }
   }
   return { kind: "ready", rows };
 }
 
-function isSelected(state: ShellState, sessionId: string): boolean {
-  return (
-    state.selection.kind === "session" &&
-    state.selection.sessionId === sessionId
-  );
+function view(
+  row: ShellSessionRow,
+  state: ShellState,
+  nowMs: number | undefined,
+  selected: boolean,
+): ShellRowView {
+  const mirror = state.mirrors.get(row.sessionId);
+  const stale =
+    nowMs !== undefined &&
+    mirror?.kind === "snapshot" &&
+    nowMs - mirror.snapshot.publishedAtMs > ROSTER_STALE_WINDOW_MS;
+  return {
+    ...row,
+    selected,
+    presenceAvailable: row.presence !== null && !stale,
+  };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export function describeRowPreview(
+  row: Pick<ShellSessionRow, "waiting" | "recentResult">,
+  presenceAvailable: boolean,
+):
+  | {
+      readonly kind: "waiting";
+      readonly waiting: Exclude<ShellWaitingMarker, null>;
+    }
+  | { readonly kind: "excerpt"; readonly text: string }
+  | null {
+  if (!presenceAvailable) return null;
+  if (row.waiting !== null) return { kind: "waiting", waiting: row.waiting };
+  if (row.recentResult !== null) {
+    return { kind: "excerpt", text: row.recentResult.text };
+  }
+  return null;
 }
 
 
@@ -172,7 +321,20 @@ export interface DispatcherShellStore {
   
   removeSessions(sessionIds: readonly string[]): void;
   
+
+
+
+
+
   applyPresence(snapshot: RosterSnapshot): void;
+  
+
+
+
+
+
+
+  applySessionMirror(sessionId: string, value: unknown): void;
   
   markPresenceUnavailable(sessionId: string): void;
   
@@ -181,11 +343,32 @@ export interface DispatcherShellStore {
 
 const EMPTY_PRESENCE: ShellPresenceSummary | null = null;
 
+
+function presenceFields(snapshot: RosterSnapshot): {
+  presence: ShellPresenceSummary;
+  waiting: ShellWaitingMarker;
+  recentResult: RosterSnapshotRecentResult | null;
+} {
+  return {
+    presence: describePresence(snapshot),
+    waiting: describeWaiting(snapshot),
+    recentResult: snapshot.recentResult,
+  };
+}
+
+
+const NO_PRESENCE_FIELDS = {
+  presence: EMPTY_PRESENCE,
+  waiting: null,
+  recentResult: null,
+} as const;
+
 export function createDispatcherShellStore(): DispatcherShellStore {
   let state: ShellState = {
     rows: new Map<string, ShellSessionRow>(),
     order: [],
     selection: { kind: "none" },
+    mirrors: new Map<string, ShellMirror>(),
   };
   let version = 0;
   let box: ShellStoreBox = { state, version };
@@ -209,6 +392,12 @@ export function createDispatcherShellStore(): DispatcherShellStore {
     emit({ ...state, rows });
   }
 
+  
+  function mirrorFlag(mirror: ShellMirror | undefined): boolean | undefined {
+    if (mirror === undefined) return undefined;
+    return mirror.kind !== "cleared";
+  }
+
   return {
     getBox() {
       return box;
@@ -230,28 +419,55 @@ export function createDispatcherShellStore(): DispatcherShellStore {
         const existing = (next ?? state.rows).get(input.sessionId);
         if (existing === undefined) {
           if (next === null) next = new Map(state.rows);
+          
+          
+          
+          const mirrorEntry = state.mirrors.get(input.sessionId);
+          const seeded =
+            mirrorEntry !== undefined
+              ? mirrorEntry.kind !== "cleared"
+              : input.dispatcher === true;
+          const fields =
+            mirrorEntry?.kind === "snapshot"
+              ? presenceFields(mirrorEntry.snapshot)
+              : NO_PRESENCE_FIELDS;
           next.set(input.sessionId, {
             sessionId: input.sessionId,
             title: input.title,
-            dispatcher: input.dispatcher === true,
-            presence: EMPTY_PRESENCE,
+            dispatcher: seeded,
+            presence: fields.presence,
+            waiting: fields.waiting,
+            recentResult: fields.recentResult,
           });
           order = [...order, input.sessionId];
         } else {
           const title = input.title;
           
           
-          const dispatcher = input.dispatcher === undefined
-            ? existing.dispatcher
-            : input.dispatcher === true;
-          if (existing.title === title && existing.dispatcher === dispatcher) {
+          
+          const claimed =
+            input.dispatcher === undefined
+              ? existing.dispatcher
+              : input.dispatcher === true;
+          const dispatcher =
+            mirrorFlag(state.mirrors.get(input.sessionId)) ?? claimed;
+          if (
+            existing.title === title &&
+            existing.dispatcher === dispatcher
+          ) {
             continue;
           }
           if (next === null) next = new Map(state.rows);
           next.set(input.sessionId, { ...existing, title, dispatcher });
         }
       }
-      if (next !== null) emit({ rows: next, order, selection: state.selection });
+      if (next !== null)
+        emit({
+          rows: next,
+          order,
+          selection: state.selection,
+          mirrors: state.mirrors,
+        });
     },
     removeSessions(sessionIds) {
       const drop = new Set(sessionIds);
@@ -263,22 +479,36 @@ export function createDispatcherShellStore(): DispatcherShellStore {
         state.selection.kind === "session" && drop.has(state.selection.sessionId)
           ? ({ kind: "none" } as const)
           : state.selection;
-      emit({ rows, order: kept, selection });
+      emit({ rows, order: kept, selection, mirrors: state.mirrors });
     },
     applyPresence(snapshot) {
       if (
         typeof snapshot.dispatcherSessionId !== "string" ||
-        !state.rows.has(snapshot.dispatcherSessionId)
+        snapshot.dispatcherSessionId.length === 0
       ) {
         return; 
       }
-      withRow(snapshot.dispatcherSessionId, (row) => ({
-        ...row,
-        presence: describePresence(snapshot),
-      }));
+      applyMirror(snapshot.dispatcherSessionId, {
+        kind: "snapshot",
+        snapshot,
+      });
+    },
+    applySessionMirror(sessionId, value) {
+      if (typeof sessionId !== "string" || sessionId.length === 0) return;
+      if (value === null || value === undefined) {
+        applyMirror(sessionId, { kind: "cleared" });
+        return;
+      }
+      const snapshot = parseRosterSnapshot(value);
+      applyMirror(
+        sessionId,
+        snapshot === null
+          ? { kind: "unavailable" }
+          : { kind: "snapshot", snapshot },
+      );
     },
     markPresenceUnavailable(sessionId) {
-      withRow(sessionId, (row) => ({ ...row, presence: null }));
+      withRow(sessionId, (row) => ({ ...row, ...NO_PRESENCE_FIELDS }));
     },
     select(sessionId) {
       if (!state.rows.has(sessionId)) return; 
@@ -286,4 +516,41 @@ export function createDispatcherShellStore(): DispatcherShellStore {
       emit({ ...state, selection: { kind: "session", sessionId } });
     },
   };
+
+  
+
+
+
+
+
+  function applyMirror(sessionId: string, mirror: ShellMirror): void {
+    const mirrors = new Map(state.mirrors);
+    mirrors.set(sessionId, mirror);
+    const row = state.rows.get(sessionId);
+    if (row === undefined) {
+      emit({ ...state, mirrors });
+      return;
+    }
+    const flag = mirrorFlag(mirror);
+    const fields =
+      mirror.kind === "snapshot"
+        ? presenceFields(mirror.snapshot)
+        : NO_PRESENCE_FIELDS;
+    const rows = new Map(state.rows);
+    rows.set(sessionId, {
+      ...row,
+      ...(flag !== undefined ? { dispatcher: flag } : {}),
+      presence: fields.presence,
+      waiting: fields.waiting,
+      recentResult: fields.recentResult,
+    });
+    emit({ ...state, mirrors, rows });
+  }
+}
+
+function isSelected(state: ShellState, sessionId: string): boolean {
+  return (
+    state.selection.kind === "session" &&
+    state.selection.sessionId === sessionId
+  );
 }
