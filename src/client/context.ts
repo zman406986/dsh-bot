@@ -15,6 +15,9 @@
 
 
 
+
+
+
 import type { LocaleDictionary, SlotRegistrationOptions } from "./overlay.js";
 import type { ToolviewRegistrationOptions } from "./toolviews.js";
 
@@ -48,14 +51,50 @@ export interface LocaleServiceLike {
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export interface ClientSettingsScopeSnapshotLike {
+  
+
+
+
+
+
+  readonly status: "loading" | "ready" | "unavailable";
+  
+  readonly value?: unknown;
+}
+
+
 export interface ClientSettingsScopeLike {
   
-  watch(namespace: string, onChange: (value: unknown) => void): () => void;
+  getSnapshot(): ClientSettingsScopeSnapshotLike;
+  
+  subscribe(listener: () => void): () => void;
+}
+
+
+export interface ClientSettingsScopeBinderLike {
+  
+  bind(spec: { readonly namespace: string }): ClientSettingsScopeLike;
 }
 
 
 export interface ClientInjectedServices {
-  settings?: ClientSettingsScopeLike;
+  settingsScope?: ClientSettingsScopeBinderLike;
 }
 
 

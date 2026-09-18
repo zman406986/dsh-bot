@@ -40,6 +40,8 @@
 
 
 
+
+
 import type { ClientContext } from "./context.js";
 import {
   LOCALE_NAMESPACE,
@@ -119,22 +121,45 @@ export function applyClientModule(
   
   
   
+  
+  
+  
+  
+  
+  
   ctx.effect(() => {
     let disposeWatch: (() => void) | undefined;
     if (typeof ctx.inject !== "function") {
       store.set({ kind: "channel-missing" });
       return () => {};
     }
-    ctx.inject(["settings"], (child) => {
-      const settings = child.settings;
-      if (settings === undefined) {
+    ctx.inject(["settingsScope"], (child) => {
+      const binder = child.settingsScope;
+      if (binder === undefined || typeof binder.bind !== "function") {
         store.set({ kind: "channel-missing" });
         return;
       }
-      disposeWatch = settings.watch(LOCALE_NAMESPACE, (value) => {
-        store.applyChannelValue(value);
-        footer.applyChannelValue(value);
-      });
+      const scope = binder.bind({ namespace: LOCALE_NAMESPACE });
+      const readSnapshot = () => {
+        const snapshot = scope.getSnapshot();
+        if (snapshot.status === "unavailable") {
+          
+          
+          store.set({ kind: "channel-missing" });
+          return;
+        }
+        
+        
+        
+        if (snapshot.value === undefined) return;
+        store.applyChannelValue(snapshot.value);
+        footer.applyChannelValue(snapshot.value);
+      };
+      disposeWatch = scope.subscribe(readSnapshot);
+      
+      
+      
+      readSnapshot();
     });
     return () => {
       if (disposeWatch !== undefined) disposeWatch();
