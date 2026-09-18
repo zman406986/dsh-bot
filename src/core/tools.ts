@@ -51,6 +51,46 @@ export interface DispatcherToolDef {
 }
 
 
+
+
+
+
+
+
+
+
+
+
+export function toToolParametersSchema(
+  node: ToolParameterNode,
+): Record<string, unknown> {
+  const schema: Record<string, unknown> = { type: node.type };
+  if (node.description !== undefined) {
+    schema.description = node.description;
+  }
+  if (node.enum !== undefined) {
+    schema.enum = [...node.enum];
+  }
+  if (node.additionalProperties !== undefined) {
+    schema.additionalProperties = node.additionalProperties;
+  }
+  if (node.items !== undefined) {
+    schema.items = toToolParametersSchema(node.items);
+  }
+  if (node.properties !== undefined) {
+    const properties: Record<string, unknown> = {};
+    const required: string[] = [];
+    for (const [name, child] of Object.entries(node.properties)) {
+      properties[name] = toToolParametersSchema(child);
+      if (child.required === true) required.push(name);
+    }
+    schema.properties = properties;
+    if (required.length > 0) schema.required = required;
+  }
+  return schema;
+}
+
+
 export type DeliverToUserFn = (
   text: string,
   attachmentPaths?: readonly string[],

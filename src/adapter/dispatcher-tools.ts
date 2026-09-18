@@ -7,6 +7,7 @@
 import type { Multitask } from "../core/multitask.js";
 import {
   createDispatcherTools,
+  toToolParametersSchema,
   type DeliverToUserFn,
   type DispatcherToolDef,
   type RecentActivityFn,
@@ -93,7 +94,10 @@ export function toRegisterableTool(
   return {
     name: def.name,
     description: def.description,
-    parameters: def.parameters,
+    
+    
+    
+    parameters: toToolParametersSchema(def.parameters),
     output: {
       
       schema: { type: "object" },
