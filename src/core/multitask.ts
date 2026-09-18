@@ -205,6 +205,26 @@ export interface Multitask {
 
 
 
+  listUnknownStateHolds(
+    parentSessionId?: string,
+  ): readonly UnknownStateWorker[];
+  
+
+
+
+
+
+
+
+
+
+
+  releaseUnknownStateHold(workerId: string): Promise<boolean>;
+  
+
+
+
+
 
   readonly wakeBus: WakeBus;
   
@@ -247,6 +267,17 @@ export function createMultitask(
   const workers = new Map<string, WorkerRecord>();
   
   const liveByStreamKey = new Map<string, string>();
+  
+
+
+
+
+
+
+
+
+
+  const unknownStateHolds = new Map<string, UnknownStateWorker>();
   const steerQueue: SteerQueue = createSteerQueue();
   const todoLedger: TodoLedger = createTodoLedger();
   const peerInbox: PeerInbox = createPeerInbox(options?.peer);
@@ -344,6 +375,20 @@ export function createMultitask(
   }
 
   
+  
+
+
+
+
+  function findUnknownStateHold(
+    streamKey: string,
+  ): UnknownStateWorker | undefined {
+    for (const hold of unknownStateHolds.values()) {
+      if (hold.streamKey === streamKey) return hold;
+    }
+    return undefined;
+  }
+
   function runReconcile(
     sessionId: string,
     wake: WakeEvent,
@@ -441,6 +486,21 @@ export function createMultitask(
           ok: false,
           reason: "duplicate-stream-key",
           detail: `stream key "${request.streamKey}" already has a running worker (${existingId})`,
+        };
+      }
+      
+      
+      
+      
+      
+      const hold = findUnknownStateHold(request.streamKey);
+      if (hold !== undefined) {
+        return {
+          ok: false,
+          reason: "stream-key-held-by-unknown-state",
+          detail:
+            `stream key "${request.streamKey}" is still held by ${hold.workerId}, ` +
+            `whose state is unknown since the restart; resolve that worker (or use a new stream key) before re-dispatching onto this stream`,
         };
       }
       const workerId = await host.spawnWorker(request.prompt, {
@@ -750,7 +810,11 @@ export function createMultitask(
           
           
           
-          unknownState.push({
+          
+          
+          
+          
+          const hold: UnknownStateWorker = {
             workerId: marker.workerId,
             parentSessionId: marker.parentSessionId,
             streamKey: marker.streamKey,
@@ -758,7 +822,9 @@ export function createMultitask(
             lastKnownStatus: marker.status,
             transcriptRef: marker.transcriptRef ?? marker.workerId,
             todoId: marker.todoId,
-          });
+          };
+          unknownState.push(hold);
+          unknownStateHolds.set(hold.workerId, hold);
           continue;
         }
         
@@ -811,6 +877,28 @@ export function createMultitask(
         notifyRosterChanged(parentSessionId);
       }
       return { restored, unknownState };
+    },
+
+    listUnknownStateHolds(
+      parentSessionId?: string,
+    ): readonly UnknownStateWorker[] {
+      const holds = [...unknownStateHolds.values()];
+      
+      if (parentSessionId === undefined) return holds;
+      return holds.filter((hold) => hold.parentSessionId === parentSessionId);
+    },
+
+    async releaseUnknownStateHold(workerId: string): Promise<boolean> {
+      const hold = unknownStateHolds.get(workerId);
+      if (hold === undefined) return false;
+      unknownStateHolds.delete(workerId);
+      
+      
+      
+      if (durability !== undefined) {
+        await Promise.resolve(durability.deleteWorkerMarker(workerId));
+      }
+      return true;
     },
 
     wakeBus,

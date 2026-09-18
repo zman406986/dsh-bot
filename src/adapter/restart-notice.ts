@@ -22,6 +22,7 @@ import type { RebuildReport } from "../core/durability.js";
 
 
 
+
 export const RESTART_NOTICE_HEADING = "## Restart";
 
 
@@ -34,15 +35,28 @@ export const RESTART_DEGRADED_NOTICE =
   "Nothing was restored and nothing was replayed.";
 
 
+
+
+
+
+
+
+
+
 export function restartUnknownStateLine(
   count: number,
   ids: readonly string[],
   refs: readonly string[],
+  streamKeys: readonly string[],
 ): string {
   return (
     `Before the last restart, ${count} worker(s) were still running: ` +
     `${ids.join(", ")}. Their state is unknown — nothing was replayed. ` +
-    `Transcripts: ${refs.join(", ")}.`
+    `Transcripts: ${refs.join(", ")}. ` +
+    `Stream(s) ${streamKeys.join(", ")} are held by them, so re-dispatching ` +
+    `onto those streams is refused; call stop_worker on the worker id to ` +
+    `release one once you know that worker is gone, or dispatch under a new ` +
+    `stream key.`
   );
 }
 
@@ -75,6 +89,7 @@ export function assembleRestartNotice(
         report.unknownState.length,
         report.unknownState.map((worker) => worker.workerId),
         refs,
+        report.unknownState.map((worker) => worker.streamKey),
       ),
     );
   }

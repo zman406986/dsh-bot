@@ -22,6 +22,7 @@ import {
   formatSpawnAck,
   formatSteerNote,
   formatStopNote,
+  formatStopUnknownStateNote,
   toCheckRow,
   type CheckWorkersToolResult,
   type DeliverResultToolResult,
@@ -357,6 +358,27 @@ export function createDispatcherTools(
       const workerId = requireString(args, "worker_id");
       const record = multitask.getWorker(workerId);
       if (record === undefined) {
+        
+        
+        
+        
+        
+        const sessionId = getSessionId();
+        const hold =
+          sessionId === null
+            ? undefined
+            : multitask
+                .listUnknownStateHolds(sessionId)
+                .find((held) => held.workerId === workerId);
+        if (hold !== undefined) {
+          const released = await multitask.releaseUnknownStateHold(workerId);
+          if (released) {
+            return {
+              ok: true,
+              note: formatStopUnknownStateNote(workerId, hold.streamKey),
+            };
+          }
+        }
         
         
         return {

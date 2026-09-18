@@ -95,6 +95,18 @@ export type SpawnResult =
       readonly ok: false;
       readonly reason: "duplicate-stream-key";
       readonly detail: string;
+    }
+  | {
+      
+
+
+
+
+
+
+      readonly ok: false;
+      readonly reason: "stream-key-held-by-unknown-state";
+      readonly detail: string;
     };
 
 

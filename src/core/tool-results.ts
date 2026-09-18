@@ -175,3 +175,18 @@ export function formatSteerNote(title: string): string {
 export function formatStopNote(): string {
   return "Stopped. Nothing further will arrive from this worker. Any correction parked for it is dropped. Tell the user only if the work was visible and they need to know it was cancelled.";
 }
+
+
+
+
+
+
+
+
+
+export function formatStopUnknownStateNote(
+  workerId: string,
+  streamKey: string,
+): string {
+  return `Released the stream held by ${workerId}. That worker was never reachable — its state has been unknown since the restart and nothing was interrupted, so if it survived it is still running. Stream "${streamKey}" can be dispatched onto again, but only do that if you know that worker is gone; otherwise use a new stream key. Any result the old worker produces is dropped, and the user has not been told anything.`;
+}
