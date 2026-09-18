@@ -27,6 +27,12 @@ export interface WorkerRecord {
   toolCallCount: number;
   transcriptRef: string | null;
   todoId: string | null;
+  
+
+
+
+
+  redriveAttempts: number;
 }
 
 

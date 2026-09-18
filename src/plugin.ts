@@ -438,6 +438,13 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       lifecycle.wakeNotice(notice);
     }
+    
+    
+    
+    
+    
+    
+    multitask.redriveUndelivered(sessionId);
   };
 
   const lifecycle = bindDispatcherLifecycle(ctx, host, multitask, {

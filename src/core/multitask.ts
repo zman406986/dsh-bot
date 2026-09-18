@@ -34,6 +34,7 @@ import {
 } from "./peer-types.js";
 import { applyEvent, type WorkerEvent } from "./worker-fsm.js";
 import {
+  MAX_DELIVERY_REDRIVES,
   createTodoLedger,
   reconcileTodos,
   type CreateTodoInput,
@@ -52,6 +53,17 @@ import {
 export interface DrainedWake {
   readonly wake: WakeEvent;
   readonly reconcile: ReconcileReport;
+}
+
+
+
+
+
+
+
+export interface RedriveReport {
+  readonly redriven: readonly TodoItem[];
+  readonly lost: readonly TodoItem[];
 }
 
 
@@ -89,6 +101,12 @@ export interface MultitaskOptions {
 
 
   readonly onRosterChanged?: (parentSessionId: string) => void;
+  
+
+
+
+
+  readonly maxRedrives?: number;
 }
 
 
@@ -162,6 +180,17 @@ export interface Multitask {
 
 
   drainWake(sessionId: string): DrainedWake | undefined;
+  
+
+
+
+
+
+
+
+
+
+  redriveUndelivered(sessionId: string): RedriveReport;
   
 
 
@@ -322,6 +351,7 @@ export function createMultitask(
     return reconcileTodos({
       wake,
       todos: todoLedger.list(sessionId),
+      maxRedrives: options?.maxRedrives ?? MAX_DELIVERY_REDRIVES,
       workers: [...workers.values()]
         .filter((worker) => worker.parentSessionId === sessionId)
         .map((worker) => ({
@@ -431,6 +461,9 @@ export function createMultitask(
         toolCallCount: 0,
         transcriptRef: null,
         todoId: request.todoId ?? null,
+        
+        
+        redriveAttempts: 0,
       };
       workers.set(workerId, record);
       liveByStreamKey.set(request.streamKey, workerId);
@@ -623,6 +656,67 @@ export function createMultitask(
       return { wake, reconcile };
     },
 
+    redriveUndelivered(sessionId: string): RedriveReport {
+      
+      
+      
+      
+      
+      
+      const emptyWake: WakeEvent = {
+        sessionId,
+        source: "timer",
+        settledWorkers: [],
+        accessRequests: [],
+        accessNotices: [],
+      };
+      const report = runReconcile(sessionId, emptyWake);
+      todoLedger.apply(report.mutations);
+      
+      
+      
+      
+      let changed = report.mutations.length > 0;
+
+      const lost: TodoItem[] = [...report.lost];
+
+      
+      
+      for (const todo of todoLedger.list(sessionId)) {
+        if (todo.status !== "in_progress" || todo.delivered) continue;
+        if (todo.workerId === null || workers.has(todo.workerId)) continue;
+        if (!todoLedger.markLost(todo.id, "worker-gone")) continue;
+        const after = todoLedger.get(todo.id);
+        if (after !== undefined) lost.push(after);
+        changed = true;
+      }
+
+      if (changed) notifyRosterChanged(sessionId);
+
+      
+      
+      
+      for (const todo of report.toRedrive) {
+        const record =
+          todo.workerId !== null ? workers.get(todo.workerId) : undefined;
+        if (record === undefined) continue;
+        record.redriveAttempts = todo.redriveAttempts;
+        if (durability !== undefined) {
+          void Promise.resolve(
+            durability.writeWorkerMarker(toDurableMarker(record)),
+          );
+        }
+      }
+
+      if (report.toRedrive.length > 0) {
+        
+        
+        wakeBus.enqueueDeliveryRedrive(sessionId);
+      }
+
+      return { redriven: report.toRedrive, lost };
+    },
+
     
 
 
@@ -679,6 +773,9 @@ export function createMultitask(
           toolCallCount: 0,
           transcriptRef: marker.transcriptRef,
           todoId: marker.todoId,
+          
+          
+          redriveAttempts: marker.redriveAttempts ?? 0,
         };
         workers.set(record.workerId, record);
         
@@ -695,6 +792,9 @@ export function createMultitask(
             title: marker.title,
             status: "in_progress",
             streamKey: marker.streamKey,
+            
+            
+            redriveAttempts: marker.redriveAttempts ?? 0,
             nowMs: marker.updatedAtMs,
           });
           todoLedger.linkWorker(

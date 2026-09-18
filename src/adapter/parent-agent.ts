@@ -209,6 +209,15 @@ export function bindDispatcherLifecycle(
           }
         }
         if (status === "idle") {
+          
+          
+          
+          
+          
+          
+          if (policyEnabled) {
+            multitask.redriveUndelivered(dispatcherSessionId);
+          }
           multitask.wakeBus.noteTurnEnded(dispatcherSessionId);
         }
         return;

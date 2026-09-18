@@ -42,7 +42,15 @@ export function assembleSessionPolicy(enabled: boolean): string {
 
 
 export function formatLedgerLine(todo: TodoItem): string {
-  return `- ${todo.id} · ${todo.status} · ${todo.title}`;
+  const base = `- ${todo.id} · ${todo.status} · ${todo.title}`;
+  
+  
+  
+  
+  if (todo.disposition === null || todo.disposition === "delivered") {
+    return base;
+  }
+  return `${base} (${todo.dispositionReason ?? todo.disposition})`;
 }
 
 

@@ -16,6 +16,13 @@ export interface DurableWorkerMarker {
   
   readonly transcriptRef: string | null;
   readonly todoId: string | null;
+  
+
+
+
+
+
+  readonly redriveAttempts?: number;
   readonly startedAtMs: number;
   readonly updatedAtMs: number;
 }
@@ -72,6 +79,7 @@ export function toDurableMarker(record: WorkerRecord): DurableWorkerMarker {
     status: record.status,
     transcriptRef: record.transcriptRef,
     todoId: record.todoId,
+    redriveAttempts: record.redriveAttempts,
     startedAtMs: record.startedAtMs,
     updatedAtMs: Date.now(),
   };

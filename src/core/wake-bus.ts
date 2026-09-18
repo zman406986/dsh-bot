@@ -127,6 +127,14 @@ export interface WakeBus {
 
 
 
+
+
+  enqueueDeliveryRedrive(sessionId: string): void;
+  
+
+
+
+
   noteTurnStarted(sessionId: string, owner?: TurnOwner): void;
   
   noteTurnEnded(sessionId: string): void;
@@ -161,6 +169,12 @@ interface SessionWakeState {
   normalPeers: PeerNotice[];
   
   ready: WakeEvent | null;
+  
+
+
+
+
+  pendingRedrive: boolean;
 }
 
 export interface WakeBusOptions {
@@ -180,6 +194,16 @@ function isBackground(source: WakeSource): boolean {
   return (
     source === "worker-settled" || source === "worker-access-request"
   );
+}
+
+
+
+
+
+
+
+function canJoinBackground(source: WakeSource): boolean {
+  return isBackground(source) || source === "timer";
 }
 
 function isNonUser(source: WakeSource): boolean {
@@ -221,6 +245,7 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
         priorityPeers: [],
         normalPeers: [],
         ready: null,
+        pendingRedrive: false,
       };
       sessions.set(sessionId, state);
     }
@@ -248,6 +273,9 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
       accessRequests,
       accessNotices,
     };
+    
+    
+    state.pendingRedrive = false;
     state.pendingOwner = ownerForSource(source);
     onDeliver(sessionId);
   }
@@ -289,7 +317,22 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
       onDeliver(sessionId);
       return;
     }
+    
+    
     flushBackground(sessionId, state);
+    if (state.ready !== null) return;
+    if (state.pendingRedrive) {
+      state.pendingRedrive = false;
+      state.ready = {
+        sessionId,
+        source: "timer",
+        settledWorkers: [],
+        accessRequests: [],
+        accessNotices: [],
+      };
+      state.pendingOwner = "worker-settled";
+      onDeliver(sessionId);
+    }
   }
 
   
@@ -309,6 +352,11 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
       }
       state.priorityPeers.unshift(...toPriority);
       state.normalPeers.unshift(...toNormal);
+    } else if (state.ready.source === "timer") {
+      
+      
+      
+      state.pendingRedrive = true;
     } else {
       state.pending.unshift(...state.ready.settledWorkers);
       state.pendingAccessRequests.unshift(
@@ -346,7 +394,8 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
       };
       
       
-      if (state.ready !== null && isBackground(state.ready.source)) {
+      
+      if (state.ready !== null && canJoinBackground(state.ready.source)) {
         state.ready = {
           ...state.ready,
           settledWorkers: [...state.ready.settledWorkers, notice],
@@ -369,7 +418,7 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
         title: input.title,
         body: input.body,
       };
-      if (state.ready !== null && isBackground(state.ready.source)) {
+      if (state.ready !== null && canJoinBackground(state.ready.source)) {
         const existing = state.ready.accessRequests ?? [];
         state.ready = {
           ...state.ready,
@@ -389,7 +438,7 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
 
     enqueueAccessNotice(input: EnqueueAccessNoticeInput): void {
       const state = ensure(input.parentSessionId);
-      if (state.ready !== null && isBackground(state.ready.source)) {
+      if (state.ready !== null && canJoinBackground(state.ready.source)) {
         const existing = state.ready.accessNotices ?? [];
         state.ready = {
           ...state.ready,
@@ -474,6 +523,32 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
         accessNotices: [],
       };
       state.pendingOwner = "user";
+    },
+
+    enqueueDeliveryRedrive(sessionId: string): void {
+      const state = ensure(sessionId);
+      
+      
+      if (state.busy) {
+        state.pendingRedrive = true;
+        return;
+      }
+      if (state.ready !== null) {
+        
+        
+        
+        state.pendingRedrive = !isBackground(state.ready.source);
+        return;
+      }
+      state.ready = {
+        sessionId,
+        source: "timer",
+        settledWorkers: [],
+        accessRequests: [],
+        accessNotices: [],
+      };
+      state.pendingOwner = "worker-settled";
+      onDeliver(sessionId);
     },
 
     noteTurnStarted(sessionId: string, owner?: TurnOwner): void {

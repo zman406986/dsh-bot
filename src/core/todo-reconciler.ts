@@ -6,7 +6,49 @@ import type { WakeEvent } from "./wake-bus.js";
 
 
 
-export type TodoStatus = "pending" | "in_progress" | "completed" | "cancelled";
+
+
+
+
+export type TodoStatus =
+  | "pending"
+  | "in_progress"
+  | "completed"
+  | "cancelled"
+  | "lost";
+
+
+
+
+
+
+export type DeliveryDisposition = "delivered" | "superseded" | "dropped";
+
+
+
+
+
+export type DeliveryReason =
+  | "delivered-to-user"
+  | "worker-aborted"
+  | "superseded-by-redispatch"
+  | "max-redrives"
+  | "worker-gone"
+  | "session-unavailable";
+
+
+
+
+
+
+
+
+
+
+
+
+
+export const MAX_DELIVERY_REDRIVES = 2;
 
 
 
@@ -22,6 +64,14 @@ export interface TodoItem {
   readonly workerId: string | null;
   
   readonly delivered: boolean;
+  
+
+
+
+  readonly redriveAttempts: number;
+  
+  readonly disposition: DeliveryDisposition | null;
+  readonly dispositionReason: DeliveryReason | null;
   readonly createdAtMs: number;
   readonly updatedAtMs: number;
 }
@@ -50,6 +100,33 @@ export type TodoMutation =
       readonly reason: string;
     }
   | {
+      
+      readonly type: "record-redrive";
+      readonly todoId: string;
+      readonly attempts: number;
+      readonly reason: string;
+    }
+  | {
+      
+      readonly type: "record-disposition";
+      readonly todoId: string;
+      readonly disposition: DeliveryDisposition;
+      readonly reason: DeliveryReason;
+    }
+  | {
+      
+
+
+
+
+
+      readonly type: "record-delivery-event";
+      readonly todoId: string | null;
+      readonly workerId: string | null;
+      readonly disposition: DeliveryDisposition;
+      readonly reason: DeliveryReason;
+    }
+  | {
       readonly type: "prune";
       readonly todoId: string;
       readonly reason: string;
@@ -63,6 +140,15 @@ export interface ReconcileReport {
   readonly landedUndelivered: readonly TodoItem[];
   
   readonly nextToDispatch: readonly TodoItem[];
+  
+
+
+
+
+
+  readonly toRedrive: readonly TodoItem[];
+  
+  readonly lost: readonly TodoItem[];
   readonly mutations: readonly TodoMutation[];
 }
 
@@ -78,6 +164,11 @@ export interface ReconcileInput {
   readonly completedRetentionMs?: number;
   
   readonly stalePendingMs?: number;
+  
+
+
+
+  readonly maxRedrives?: number;
 }
 
 const DEFAULT_COMPLETED_RETENTION_MS = 60 * 60 * 1000;
@@ -105,11 +196,15 @@ function hasStarted(status: WorkerSummary["status"]): boolean {
 
 
 
+
+
+
 export function reconcileTodos(input: ReconcileInput): ReconcileReport {
   const now = input.nowMs ?? Date.now();
   const completedRetentionMs =
     input.completedRetentionMs ?? DEFAULT_COMPLETED_RETENTION_MS;
   const stalePendingMs = input.stalePendingMs ?? DEFAULT_STALE_PENDING_MS;
+  const maxRedrives = input.maxRedrives ?? MAX_DELIVERY_REDRIVES;
   const mutations: TodoMutation[] = [];
 
   const workersById = new Map(input.workers.map((w) => [w.workerId, w]));
@@ -160,6 +255,23 @@ export function reconcileTodos(input: ReconcileInput): ReconcileReport {
     const todo = todoForWorker(notice.workerId);
     if (todo === undefined) continue;
 
+    
+    
+    
+    
+    
+    
+    if (todo.workerId !== null && todo.workerId !== notice.workerId) {
+      mutations.push({
+        type: "record-delivery-event",
+        todoId: todo.id,
+        workerId: notice.workerId,
+        disposition: "superseded",
+        reason: "superseded-by-redispatch",
+      });
+      continue;
+    }
+
     if (notice.status === "aborted") {
       setStatus(todo, "cancelled", "worker-aborted");
       mutations.push({ type: "prune", todoId: todo.id, reason: "cancelled" });
@@ -184,7 +296,70 @@ export function reconcileTodos(input: ReconcileInput): ReconcileReport {
   }
 
   
+  
+  
+  
+  
+  
+  const settledNow = new Set(
+    input.wake.settledWorkers.map((notice) => notice.workerId),
+  );
+  const toRedrive: TodoItem[] = [];
+  const lost: TodoItem[] = [];
+
   for (const todo of [...working.values()]) {
+    if (todo.status !== "in_progress" || todo.delivered) continue;
+    const worker =
+      todo.workerId !== null ? workersById.get(todo.workerId) : undefined;
+    if (worker === undefined || !isTerminalStatus(worker.status)) continue;
+    
+    
+    
+    if (todo.workerId !== null && settledNow.has(todo.workerId)) continue;
+    if (todo.redriveAttempts >= maxRedrives) {
+      const escalated = setStatus(todo, "lost", "max-redrives");
+      mutations.push({
+        type: "record-disposition",
+        todoId: todo.id,
+        disposition: "dropped",
+        reason: "max-redrives",
+      });
+      lost.push(escalated);
+      continue;
+    }
+    const attempts = todo.redriveAttempts + 1;
+    mutations.push({
+      type: "record-redrive",
+      todoId: todo.id,
+      attempts,
+      reason: "delivery-retry",
+    });
+    const attempted: TodoItem = {
+      ...todo,
+      redriveAttempts: attempts,
+      updatedAtMs: now,
+    };
+    put(attempted);
+    toRedrive.push(attempted);
+  }
+
+  
+  for (const todo of [...working.values()]) {
+    
+    
+    
+    if (
+      todo.status === "lost" &&
+      now - todo.updatedAtMs >= completedRetentionMs
+    ) {
+      mutations.push({
+        type: "prune",
+        todoId: todo.id,
+        reason: "lost-retention",
+      });
+      working.delete(todo.id);
+      continue;
+    }
     if (
       todo.status === "completed" &&
       todo.delivered &&
@@ -242,7 +417,26 @@ export function reconcileTodos(input: ReconcileInput): ReconcileReport {
     }
   }
 
-  return { running, landedUndelivered, nextToDispatch, mutations };
+  return { running, landedUndelivered, nextToDispatch, toRedrive, lost, mutations };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+export interface DeliveryEvent {
+  readonly todoId: string | null;
+  readonly workerId: string | null;
+  readonly disposition: DeliveryDisposition;
+  readonly reason: DeliveryReason;
+  readonly atMs: number;
 }
 
 
@@ -254,6 +448,11 @@ export interface CreateTodoInput {
   readonly streamKey?: string;
   
   readonly status?: "pending" | "in_progress";
+  
+
+
+
+  readonly redriveAttempts?: number;
   readonly nowMs?: number;
 }
 
@@ -278,9 +477,41 @@ export interface TodoLedger {
 
 
 
+
   markDelivered(todoId: string, nowMs?: number): boolean;
   
+
+
+
+  recordRedrive(todoId: string, nowMs?: number): number;
+  
+
+
+
+  recordDisposition(
+    todoId: string,
+    disposition: DeliveryDisposition,
+    reason: DeliveryReason,
+    nowMs?: number,
+  ): boolean;
+  
+
+
+
+
+  markLost(todoId: string, reason: DeliveryReason, nowMs?: number): boolean;
+  
   markCancelled(todoId: string, nowMs?: number): boolean;
+  
+
+
+
+  recordDeliveryEvent(
+    event: Omit<DeliveryEvent, "atMs">,
+    nowMs?: number,
+  ): DeliveryEvent;
+  
+  listDeliveryEvents(): readonly DeliveryEvent[];
   
   prune(todoId: string): boolean;
   
@@ -292,7 +523,26 @@ export function createTodoLedger(options?: {
 }): TodoLedger {
   const now = options?.now ?? (() => Date.now());
   const items = new Map<string, TodoItem>();
+  const deliveryEvents: DeliveryEvent[] = [];
   let nextId = 1;
+
+  function logEvent(
+    todoId: string,
+    workerId: string | null,
+    disposition: DeliveryDisposition,
+    reason: DeliveryReason,
+    atMs: number,
+  ): DeliveryEvent {
+    const event: DeliveryEvent = {
+      todoId,
+      workerId,
+      disposition,
+      reason,
+      atMs,
+    };
+    deliveryEvents.push(event);
+    return event;
+  }
 
   function replace(todo: TodoItem): TodoItem {
     items.set(todo.id, todo);
@@ -314,6 +564,9 @@ export function createTodoLedger(options?: {
         streamKey: input.streamKey ?? null,
         workerId: null,
         delivered: false,
+        redriveAttempts: input.redriveAttempts ?? 0,
+        disposition: null,
+        dispositionReason: null,
         createdAtMs: at,
         updatedAtMs: at,
       });
@@ -354,20 +607,102 @@ export function createTodoLedger(options?: {
     markDelivered(todoId: string, nowMs?: number): boolean {
       const todo = items.get(todoId);
       if (todo === undefined || todo.status === "cancelled") return false;
+      const at = nowMs ?? now();
       replace({
         ...todo,
         delivered: true,
         status: "completed",
-        updatedAtMs: nowMs ?? now(),
+        disposition: "delivered",
+        dispositionReason: "delivered-to-user",
+        updatedAtMs: at,
       });
+      logEvent(todoId, todo.workerId, "delivered", "delivered-to-user", at);
+      return true;
+    },
+
+    recordRedrive(todoId: string, nowMs?: number): number {
+      const todo = items.get(todoId);
+      if (todo === undefined || todo.delivered || todo.status === "cancelled") {
+        return -1;
+      }
+      const attempts = todo.redriveAttempts + 1;
+      replace({ ...todo, redriveAttempts: attempts, updatedAtMs: nowMs ?? now() });
+      return attempts;
+    },
+
+    recordDisposition(
+      todoId: string,
+      disposition: DeliveryDisposition,
+      reason: DeliveryReason,
+      nowMs?: number,
+    ): boolean {
+      const todo = items.get(todoId);
+      if (todo === undefined) return false;
+      const at = nowMs ?? now();
+      
+      
+      logEvent(todoId, todo.workerId, disposition, reason, at);
+      
+      
+      if (todo.disposition !== null) return false;
+      replace({
+        ...todo,
+        disposition,
+        dispositionReason: reason,
+        updatedAtMs: at,
+      });
+      return true;
+    },
+
+    markLost(todoId: string, reason: DeliveryReason, nowMs?: number): boolean {
+      const todo = items.get(todoId);
+      if (todo === undefined || todo.status === "cancelled") return false;
+      if (todo.status === "lost") return false;
+      const at = nowMs ?? now();
+      replace({
+        ...todo,
+        status: "lost",
+        disposition: todo.disposition ?? "dropped",
+        dispositionReason: todo.dispositionReason ?? reason,
+        updatedAtMs: at,
+      });
+      logEvent(todoId, todo.workerId, "dropped", reason, at);
       return true;
     },
 
     markCancelled(todoId: string, nowMs?: number): boolean {
       const todo = items.get(todoId);
       if (todo === undefined || todo.status === "cancelled") return false;
-      replace({ ...todo, status: "cancelled", updatedAtMs: nowMs ?? now() });
+      const at = nowMs ?? now();
+      
+      
+      
+      replace({
+        ...todo,
+        status: "cancelled",
+        disposition: todo.disposition ?? "dropped",
+        dispositionReason: todo.dispositionReason ?? "worker-aborted",
+        updatedAtMs: at,
+      });
+      logEvent(todoId, todo.workerId, "dropped", "worker-aborted", at);
       return true;
+    },
+
+    recordDeliveryEvent(
+      event: Omit<DeliveryEvent, "atMs">,
+      nowMs?: number,
+    ): DeliveryEvent {
+      return logEvent(
+        event.todoId ?? "",
+        event.workerId,
+        event.disposition,
+        event.reason,
+        nowMs ?? now(),
+      );
+    },
+
+    listDeliveryEvents(): readonly DeliveryEvent[] {
+      return [...deliveryEvents];
     },
 
     prune(todoId: string): boolean {
@@ -406,8 +741,57 @@ export function createTodoLedger(options?: {
               ...todo,
               delivered: true,
               status: "completed",
+              disposition: todo.disposition ?? "delivered",
+              dispositionReason: todo.dispositionReason ?? "delivered-to-user",
               updatedAtMs: at,
             });
+            logEvent(
+              todo.id,
+              todo.workerId,
+              "delivered",
+              "delivered-to-user",
+              at,
+            );
+            break;
+          }
+          case "record-redrive": {
+            const todo = items.get(mutation.todoId);
+            if (todo === undefined) break;
+            replace({
+              ...todo,
+              redriveAttempts: mutation.attempts,
+              updatedAtMs: at,
+            });
+            break;
+          }
+          case "record-disposition": {
+            const todo = items.get(mutation.todoId);
+            if (todo === undefined) break;
+            logEvent(
+              todo.id,
+              todo.workerId,
+              mutation.disposition,
+              mutation.reason,
+              at,
+            );
+            
+            if (todo.disposition !== null) break;
+            replace({
+              ...todo,
+              disposition: mutation.disposition,
+              dispositionReason: mutation.reason,
+              updatedAtMs: at,
+            });
+            break;
+          }
+          case "record-delivery-event": {
+            logEvent(
+              mutation.todoId ?? "",
+              mutation.workerId,
+              mutation.disposition,
+              mutation.reason,
+              at,
+            );
             break;
           }
           case "prune": {
