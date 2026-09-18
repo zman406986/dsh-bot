@@ -161,6 +161,8 @@ export interface RegisterDispatcherToolsOptions {
   readonly deliverToUser?: DeliverToUserFn;
   readonly recentActivity?: RecentActivityFn;
   
+  readonly lastActivityAtMs?: (workerId: string) => number | null;
+  
 
 
 
@@ -187,6 +189,9 @@ export function registerDispatcherTools(
       : {}),
     ...(options.recentActivity !== undefined
       ? { recentActivity: options.recentActivity }
+      : {}),
+    ...(options.lastActivityAtMs !== undefined
+      ? { lastActivityAtMs: options.lastActivityAtMs }
       : {}),
   });
   const resolve = options.resolveCallerSessionId;

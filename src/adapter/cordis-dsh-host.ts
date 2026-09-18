@@ -215,6 +215,13 @@ export interface CordisDshHost extends DshHost {
 
 
 
+  lastActivityAtMs(workerId: string): number | null;
+  
+
+
+
+
+
 
 
   recentResult(workerId: string): RosterRecentResultSource | null;
@@ -375,7 +382,10 @@ export function createCordisDshHost(
   const accessRequestCallbacks: Array<(event: AccessRequestEvent) => void> = [];
   
   
-  const workerActivity = new Map<string, string>();
+  
+  
+  
+  const workerActivity = new Map<string, { phrase: string; atMs: number }>();
   
   
   
@@ -430,7 +440,9 @@ export function createCordisDshHost(
     const workerId = String(session.id);
     if (!workers.has(workerId)) return;
     const phrase = describeToolActivity(event.data);
-    if (phrase !== null) workerActivity.set(workerId, phrase);
+    if (phrase !== null) {
+      workerActivity.set(workerId, { phrase, atMs: Date.now() });
+    }
   });
 
   const host: CordisDshHost = {
@@ -473,7 +485,18 @@ export function createCordisDshHost(
     },
 
     recentActivity(workerId: string): string | null {
-      return workerActivity.get(workerId) ?? null;
+      return workerActivity.get(workerId)?.phrase ?? null;
+    },
+
+    
+
+
+
+
+
+
+    lastActivityAtMs(workerId: string): number | null {
+      return workerActivity.get(workerId)?.atMs ?? null;
     },
 
     recentResult(workerId: string): RosterRecentResultSource | null {

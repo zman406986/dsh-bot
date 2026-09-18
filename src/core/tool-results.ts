@@ -8,6 +8,7 @@ import {
   clampActivity,
   TOOL_RESULT_SUMMARY_MAX_ROWS,
 } from "./report-clamp.js";
+import type { WorkerLiveness } from "./liveness.js";
 import type { WorkerStatus, WorkerSummary } from "./types.js";
 
 
@@ -22,6 +23,14 @@ export interface WorkerCheckRow {
   readonly todo_id: string | null;
   
   readonly recent_activity: string | null;
+  
+
+
+
+
+
+
+  readonly liveness: WorkerLiveness | null;
 }
 
 export type SpawnWorkerToolResult =
@@ -91,6 +100,7 @@ export function formatElapsedMs(elapsedMs: number): string {
 export function toCheckRow(
   summary: WorkerSummary,
   recentActivity: string | null = null,
+  liveness: WorkerLiveness | null = null,
 ): WorkerCheckRow {
   return {
     worker_id: summary.workerId,
@@ -102,6 +112,7 @@ export function toCheckRow(
     transcript_ref: summary.transcriptRef,
     todo_id: summary.todoId,
     recent_activity: clampActivity(recentActivity),
+    liveness,
   };
 }
 
@@ -124,6 +135,8 @@ export function formatCheckRowLine(row: WorkerCheckRow): string {
       ? `transcript: ${row.transcript_ref}`
       : "transcript: (none)",
   );
+  
+  if (row.liveness !== null) parts.push(`liveness: ${row.liveness}`);
   let line = parts.join(" · ");
   if (row.recent_activity !== null) {
     line += `\n  activity: ${row.recent_activity}`;

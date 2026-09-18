@@ -373,6 +373,10 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       
       recentActivity: (workerId) => host.recentActivity(workerId),
+      
+      
+      
+      lastActivityAtMs: (workerId) => host.lastActivityAtMs(workerId),
     });
     
     const disposeAccessTool = registerWorkerAccessTool({
