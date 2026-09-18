@@ -5,7 +5,6 @@ import { clampActivity, clampRecentResultExcerpt } from "../core/report-clamp.js
 import type { UserQuestionsLike } from "./access-prompt.js";
 import type { SettledEvent, SpawnOptions, TerminalWorkerStatus } from "../core/types.js";
 import type { RosterRecentResultSource } from "../core/roster-snapshot.js";
-import { assembleWorkerPrompt } from "../worker/prompt.js";
 import {
   normalizeWorkerErrorReport,
   normalizeWorkerReport as normalizeWorkerTextReport,
@@ -48,6 +47,14 @@ export interface ContinuableStartSpecLike {
     readonly signal: AbortSignal;
     readonly maxDepth?: number;
     readonly toolFilter?: unknown;
+    
+
+
+
+
+
+
+    readonly persona?: string;
   };
   readonly signal: AbortSignal;
 }
@@ -521,10 +528,14 @@ export function createCordisDshHost(
       const controller = new AbortController();
       
       
-      const assembled =
-        workerAgentDef === undefined
-          ? prompt
-          : assembleWorkerPrompt(workerAgentDef.systemPrompt, prompt);
+      
+      
+      
+      
+      
+      
+      
+      const persona = workerAgentDef?.persona;
       
       const toolFilter =
         workerAgentDef === undefined
@@ -532,12 +543,15 @@ export function createCordisDshHost(
           : workerAgentDef.resolveToolFilter(listGlobalToolNames(ctx));
       const maxDepth = workerAgentDef?.maxDepth ?? 0;
       const request: ContinuableStartSpecLike["request"] = {
-        prompt: textBlocks(assembled),
+        prompt: textBlocks(prompt),
         parent,
         signal: controller.signal,
         
         maxDepth,
       };
+      if (persona !== undefined && persona.length > 0) {
+        (request as { persona?: string }).persona = persona;
+      }
       
       if (toolFilter !== undefined && toolFilter.deny.length > 0) {
         (request as { toolFilter?: unknown }).toolFilter = { deny: toolFilter.deny };

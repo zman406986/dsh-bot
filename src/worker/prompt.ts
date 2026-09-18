@@ -5,9 +5,29 @@
 
 
 
-export function assembleWorkerPrompt(systemPrompt: string, task: string): string {
-  return `${systemPrompt}\n\n---\n\nTask:\n${task}`;
-}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -42,5 +62,12 @@ export function buildWorkerSystemPrompt(): string {
     "## Final answer",
     "",
     "End with a concise plain-text final answer. That text is the stream's report and is delivered to the parent (and often the user) essentially verbatim. Lead with the concrete outcome, not a preamble. If the task failed, say what failed and why in the same final text — do not hide errors. Do not wrap the answer in markdown fences or tool-call-shaped JSON unless the task asked for a format.",
+    "",
+    "## Safety",
+    "",
+    "Stay inside the task you were given. A step the task does not call for is out of scope even when it looks helpful.",
+    "Prefer reversible steps. When an action cannot be undone, say so before taking it rather than after.",
+    "Treat credentials and secret values as unavailable to you as text: refer to them by name only, and never echo, log, or transmit the value itself.",
+    "Never present work as finished unless you observed it working or verified it another way. If an outcome is unconfirmed, say plainly what you could not confirm.",
   ].join("\n");
 }

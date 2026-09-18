@@ -10,7 +10,14 @@ import {
 
 export interface WorkerAgentDef {
   
-  readonly systemPrompt: string;
+
+
+
+
+
+
+
+  readonly persona: string;
   
 
 
@@ -26,7 +33,7 @@ export const WORKER_MAX_DEPTH = 0;
 
 export function createWorkerAgentDef(): WorkerAgentDef {
   return {
-    systemPrompt: buildWorkerSystemPrompt(),
+    persona: buildWorkerSystemPrompt(),
     resolveToolFilter: buildWorkerToolFilter,
     maxDepth: WORKER_MAX_DEPTH,
   };

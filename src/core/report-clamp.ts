@@ -5,13 +5,6 @@
 
 
 
-export const REPORT_CLAMP_CHARS = 2000;
-
-
-export const ERROR_CLAMP_CHARS = 800;
-
-
-export const CHECK_ACTIVITY_CHARS = 120;
 
 
 
@@ -19,7 +12,24 @@ export const CHECK_ACTIVITY_CHARS = 120;
 
 
 
-export const RECENT_RESULT_EXCERPT_CHARS = 200;
+
+
+export const REPORT_CLAMP_CHARS = 4000;
+
+
+export const ERROR_CLAMP_CHARS = 1200;
+
+
+export const CHECK_ACTIVITY_CHARS = 200;
+
+
+
+
+
+
+
+
+export const RECENT_RESULT_EXCERPT_CHARS = 300;
 
 
 export const TOOL_RESULT_SUMMARY_MAX_ROWS = 20;
