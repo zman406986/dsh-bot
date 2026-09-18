@@ -105,6 +105,33 @@ export type DeliverToUserFn = (
 
 export type RecentActivityFn = (workerId: string) => string | null;
 
+
+
+
+
+
+
+export type DispatchApprovalOutcome =
+  | "allowed-once"
+  | "rejected"
+  | "cancelled"
+  | "unavailable";
+
+
+export interface DispatchApprovalRequest {
+  readonly title: string;
+  readonly streamKey: string;
+}
+
+
+
+
+
+
+export type DispatchApprovalFn = (
+  request: DispatchApprovalRequest,
+) => Promise<DispatchApprovalOutcome>;
+
 export interface DispatcherToolDeps {
   readonly multitask: Multitask;
   
@@ -125,6 +152,13 @@ export interface DispatcherToolDeps {
 
 
   readonly lastActivityAtMs?: (workerId: string) => number | null;
+  
+
+
+
+
+
+  readonly requestDispatchApproval?: DispatchApprovalFn;
 }
 
 function requireString(args: Record<string, unknown>, key: string): string {
@@ -231,6 +265,47 @@ export function createDispatcherTools(
       const title = requireString(args, "title");
       const prompt = requireString(args, "prompt");
       const todoId = optionalString(args, "todo_id");
+
+      
+      
+      
+      
+      
+      
+      
+      
+      const posture = multitask.reviewPosture.lookupDispatch(title, {
+        parentSessionId,
+      });
+      if (posture !== undefined) {
+        if (posture.kind === "deny") {
+          return {
+            ok: false,
+            reason: "auto-review-refused",
+            detail: posture.detail,
+          };
+        }
+        const seam = deps.requestDispatchApproval;
+        if (seam === undefined) {
+          return {
+            ok: false,
+            reason: "auto-review-refused",
+            detail:
+              `dispatch "${title}" is gated by the auto-review posture, ` +
+              `but no approval answerer is available; refusing (fail-closed)`,
+          };
+        }
+        const outcome = await seam({ title, streamKey });
+        if (outcome !== "allowed-once") {
+          return {
+            ok: false,
+            reason: "auto-review-refused",
+            detail:
+              `dispatch "${title}" was not approved ` +
+              `(approval outcome: ${outcome}); re-plan without this dispatch`,
+          };
+        }
+      }
 
       const request = {
         parentSessionId,
