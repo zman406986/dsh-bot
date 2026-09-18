@@ -8,6 +8,7 @@ import {
 
 
 
+
 export interface WorkerAgentDef {
   
 
@@ -24,11 +25,49 @@ export interface WorkerAgentDef {
 
   resolveToolFilter(knownGlobalToolNames: ReadonlySet<string>): WorkerToolFilter;
   
+
+
+
+
+
+
   readonly maxDepth: number;
 }
 
 
+
+
+
+
+
+
+
+
+
+
+
+
 export const WORKER_MAX_DEPTH = 0;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export function workerSpawnMaxDepth(
+  parentDelegationDepth: number,
+  budget: number = WORKER_MAX_DEPTH,
+): number {
+  return parentDelegationDepth + 1 + budget;
+}
 
 
 export function createWorkerAgentDef(): WorkerAgentDef {

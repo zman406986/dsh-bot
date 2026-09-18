@@ -9,7 +9,11 @@ import {
   normalizeWorkerErrorReport,
   normalizeWorkerReport as normalizeWorkerTextReport,
 } from "../worker/report.js";
-import type { WorkerAgentDef } from "../worker/agent-def.js";
+import {
+  WORKER_MAX_DEPTH,
+  workerSpawnMaxDepth,
+  type WorkerAgentDef,
+} from "../worker/agent-def.js";
 import { blocksToText, textBlocks, type ContentBlock } from "./content-blocks.js";
 import type { StorageDomainLike } from "./durable-marker.js";
 import { wakeUserMessage } from "./wake-copy.js";
@@ -60,6 +64,13 @@ export interface ContinuableStartSpecLike {
     readonly prompt: ContentBlock[];
     readonly parent: AgentLike;
     readonly signal: AbortSignal;
+    
+
+
+
+
+
+
     readonly maxDepth?: number;
     readonly toolFilter?: unknown;
     
@@ -625,7 +636,25 @@ export function createCordisDshHost(
         workerAgentDef === undefined
           ? undefined
           : workerAgentDef.resolveToolFilter(listGlobalToolNames(ctx));
-      const maxDepth = workerAgentDef?.maxDepth ?? 0;
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      const parentDelegationDepth = parent.session.header?.delegationDepth ?? 0;
+      const maxDepth = workerSpawnMaxDepth(
+        parentDelegationDepth,
+        workerAgentDef?.maxDepth ?? WORKER_MAX_DEPTH,
+      );
       const request: ContinuableStartSpecLike["request"] = {
         prompt: textBlocks(prompt),
         parent,
