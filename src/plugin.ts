@@ -259,6 +259,13 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
   
+  host.onWorkerToolCall((workerId) => multitask.noteToolCall(workerId));
+
+  
+  
+  
+  
+  
   
   
   

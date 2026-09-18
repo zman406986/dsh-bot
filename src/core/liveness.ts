@@ -82,6 +82,13 @@ export interface WorkerLivenessInput {
 
 
 
+
+
+
+
+
+
+
 export function deriveWorkerLiveness(
   input: WorkerLivenessInput,
   nowMs: number,
@@ -92,6 +99,8 @@ export function deriveWorkerLiveness(
   const referenceMs =
     input.lastActivityAtMs ??
     (input.toolCallCount > 0 ? null : input.startedAtMs);
+  
+  
   
   
   if (referenceMs === null) return "quiet";

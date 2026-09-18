@@ -224,6 +224,15 @@ export interface CordisDshHost extends DshHost {
 
 
 
+  onWorkerToolCall(cb: (workerId: string) => void): void;
+  
+
+
+
+
+
+
+
   recentResult(workerId: string): RosterRecentResultSource | null;
   
   emitStepBoundary(workerId: string): void;
@@ -382,6 +391,9 @@ export function createCordisDshHost(
   const accessRequestCallbacks: Array<(event: AccessRequestEvent) => void> = [];
   
   
+  const toolCallCallbacks: Array<(workerId: string) => void> = [];
+  
+  
   
   
   
@@ -439,6 +451,12 @@ export function createCordisDshHost(
     if (typeof session !== "object" || session === null) return;
     const workerId = String(session.id);
     if (!workers.has(workerId)) return;
+    
+    
+    
+    for (const cb of [...toolCallCallbacks]) {
+      cb(workerId);
+    }
     const phrase = describeToolActivity(event.data);
     if (phrase !== null) {
       workerActivity.set(workerId, { phrase, atMs: Date.now() });
@@ -497,6 +515,15 @@ export function createCordisDshHost(
 
     lastActivityAtMs(workerId: string): number | null {
       return workerActivity.get(workerId)?.atMs ?? null;
+    },
+
+    
+
+
+
+
+    onWorkerToolCall(cb: (workerId: string) => void): void {
+      toolCallCallbacks.push(cb);
     },
 
     recentResult(workerId: string): RosterRecentResultSource | null {
@@ -665,6 +692,7 @@ export function createCordisDshHost(
       settledCallbacks.length = 0;
       stepBoundaryCallbacks.length = 0;
       accessRequestCallbacks.length = 0;
+      toolCallCallbacks.length = 0;
       parent = null;
       parentSessionId = null;
     },
