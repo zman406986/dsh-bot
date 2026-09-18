@@ -254,7 +254,10 @@ export interface Multitask {
 
 
 
-  clearSessionAccessPolicy(): void;
+
+
+
+  clearSessionAccessPolicy(sessionId?: string): void;
   
   readonly accessPolicy: AccessPolicyTable;
 }
@@ -970,10 +973,11 @@ export function createMultitask(
     listPendingAccess(parentSessionId?: string): readonly AccessTicket[] {
       return accessRelay.listPending(parentSessionId);
     },
-    clearSessionAccessPolicy(): void {
+    clearSessionAccessPolicy(sessionId?: string): void {
       
       
-      accessPolicy.clearSession();
+      
+      accessPolicy.clearSession(sessionId);
     },
     accessPolicy,
   };

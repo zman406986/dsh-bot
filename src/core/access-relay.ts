@@ -45,11 +45,30 @@ export interface AccessPolicyTable {
 
 
 
-  clearSession(): void;
+
+
+
+
+
+  clearSession(sessionId?: string): void;
 }
 
 function rowKey(entry: PolicyEntry): string {
-  return `${entry.scope}\u0000${entry.class}\u0000${entry.targetPattern}`;
+  
+  
+  
+  return `${entry.scope}\u0000${entry.session ?? ""}\u0000${entry.class}\u0000${entry.targetPattern}`;
+}
+
+
+
+
+
+function sessionRowApplies(
+  entry: PolicyEntry,
+  parentSessionId: string,
+): boolean {
+  return entry.session === undefined || entry.session === parentSessionId;
 }
 
 
@@ -67,10 +86,17 @@ export function createAccessPolicyTable(
   function hit(
     req: AccessRequestBody,
     scope: PolicyEntry["scope"],
+    parentSessionId: string,
   ): AccessDecision | undefined {
     for (const entry of rows.values()) {
       if (entry.scope !== scope) continue;
       if (entry.class !== req.class) continue;
+      if (
+        scope === "session" &&
+        !sessionRowApplies(entry, parentSessionId)
+      ) {
+        continue;
+      }
       if (!matchTargetPattern(entry.targetPattern, req.target)) continue;
       if (entry.decision === "allow") return { kind: "allow" };
       return {
@@ -83,8 +109,12 @@ export function createAccessPolicyTable(
   }
 
   return {
-    lookup(req, _ctx): AccessDecision | "ask" {
-      return hit(req, "session") ?? hit(req, "profile") ?? "ask";
+    lookup(req, ctx): AccessDecision | "ask" {
+      return (
+        hit(req, "session", ctx.parentSessionId) ??
+        hit(req, "profile", ctx.parentSessionId) ??
+        "ask"
+      );
     },
     set(entry: PolicyEntry): void {
       rows.set(rowKey(entry), entry);
@@ -92,9 +122,15 @@ export function createAccessPolicyTable(
     list(): readonly PolicyEntry[] {
       return [...rows.values()];
     },
-    clearSession(): void {
+    clearSession(sessionId?: string): void {
       for (const [key, entry] of [...rows]) {
-        if (entry.scope === "session") rows.delete(key);
+        if (entry.scope !== "session") continue;
+        
+        
+        
+        if (sessionId === undefined || sessionRowApplies(entry, sessionId)) {
+          rows.delete(key);
+        }
       }
     },
   };

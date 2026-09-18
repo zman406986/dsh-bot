@@ -96,6 +96,15 @@ export interface PolicyEntry {
   readonly decision: "allow" | "deny";
   
   readonly scope: "session" | "profile";
+  
+
+
+
+
+
+
+
+  readonly session?: string;
 }
 
 

@@ -322,6 +322,10 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
         targetPattern: ticket.body.target,
         decision: "allow",
         scope: "session",
+        
+        
+        
+        session: ticket.parentSessionId,
       });
     },
     
