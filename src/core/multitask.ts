@@ -266,8 +266,16 @@ export function createMultitask(
   const durability = options?.durability;
   const workers = new Map<string, WorkerRecord>();
   
+
+
+
+
+
+
   const liveByStreamKey = new Map<string, string>();
   
+
+
 
 
 
@@ -347,6 +355,17 @@ export function createMultitask(
   }
 
   
+
+
+
+  function liveStreamKeyId(
+    parentSessionId: string,
+    streamKey: string,
+  ): string {
+    return `${parentSessionId}\u0000${streamKey}`;
+  }
+
+  
   function transition(
     workerId: string,
     event: WorkerEvent,
@@ -358,8 +377,9 @@ export function createMultitask(
     record.status = next;
     if (isTerminalStatus(next)) {
       
-      if (liveByStreamKey.get(record.streamKey) === workerId) {
-        liveByStreamKey.delete(record.streamKey);
+      const streamKeyId = liveStreamKeyId(record.parentSessionId, record.streamKey);
+      if (liveByStreamKey.get(streamKeyId) === workerId) {
+        liveByStreamKey.delete(streamKeyId);
       }
     }
     notifyRosterChanged(record.parentSessionId);
@@ -380,11 +400,19 @@ export function createMultitask(
 
 
 
+
+
   function findUnknownStateHold(
+    parentSessionId: string,
     streamKey: string,
   ): UnknownStateWorker | undefined {
     for (const hold of unknownStateHolds.values()) {
-      if (hold.streamKey === streamKey) return hold;
+      if (
+        hold.parentSessionId === parentSessionId &&
+        hold.streamKey === streamKey
+      ) {
+        return hold;
+      }
     }
     return undefined;
   }
@@ -480,7 +508,11 @@ export function createMultitask(
 
   return {
     async spawnWorker(request: SpawnRequest): Promise<SpawnResult> {
-      const existingId = liveByStreamKey.get(request.streamKey);
+      const streamKeyId = liveStreamKeyId(
+        request.parentSessionId,
+        request.streamKey,
+      );
+      const existingId = liveByStreamKey.get(streamKeyId);
       if (existingId !== undefined) {
         return {
           ok: false,
@@ -493,7 +525,9 @@ export function createMultitask(
       
       
       
-      const hold = findUnknownStateHold(request.streamKey);
+      
+      
+      const hold = findUnknownStateHold(request.parentSessionId, request.streamKey);
       if (hold !== undefined) {
         return {
           ok: false,
@@ -526,7 +560,7 @@ export function createMultitask(
         redriveAttempts: 0,
       };
       workers.set(workerId, record);
-      liveByStreamKey.set(request.streamKey, workerId);
+      liveByStreamKey.set(streamKeyId, workerId);
       
       
       if (request.todoId !== undefined) {
