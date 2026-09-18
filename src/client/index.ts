@@ -45,6 +45,16 @@
 
 
 
+
+
+
+
+
+
+
+
+
+
 import type { ClientContext } from "./context.js";
 import {
   LOCALE_NAMESPACE,
@@ -85,6 +95,29 @@ import {
   type SettingsCardStore,
 } from "./settings-card-store.js";
 import { createPluginSettingsCard } from "./settings-card.js";
+import { createRosterPanel } from "./panel.js";
+import {
+  MAIN_PAGE_SLOT,
+  SHELL_PAGE_KEY,
+  openShellPage,
+  shellLauncherRegistration,
+  shellPageRegistration,
+  shellSeatHostsPanel,
+  shellSeatPanelState,
+} from "./shell-mount.js";
+import {
+  createDispatcherShell,
+  createShellLauncher,
+  type ShellHosts,
+} from "./shell.js";
+import {
+  createDispatcherShellStore,
+  type DispatcherShellStore,
+} from "./shell-store.js";
+import {
+  bindShellSessionsFeed,
+  type ShellFeedBinding,
+} from "./shell-feed.js";
 
 
 export const inject: readonly string[] = ["slots", "locale"];
@@ -284,4 +317,135 @@ export function applyClientModule(
       createPluginSettingsCard(t, card),
     );
   });
+
+  
+
+  
+  
+  
+  
+  
+  
+  
+  ctx.slots.inject(SHELL_OVERLAY_SLOT, () => {
+    const t = ctx.locale.bind(LOCALE_NAMESPACE);
+    return ctx.slots.register(
+      shellLauncherRegistration(),
+      createShellLauncher(t, () => openShellPage(ctx.layout, SHELL_PAGE_KEY)),
+    );
+  });
+
+  
+  
+  
+  
+  
+  
+  ctx.slots.inject(MAIN_PAGE_SLOT, () => {
+    const t = ctx.locale.bind(LOCALE_NAMESPACE);
+    const mount = mountShellPage(ctx);
+    return ctx.slots.register(
+      shellPageRegistration(),
+      createDispatcherShell(t, mount.store, mount.hosts),
+    );
+  });
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export interface ShellPageMount {
+  readonly store: DispatcherShellStore;
+  
+  readonly seat: RosterStore;
+  
+  readonly hosts: ShellHosts;
+}
+
+export function mountShellPage(ctx: ClientContext): ShellPageMount {
+  const store = createDispatcherShellStore();
+  const seat = createRosterStore();
+  let binding: ShellFeedBinding | undefined;
+
+  
+  
+  
+  
+  ctx.effect(() => {
+    if (ctx.sessions === undefined) return () => {};
+    const bound = bindShellSessionsFeed(store, ctx.sessions, {
+      onOpen: (sessionId) => ctx.sessions?.open?.(sessionId),
+    });
+    binding = bound;
+    return bound.dispose;
+  }, "multitask-dispatcher: shell sessions feed binding");
+
+  
+  
+  const onRowSteer = (workerId: string): SteerPrefillOutcome =>
+    tryPrefillSteer(
+      {
+        sessions: () => ctx.sessions,
+        conversation: () => ctx.conversation,
+      },
+      workerId,
+    );
+  const seatPanel = createRosterPanel(
+    ctx.locale.bind(LOCALE_NAMESPACE),
+    seat,
+    onRowSteer,
+  );
+
+  
+  
+  
+  ctx.effect(() => {
+    const syncSeat = () => {
+      const state = store.getBox().state;
+      const selectedId =
+        state.selection.kind === "session"
+          ? state.selection.sessionId
+          : null;
+      const mirror =
+        selectedId === null ? undefined : state.mirrors.get(selectedId);
+      seat.set(shellSeatPanelState(mirror) ?? { kind: "waiting" });
+    };
+    syncSeat();
+    return store.subscribe(syncSeat);
+  }, "multitask-dispatcher: shell roster seat projection");
+
+  const hosts: ShellHosts = {
+    
+    
+    
+    rosterPanel: (sessionId) =>
+      shellSeatHostsPanel(store.getBox().state.mirrors.get(sessionId))
+        ? seatPanel()
+        : null,
+    
+    
+    onSelectSession: (sessionId) => {
+      binding?.open(sessionId);
+    },
+  };
+
+  return { store, seat, hosts };
 }

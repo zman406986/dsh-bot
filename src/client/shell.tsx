@@ -42,10 +42,17 @@
 
 
 
+
+
+
 import { useSyncExternalStore } from "react";
 import type { JSX } from "react";
 import type { TranslateFn } from "./overlay.js";
 import { formatTemplate, rosterBlockedKey } from "./roster-store.js";
+import {
+  SHELL_LAUNCHER_LABEL_KEY,
+  type ShellPageOpenOutcome,
+} from "./shell-mount.js";
 import {
   describeRowPreview,
   describeShellPanes,
@@ -228,6 +235,56 @@ function ShellRow(props: {
         ) : null}
       </button>
     </li>
+  );
+}
+
+
+export const SHELL_LAUNCHER_CLASS = "multitask-dispatcher-shell-launcher";
+
+
+
+
+
+
+
+
+
+
+
+
+export const SHELL_LAUNCHER_CSS = `
+.${SHELL_LAUNCHER_CLASS}{position:absolute;top:44px;right:8px;font-size:12px;line-height:1.5}
+.${SHELL_LAUNCHER_CLASS}__chip{display:inline-flex;align-items:center;padding:3px 10px;border-radius:12px;border:1px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-3);color:var(--dsw-alias-label-primary);cursor:pointer;font:inherit}
+.${SHELL_LAUNCHER_CLASS}__chip:hover{border-color:var(--dsw-alias-label-tertiary)}
+`;
+
+
+
+
+
+
+
+
+
+
+
+
+export function createShellLauncher(
+  t: TranslateFn,
+  onOpen: () => ShellPageOpenOutcome,
+): () => JSX.Element {
+  return () => (
+    <div className={SHELL_LAUNCHER_CLASS} data-staging="shell-page">
+      <style>{SHELL_LAUNCHER_CSS}</style>
+      <button
+        type="button"
+        className={`${SHELL_LAUNCHER_CLASS}__chip`}
+        aria-label={t(SHELL_LAUNCHER_LABEL_KEY)}
+        onClick={onOpen}
+      >
+        {t(SHELL_LAUNCHER_LABEL_KEY)}
+      </button>
+    </div>
   );
 }
 

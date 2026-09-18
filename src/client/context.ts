@@ -247,6 +247,20 @@ export interface ClientRemoteLike {
 
 
 
+
+export interface ClientLayoutLike {
+  selectPanel(panelId: string): void;
+}
+
+
+
+
+
+
+
+
+
+
 export interface ClientContext extends ClientEffectContext {
   slots: SlotsServiceLike;
   locale: LocaleServiceLike;
@@ -254,4 +268,11 @@ export interface ClientContext extends ClientEffectContext {
   remote?: ClientRemoteLike;
   sessions?: ClientSessionsLike;
   conversation?: ClientConversationLike;
+  
+
+
+
+
+
+  layout?: ClientLayoutLike;
 }
