@@ -23,6 +23,7 @@
 import type { LocaleDictionary, SlotRegistrationOptions } from "./overlay.js";
 import type { ToolviewRegistrationOptions } from "./toolviews.js";
 import type { SettingsCardRegistrationOptions } from "./settings-card-store.js";
+import type { ConversationSourceLike } from "./conversation-store.js";
 
 
 
@@ -165,6 +166,14 @@ export interface ScopedAgentContextLike {
   conversation?: {
     
     send(text: string): Promise<void>;
+    
+
+
+
+
+
+
+    loadOlder?(): Promise<void>;
   };
 }
 
@@ -202,6 +211,15 @@ export interface ClientSessionsFeedSnapshotLike {
 
 
 
+
+
+
+
+
+export interface ClientSessionBindingLike {
+  readonly eventSource?: ConversationSourceLike;
+}
+
 export interface ClientSessionsLike {
   list: {
     getSnapshot(): ClientSessionsFeedSnapshotLike;
@@ -209,6 +227,7 @@ export interface ClientSessionsLike {
   };
   scope(id: string): ScopedAgentContextLike | undefined;
   open?(id: string): void;
+  binding?(id: string): ClientSessionBindingLike | undefined;
 }
 
 

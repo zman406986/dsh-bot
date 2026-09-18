@@ -287,10 +287,11 @@ export function describeRowPreview(
 
 
 
+
 export interface ShellPaneView {
   readonly main:
     | { readonly kind: "no-selection" }
-    | { readonly kind: "conversation-pending"; readonly sessionId: string };
+    | { readonly kind: "conversation"; readonly sessionId: string };
   readonly right:
     | { readonly kind: "none" }
     | { readonly kind: "hosted-roster"; readonly sessionId: string };
@@ -302,7 +303,7 @@ export function describeShellPanes(state: ShellState): ShellPaneView {
   }
   const sessionId = state.selection.sessionId;
   return {
-    main: { kind: "conversation-pending", sessionId },
+    main: { kind: "conversation", sessionId },
     right: { kind: "hosted-roster", sessionId },
   };
 }

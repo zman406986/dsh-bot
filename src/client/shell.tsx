@@ -153,6 +153,14 @@ export interface ShellHosts {
 
 
 
+
+  readonly conversation?: (sessionId: string) => JSX.Element | null;
+  
+
+
+
+
+
   readonly onSelectSession?: (sessionId: string) => void;
 }
 
@@ -304,7 +312,7 @@ export function createDispatcherShell(
     const panes = describeShellPanes(box.state);
 
     const selectedTitle = (() => {
-      if (panes.main.kind !== "conversation-pending") return null;
+      if (panes.main.kind !== "conversation") return null;
       const sessionId = panes.main.sessionId;
       if (sidebar.kind !== "ready") return null;
       return sidebar.rows.find((row) => row.sessionId === sessionId)?.title ?? null;
@@ -349,10 +357,16 @@ export function createDispatcherShell(
                 {selectedTitle ?? panes.main.sessionId}
               </div>
               {
+
+
 }
-              <div className={`${SHELL_CLASS}__conversation-pending`}>
-                {t("shell.conversation.pending")}
-              </div>
+              {hosts.conversation ? (
+                hosts.conversation(panes.main.sessionId)
+              ) : (
+                <div className={`${SHELL_CLASS}__conversation-pending`}>
+                  {t("shell.conversation.pending")}
+                </div>
+              )}
             </>
           )}
         </section>

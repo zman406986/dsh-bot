@@ -55,6 +55,13 @@
 
 
 
+
+
+
+
+
+
+
 import type { ClientContext } from "./context.js";
 import {
   LOCALE_NAMESPACE,
@@ -118,6 +125,15 @@ import {
   bindShellSessionsFeed,
   type ShellFeedBinding,
 } from "./shell-feed.js";
+import {
+  createConversationStore,
+  type ConversationStore,
+} from "./conversation-store.js";
+import { bindConversationFeed, requestOlder } from "./conversation-feed.js";
+import {
+  createConversationPane,
+  type ConversationSendOutcome,
+} from "./conversation.js";
 
 
 export const inject: readonly string[] = ["slots", "locale"];
@@ -377,12 +393,15 @@ export interface ShellPageMount {
   
   readonly seat: RosterStore;
   
+  readonly conversation: ConversationStore;
+  
   readonly hosts: ShellHosts;
 }
 
 export function mountShellPage(ctx: ClientContext): ShellPageMount {
   const store = createDispatcherShellStore();
   const seat = createRosterStore();
+  const conversation = createConversationStore();
   let binding: ShellFeedBinding | undefined;
 
   
@@ -397,6 +416,48 @@ export function mountShellPage(ctx: ClientContext): ShellPageMount {
     binding = bound;
     return bound.dispose;
   }, "multitask-dispatcher: shell sessions feed binding");
+
+  
+  
+  
+  
+  
+  ctx.effect(() => {
+    if (ctx.sessions === undefined) return () => {};
+    const bound = bindConversationFeed(conversation, ctx.sessions, store);
+    return bound.dispose;
+  }, "multitask-dispatcher: shell conversation window binding");
+
+  
+  
+  
+  
+  const sendTransport = bindCommandTransport({
+    remote: () => ctx.remote,
+    sessions: () => ctx.sessions,
+  });
+
+  
+  
+  
+  
+  const conversationPane = createConversationPane(
+    ctx.locale.bind(LOCALE_NAMESPACE),
+    conversation,
+    {
+      onSend: async (sessionId, text): Promise<ConversationSendOutcome> => {
+        try {
+          const result = await sendTransport.sendPrompt(sessionId, text);
+          return result.kind === "no-channel"
+            ? { kind: "no-channel" }
+            : { kind: "sent" };
+        } catch {
+          return { kind: "failed" };
+        }
+      },
+      onLoadOlder: (sessionId) => requestOlder(ctx.sessions, sessionId),
+    },
+  );
 
   
   
@@ -442,10 +503,19 @@ export function mountShellPage(ctx: ClientContext): ShellPageMount {
         : null,
     
     
+    
+    
+    
+    
+    
+    
+    conversation: (sessionId) => conversationPane({ sessionId }),
+    
+    
     onSelectSession: (sessionId) => {
       binding?.open(sessionId);
     },
   };
 
-  return { store, seat, hosts };
+  return { store, seat, conversation, hosts };
 }
