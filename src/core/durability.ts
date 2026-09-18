@@ -50,6 +50,8 @@ export interface DurabilityPort {
 
 
 
+
+
 export interface UnknownStateWorker {
   readonly workerId: string;
   readonly parentSessionId: string;
@@ -66,6 +68,11 @@ export interface RebuildReport {
   
   readonly restored: readonly WorkerRecord[];
   
+
+
+
+
+
   readonly unknownState: readonly UnknownStateWorker[];
 }
 
