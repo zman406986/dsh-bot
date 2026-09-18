@@ -162,6 +162,16 @@ export interface ShellHosts {
 
 
   readonly onSelectSession?: (sessionId: string) => void;
+  
+
+
+
+
+
+
+
+
+  readonly onboarding?: (() => JSX.Element) | undefined;
 }
 
 
@@ -348,9 +358,16 @@ export function createDispatcherShell(
         </aside>
         <section className={`${SHELL_CLASS}__main`}>
           {panes.main.kind === "no-selection" ? (
-            <div className={`${SHELL_CLASS}__noselection`}>
-              {t("shell.noselection")}
-            </div>
+            hosts.onboarding ? (
+              
+              
+              
+              hosts.onboarding()
+            ) : (
+              <div className={`${SHELL_CLASS}__noselection`}>
+                {t("shell.noselection")}
+              </div>
+            )
           ) : (
             <>
               <div className={`${SHELL_CLASS}__main-header`}>

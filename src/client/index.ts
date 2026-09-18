@@ -62,7 +62,18 @@
 
 
 
-import type { ClientContext } from "./context.js";
+
+
+
+
+
+
+
+
+import type {
+  ClientContext,
+  ClientSettingsScopeLike,
+} from "./context.js";
 import {
   LOCALE_NAMESPACE,
   localeDictionary,
@@ -134,6 +145,12 @@ import {
   createConversationPane,
   type ConversationSendOutcome,
 } from "./conversation.js";
+import {
+  createOnboardingStore,
+  writeOnboardingSeenRecord,
+  type OnboardingStore,
+} from "./onboarding.js";
+import { createOnboardingPane } from "./onboarding-pane.js";
 
 
 export const inject: readonly string[] = ["slots", "locale"];
@@ -162,12 +179,16 @@ export function apply(ctx: ClientContext): void {
 
 
 
+
+
+
 export function applyClientModule(
   ctx: ClientContext,
   store: RosterStore,
   capsule: CapsuleStore = createCapsuleStore(),
   footer: CapsuleFooterStore = createCapsuleFooterStore(),
   card: SettingsCardStore = createSettingsCardStore(),
+  onboarding: OnboardingStore = createOnboardingStore(),
 ): void {
   
   
@@ -193,6 +214,13 @@ export function applyClientModule(
   
   
   
+  
+  
+  
+  
+  
+  
+  let seenScope: ClientSettingsScopeLike | null = null;
   ctx.effect(() => {
     let disposeWatch: (() => void) | undefined;
     if (typeof ctx.inject !== "function") {
@@ -208,6 +236,7 @@ export function applyClientModule(
         return;
       }
       const scope = binder.bind({ namespace: LOCALE_NAMESPACE });
+      seenScope = scope;
       card.attach(scope);
       const readSnapshot = () => {
         const snapshot = scope.getSnapshot();
@@ -215,8 +244,12 @@ export function applyClientModule(
           
           
           store.set({ kind: "channel-missing" });
+          
+          
+          onboarding.applyDocument(undefined);
           return;
         }
+        onboarding.applyDocument(snapshot.value);
         
         
         
@@ -232,9 +265,23 @@ export function applyClientModule(
     });
     return () => {
       if (disposeWatch !== undefined) disposeWatch();
+      seenScope = null;
       card.detach();
     };
   }, "multitask-dispatcher: roster settings watch");
+
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  const writeOnboardingSeen = (): void => {
+    writeOnboardingSeenRecord(seenScope, () => onboarding.markSaveFailed());
+  };
 
   
   
@@ -359,7 +406,10 @@ export function applyClientModule(
   
   ctx.slots.inject(MAIN_PAGE_SLOT, () => {
     const t = ctx.locale.bind(LOCALE_NAMESPACE);
-    const mount = mountShellPage(ctx);
+    const mount = mountShellPage(ctx, {
+      store: onboarding,
+      onSeen: writeOnboardingSeen,
+    });
     return ctx.slots.register(
       shellPageRegistration(),
       createDispatcherShell(t, mount.store, mount.hosts),
@@ -398,7 +448,21 @@ export interface ShellPageMount {
   readonly hosts: ShellHosts;
 }
 
-export function mountShellPage(ctx: ClientContext): ShellPageMount {
+
+
+
+
+
+
+export interface ShellOnboardingWiring {
+  readonly store: OnboardingStore;
+  readonly onSeen: () => void;
+}
+
+export function mountShellPage(
+  ctx: ClientContext,
+  onboarding?: ShellOnboardingWiring,
+): ShellPageMount {
   const store = createDispatcherShellStore();
   const seat = createRosterStore();
   const conversation = createConversationStore();
@@ -493,6 +557,20 @@ export function mountShellPage(ctx: ClientContext): ShellPageMount {
     return store.subscribe(syncSeat);
   }, "multitask-dispatcher: shell roster seat projection");
 
+  
+  
+  
+  
+  
+  const onboardingPane = onboarding
+    ? createOnboardingPane(
+        ctx.locale.bind(LOCALE_NAMESPACE),
+        onboarding.store,
+        store,
+        { onSeen: onboarding.onSeen },
+      )
+    : undefined;
+
   const hosts: ShellHosts = {
     
     
@@ -515,6 +593,10 @@ export function mountShellPage(ctx: ClientContext): ShellPageMount {
     onSelectSession: (sessionId) => {
       binding?.open(sessionId);
     },
+    
+    
+    
+    onboarding: onboardingPane,
   };
 
   return { store, seat, conversation, hosts };
