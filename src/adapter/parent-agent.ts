@@ -5,7 +5,7 @@ import {
 } from "../core/policy/assembler.js";
 import { textBlocks } from "./content-blocks.js";
 import type { AdapterContext, AgentLike, CordisDshHost } from "./cordis-dsh-host.js";
-import { PLUGIN_NAME } from "./wake-copy.js";
+import { PLUGIN_NAME, wakeUserMessage } from "./wake-copy.js";
 
 
 
@@ -61,6 +61,29 @@ function tryInject(agent: AgentLike, text: string): void {
 
 
 
+
+
+
+
+
+
+
+
+
+function tryWake(agent: AgentLike, text: string): void {
+  if (text.length === 0) return;
+  try {
+    agent.followup(wakeUserMessage(text));
+  } catch {
+    
+  }
+}
+
+
+
+
+
+
 export type ActivationOutcome =
   | { readonly ok: true }
   | {
@@ -84,7 +107,12 @@ export interface BindDispatcherLifecycleResult {
 
 
 
-  injectNotice(text: string): void;
+
+
+
+
+
+  wakeNotice(text: string): void;
   
   dispatcherSessionId(): string | null;
   
@@ -228,11 +256,13 @@ export function bindDispatcherLifecycle(
       return { ok: true };
     },
 
-    injectNotice(text: string): void {
+    wakeNotice(text: string): void {
+      
+      
       
       
       if (parentAgentRef === null) return;
-      tryInject(parentAgentRef, text);
+      tryWake(parentAgentRef, text);
     },
 
     dispatcherSessionId(): string | null {

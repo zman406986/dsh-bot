@@ -623,6 +623,20 @@ export function createMultitask(
       return { wake, reconcile };
     },
 
+    
+
+
+
+
+
+
+
+
+
+
+
+
+
     async rebuildFromDurability(
       parentSessionId: string,
     ): Promise<RebuildReport> {

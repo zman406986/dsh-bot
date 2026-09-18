@@ -428,7 +428,16 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     publishRosterSnapshot(sessionId);
     
     accessPrompts.sync();
-    if (notice !== null) lifecycle.injectNotice(notice);
+    if (notice !== null) {
+      
+      
+      
+      
+      
+      
+      
+      lifecycle.wakeNotice(notice);
+    }
   };
 
   const lifecycle = bindDispatcherLifecycle(ctx, host, multitask, {
