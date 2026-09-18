@@ -42,6 +42,9 @@
 
 
 
+
+
+
 import type { ClientContext } from "./context.js";
 import {
   LOCALE_NAMESPACE,
@@ -75,6 +78,13 @@ import {
   TOOL_CALL_TOOLVIEW_SLOT,
   toolviewRegistration,
 } from "./toolviews.js";
+import {
+  SETTINGS_PLUGIN_ITEM_SLOT,
+  createSettingsCardStore,
+  settingsCardRegistration,
+  type SettingsCardStore,
+} from "./settings-card-store.js";
+import { createPluginSettingsCard } from "./settings-card.js";
 
 
 export const inject: readonly string[] = ["slots", "locale"];
@@ -90,6 +100,7 @@ export function apply(ctx: ClientContext): void {
     createRosterStore(),
     createCapsuleStore(),
     createCapsuleFooterStore(),
+    createSettingsCardStore(),
   );
 }
 
@@ -107,6 +118,7 @@ export function applyClientModule(
   store: RosterStore,
   capsule: CapsuleStore = createCapsuleStore(),
   footer: CapsuleFooterStore = createCapsuleFooterStore(),
+  card: SettingsCardStore = createSettingsCardStore(),
 ): void {
   
   
@@ -127,19 +139,27 @@ export function applyClientModule(
   
   
   
+  
+  
+  
+  
+  
   ctx.effect(() => {
     let disposeWatch: (() => void) | undefined;
     if (typeof ctx.inject !== "function") {
       store.set({ kind: "channel-missing" });
+      card.attachUnavailable();
       return () => {};
     }
     ctx.inject(["settingsScope"], (child) => {
       const binder = child.settingsScope;
       if (binder === undefined || typeof binder.bind !== "function") {
         store.set({ kind: "channel-missing" });
+        card.attachUnavailable();
         return;
       }
       const scope = binder.bind({ namespace: LOCALE_NAMESPACE });
+      card.attach(scope);
       const readSnapshot = () => {
         const snapshot = scope.getSnapshot();
         if (snapshot.status === "unavailable") {
@@ -163,6 +183,7 @@ export function applyClientModule(
     });
     return () => {
       if (disposeWatch !== undefined) disposeWatch();
+      card.detach();
     };
   }, "multitask-dispatcher: roster settings watch");
 
@@ -233,5 +254,34 @@ export function applyClientModule(
         createToolviewComponent(toolName, t),
       );
     }
+  });
+
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  ctx.slots.inject(SETTINGS_PLUGIN_ITEM_SLOT, () => {
+    const t = ctx.locale.bind(LOCALE_NAMESPACE);
+    return ctx.slots.register(
+      settingsCardRegistration(),
+      createPluginSettingsCard(t, card),
+    );
   });
 }

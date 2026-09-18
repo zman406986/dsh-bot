@@ -18,12 +18,19 @@
 
 
 
+
+
 import type { LocaleDictionary, SlotRegistrationOptions } from "./overlay.js";
 import type { ToolviewRegistrationOptions } from "./toolviews.js";
+import type { SettingsCardRegistrationOptions } from "./settings-card-store.js";
 
 
 
-export type SlotEntryOptions = SlotRegistrationOptions | ToolviewRegistrationOptions;
+
+export type SlotEntryOptions =
+  | SlotRegistrationOptions
+  | ToolviewRegistrationOptions
+  | SettingsCardRegistrationOptions;
 
 
 export interface SlotsServiceLike {
@@ -76,6 +83,28 @@ export interface ClientSettingsScopeSnapshotLike {
   readonly status: "loading" | "ready" | "unavailable";
   
   readonly value?: unknown;
+  
+
+
+
+  readonly base?: unknown;
+  
+
+
+
+
+
+  readonly user?: unknown;
+  
+  readonly revision?: number;
+  
+
+
+
+
+  readonly writable?: boolean;
+  
+  readonly mode?: "host" | "memory";
 }
 
 
@@ -84,6 +113,18 @@ export interface ClientSettingsScopeLike {
   getSnapshot(): ClientSettingsScopeSnapshotLike;
   
   subscribe(listener: () => void): () => void;
+  
+
+
+
+
+
+  set?(field: string, value: unknown): Promise<void>;
+  
+
+
+
+  unset?(field: string): Promise<void>;
 }
 
 
