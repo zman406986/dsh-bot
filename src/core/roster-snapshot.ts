@@ -33,7 +33,12 @@ import { RECENT_RESULT_EXCERPT_CHARS, clampRecentResultExcerpt } from "./report-
 
 
 
-export const ROSTER_SNAPSHOT_SCHEMA_VERSION = 3;
+
+
+
+
+
+export const ROSTER_SNAPSHOT_SCHEMA_VERSION = 4;
 
 
 
@@ -69,6 +74,28 @@ export const ROSTER_SETTINGS_KEY = "roster";
 export interface RosterSnapshotBlocked {
   readonly class: AccessClass;
   readonly target: string;
+}
+
+
+
+
+
+
+
+
+
+
+
+export interface RosterSnapshotPendingAsk {
+  readonly requestId: string;
+  readonly workerId: string;
+  readonly class: AccessClass;
+  readonly target: string;
+  readonly reason: string;
+  
+  readonly credentialName: string;
+  readonly parentSessionId: string;
+  readonly createdAtMs: number;
 }
 
 
@@ -127,6 +154,13 @@ export interface RosterSnapshot {
 
 
   readonly recentResult: RosterSnapshotRecentResult | null;
+  
+
+
+
+
+
+  readonly pendingAsks: readonly RosterSnapshotPendingAsk[];
 }
 
 
@@ -195,6 +229,23 @@ function pickRecentResult(
 
 
 
+function projectPendingAsk(ticket: AccessTicket): RosterSnapshotPendingAsk {
+  return {
+    requestId: ticket.requestId,
+    workerId: ticket.workerId,
+    class: ticket.body.class,
+    target: ticket.body.target,
+    reason: ticket.body.reason,
+    credentialName: ticket.body.credentialName ?? "",
+    parentSessionId: ticket.parentSessionId,
+    createdAtMs: ticket.createdAtMs,
+  };
+}
+
+
+
+
+
 
 export function projectRosterSnapshot(
   dispatcherSessionId: string,
@@ -204,6 +255,7 @@ export function projectRosterSnapshot(
 ): RosterSnapshot {
   const pendingAccess = sources.pendingAccess ?? [];
   const todos = sources.todos ?? [];
+  const pendingAsks = pendingAccess.map(projectPendingAsk);
   const projected: RosterSnapshotWorker[] = roster.map((worker) => {
       
       const ask = pendingAccess.find((ticket) => ticket.workerId === worker.workerId);
@@ -235,8 +287,63 @@ export function projectRosterSnapshot(
       publishedAtMs,
       workers: projected,
       recentResult: pickRecentResult(projected, sources.recentResultOf),
+      pendingAsks,
     };
   }
+
+
+
+
+
+
+
+
+
+
+
+function parsePendingAsks(
+  value: unknown,
+): readonly RosterSnapshotPendingAsk[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const asks: RosterSnapshotPendingAsk[] = [];
+  const seenWorkers = new Set<string>();
+  for (const entry of value) {
+    if (typeof entry !== "object" || entry === null) return undefined;
+    const record = entry as Record<string, unknown>;
+    if (
+      typeof record.requestId !== "string" ||
+      record.requestId.length === 0 ||
+      typeof record.workerId !== "string" ||
+      record.workerId.length === 0 ||
+      typeof record.class !== "string" ||
+      !ACCESS_CLASS_SET.has(record.class) ||
+      typeof record.target !== "string" ||
+      typeof record.reason !== "string" ||
+      typeof record.credentialName !== "string" ||
+      typeof record.parentSessionId !== "string" ||
+      record.parentSessionId.length === 0 ||
+      typeof record.createdAtMs !== "number" ||
+      !Number.isFinite(record.createdAtMs) ||
+      record.createdAtMs < 0
+    ) {
+      return undefined;
+    }
+    if (seenWorkers.has(record.workerId)) return undefined;
+    seenWorkers.add(record.workerId);
+    asks.push({
+      requestId: record.requestId,
+      workerId: record.workerId,
+      class: record.class as AccessClass,
+      target: record.target,
+      reason: record.reason,
+      credentialName: record.credentialName,
+      parentSessionId: record.parentSessionId,
+      createdAtMs: record.createdAtMs,
+    });
+  }
+  return asks;
+}
+
 
 
 
@@ -301,12 +408,15 @@ export function parseRosterSnapshot(value: unknown): RosterSnapshot | null {
   }
   const recentResult = parseRecentResult(record.recentResult);
   if (recentResult === undefined) return null;
+  const pendingAsks = parsePendingAsks(record.pendingAsks);
+  if (pendingAsks === undefined) return null;
   return {
     schemaVersion: ROSTER_SNAPSHOT_SCHEMA_VERSION,
     dispatcherSessionId: record.dispatcherSessionId,
     publishedAtMs: record.publishedAtMs,
     workers,
     recentResult,
+    pendingAsks,
   };
 }
 

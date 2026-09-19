@@ -112,27 +112,6 @@ export interface LocaleDictionary {
 
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 export const localeDictionary: LocaleDictionary = {
   en: {
     "roster.title": "Workers",
@@ -174,53 +153,6 @@ export const localeDictionary: LocaleDictionary = {
     
     "activation.presence-hint":
       "The Workers panel shows live progress; results arrive in this chat as they finish.",
-    
-    
-    
-    
-    
-    "capsule.chip.open": "Open the Workers panel",
-    "capsule.chip.workers": "{count} workers",
-    "capsule.chip.wake": "{count} ready",
-    "capsule.collapse": "Collapse",
-    "capsule.dot.dormant": "Dispatcher not started",
-    "capsule.dot.active": "Dispatcher active",
-    "capsule.dot.error": "Worker status unavailable",
-    
-    
-    
-    
-    "capsule.deliverables.label": "Undelivered results",
-    "capsule.deliverables.count": "{count} awaiting delivery",
-    "capsule.deliverables.expand": "Show latest result",
-    "capsule.deliverables.collapse": "Hide latest result",
-    
-    
-    
-    
-    "capsule.footer.flag.on": "Dispatcher setting: enabled",
-    "capsule.footer.flag.off": "Dispatcher setting: disabled",
-    "capsule.footer.settings-hint":
-      "Change it in Settings → Multitask Dispatcher — takes effect in new chats.",
-    
-    
-    
-    "capsule.activation.start": "Start dispatcher in this chat",
-    "capsule.activation.stop": "Ask the dispatcher to stop",
-    "capsule.activation.pitch":
-      "Start the dispatcher to run workers in this chat; results arrive here as they finish.",
-    
-    
-    
-    
-    
-    "capsule.stop.message":
-      "Please stop the dispatcher: stop the running workers and do not start new ones. Confirm what you stopped.",
-    "capsule.action.send-failed":
-      "The message could not be sent. Nothing was changed.",
-    "capsule.action.not-available":
-      "The dispatcher command is not available in this chat.",
-    "capsule.action.no-channel": "No command channel is available here.",
     
     
     
@@ -376,33 +308,6 @@ export const localeDictionary: LocaleDictionary = {
     "toolview.field.priority": "优先",
     "activation.presence-hint":
       "“工作者”面板会显示实时进度；结果完成后会直接送达本聊天。",
-    "capsule.chip.open": "打开工作者面板",
-    "capsule.chip.workers": "{count} 个工作者",
-    "capsule.chip.wake": "{count} 个就绪",
-    "capsule.collapse": "收起",
-    "capsule.dot.dormant": "调度器未启动",
-    "capsule.dot.active": "调度器运行中",
-    "capsule.dot.error": "工作者状态不可用",
-    "capsule.deliverables.label": "未送达结果",
-    "capsule.deliverables.count": "{count} 个等待送达",
-    "capsule.deliverables.expand": "显示最新结果",
-    "capsule.deliverables.collapse": "隐藏最新结果",
-    
-    
-    
-    "capsule.footer.flag.on": "调度器设置：已启用",
-    "capsule.footer.flag.off": "调度器设置：已停用",
-    "capsule.footer.settings-hint":
-      "可在 设置 → Multitask Dispatcher 中更改——对新会话生效。",
-    "capsule.activation.start": "在本聊天中启动调度器",
-    "capsule.activation.stop": "请求调度器停止",
-    "capsule.activation.pitch":
-      "启动调度器以在本聊天中运行工作者；结果完成后会送达此处。",
-    "capsule.stop.message":
-      "请停止调度器：停止运行中的工作者，不要再启动新的。请确认你停止了哪些工作者。",
-    "capsule.action.send-failed": "消息未能发送。没有任何更改。",
-    "capsule.action.not-available": "此聊天中调度器命令不可用。",
-    "capsule.action.no-channel": "此处没有可用的命令通道。",
     "roster.steer.button": "纠偏",
     "roster.steer.hint": "已为 {workerId} 填入输入框——请检查后发送。",
     "roster.steer.copy-fallback":

@@ -14,10 +14,12 @@ import {
   bindDispatcherLifecycle,
   createAccessPromptPump,
   createCordisDshHost,
+  createDispatchApprovalSeam,
   createSettingsRosterChannel,
   createStorageDomainDurability,
   installMultitaskSettingsSection,
   isWildcardAccessTarget,
+  registerDispatcherResolveCommand,
   registerDispatcherStartCommand,
   registerDispatcherSteerCommand,
   registerDispatcherTools,
@@ -71,6 +73,11 @@ export const name = "multitask-dispatcher";
 
 
 
+
+
+
+
+
 export const inject: string[] = [
   "subagents",
   "agents",
@@ -79,6 +86,7 @@ export const inject: string[] = [
   "tools",
   "commands",
   "userQuestions",
+  "approval",
 ];
 
 export interface PluginConfig {
@@ -449,6 +457,20 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       
       lastActivityAtMs: (workerId: string) => host.lastActivityAtMs(workerId),
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      requestDispatchApproval: createDispatchApprovalSeam({
+        getApproval: () => ctx.approval,
+        getAgent: () => host.parentAgentOf(sessionId),
+      }),
     };
     
     
@@ -587,6 +609,38 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       steer: (workerId, message) => multitask.steerWorker(workerId, message),
     });
   }, "multitask-dispatcher: dispatcher-steer command");
+
+  
+  
+  
+  
+  
+  
+  
+  
+  ctx.effect(function* () {
+    yield registerDispatcherResolveCommand({
+      ctx,
+      activeSessionIds: () => lifecycle.dispatcherSessionIds(),
+      findPending: (workerId, parentSessionId) =>
+        multitask
+          .listPendingAccess(parentSessionId)
+          .find((t) => t.workerId === workerId),
+      resolve: (workerId, decision) =>
+        multitask.resolveAccess(workerId, decision),
+      alwaysAllow: (ticket) => {
+        if (isWildcardAccessTarget(ticket.body.target)) return;
+        multitask.accessPolicy.set({
+          class: ticket.body.class,
+          targetPattern: ticket.body.target,
+          decision: "allow",
+          scope: "session",
+          session: ticket.parentSessionId,
+        });
+      },
+      isWildcardTarget: isWildcardAccessTarget,
+    });
+  }, "multitask-dispatcher: dispatcher-resolve command");
 
   
   

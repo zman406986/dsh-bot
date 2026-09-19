@@ -86,6 +86,9 @@
 
 
 
+
+
+
 import { createElement } from "react";
 import type { JSX } from "react";
 import type {
@@ -98,15 +101,10 @@ import {
 } from "./overlay.js";
 import {
   bindCommandTransport,
+  submitAccessResolve,
   tryPrefillSteer,
   type SteerPrefillOutcome,
 } from "./actions.js";
-import {
-  createCapsuleFooterStore,
-  createCapsuleStore,
-  type CapsuleFooterStore,
-  type CapsuleStore,
-} from "./capsule-store.js";
 import { createRosterStore, type RosterStore } from "./roster-store.js";
 import { createToolviewComponent } from "./toolview-panel.js";
 import {
@@ -152,6 +150,11 @@ import {
   type ApprovalCardsStore,
 } from "./approval-cards.js";
 import {
+  createApprovalRelayFeed,
+  type ApprovalRelayFeed,
+} from "./approval-feed.js";
+import type { ApprovalCardActions } from "./approval-pane.js";
+import {
   createConversationPane,
   type ConversationSendOutcome,
 } from "./conversation.js";
@@ -161,6 +164,20 @@ import {
   type OnboardingStore,
 } from "./onboarding.js";
 import { createOnboardingPane } from "./onboarding-pane.js";
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -193,8 +210,6 @@ export function apply(ctx: ClientContext): void {
   applyClientModule(
     ctx,
     createRosterStore(),
-    createCapsuleStore(),
-    createCapsuleFooterStore(),
     createSettingsCardStore(),
   );
 }
@@ -209,13 +224,9 @@ export function apply(ctx: ClientContext): void {
 
 
 
-
-
 export function applyClientModule(
   ctx: ClientContext,
   store: RosterStore,
-  capsule: CapsuleStore = createCapsuleStore(),
-  footer: CapsuleFooterStore = createCapsuleFooterStore(),
   card: SettingsCardStore = createSettingsCardStore(),
   onboarding: OnboardingStore = createOnboardingStore(),
 ): void {
@@ -249,6 +260,17 @@ export function applyClientModule(
   
   
   
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  const approvalFeed = createApprovalRelayFeed();
   let seenScope: ClientSettingsScopeLike | null = null;
   ctx.effect(() => {
     let disposeWatch: (() => void) | undefined;
@@ -291,7 +313,7 @@ export function applyClientModule(
         
         if (snapshot.value === undefined) return;
         store.applyChannelValue(snapshot.value);
-        footer.applyChannelValue(snapshot.value);
+        approvalFeed.applyChannelValue(snapshot.value);
       };
       disposeWatch = scope.subscribe(readSnapshot);
       
@@ -375,6 +397,8 @@ export function applyClientModule(
   
   
   
+  
+  
 
   
   
@@ -387,6 +411,7 @@ export function applyClientModule(
     const mount = mountShellPage(ctx, {
       store: onboarding,
       onSeen: writeOnboardingSeen,
+      approvalsFeed: approvalFeed,
     });
     return ctx.slots.register(
       shellPageRegistration(),
@@ -432,6 +457,7 @@ export function applyClientModule(
     const mount = mountShellPage(ctx, {
       store: onboarding,
       onSeen: writeOnboardingSeen,
+      approvalsFeed: approvalFeed,
     });
     return ctx.slots.register(
       shellRootRegistration(),
@@ -473,6 +499,8 @@ export interface ShellPageMount {
 
 
 
+
+
   readonly approvals: ApprovalCardsStore;
   
   readonly hosts: ShellHosts;
@@ -489,10 +517,23 @@ export interface ShellOnboardingWiring {
   readonly onSeen: () => void;
 }
 
+
+
+
+
+
+
+export interface ShellApprovalFeedWiring {
+  readonly approvalsFeed?: ApprovalRelayFeed;
+}
+
 export function mountShellPage(
   ctx: ClientContext,
-  onboarding?: ShellOnboardingWiring,
+  wiring?: ShellOnboardingWiring & ShellApprovalFeedWiring,
 ): ShellPageMount {
+  const onboarding = wiring && wiring.store ? wiring : undefined;
+  const approvals =
+    wiring && wiring.approvalsFeed !== undefined ? wiring : undefined;
   const store = createDispatcherShellStore();
   const seat = createRosterStore();
   const conversation = createConversationStore();
@@ -500,9 +541,18 @@ export function mountShellPage(
   
   
   
-  
-  const approvals = createApprovalCardsStore();
+  const approvalsStore = createApprovalCardsStore();
   let binding: ShellFeedBinding | undefined;
+
+  
+  
+  
+  
+  ctx.effect(() => {
+    const feed = approvals?.approvalsFeed;
+    if (feed === undefined) return () => {};
+    return feed.attach(approvalsStore);
+  }, "multitask-dispatcher: shell approval relay feed");
 
   
   
@@ -548,6 +598,14 @@ export function mountShellPage(
   
   
   
+  
+  
+  
+  
+  
+  const approvalActions: ApprovalCardActions = {
+    onResolve: (card, choice) => submitAccessResolve(sendTransport, card, choice),
+  };
   const conversationPane = createConversationPane(
     ctx.locale.bind(LOCALE_NAMESPACE),
     conversation,
@@ -564,7 +622,7 @@ export function mountShellPage(
       },
       onLoadOlder: (sessionId) => requestOlder(ctx.sessions, sessionId),
     },
-    { cards: approvals },
+    { cards: approvalsStore, actions: approvalActions },
   );
 
   
@@ -657,5 +715,5 @@ export function mountShellPage(
     onboarding: onboardingPane,
   };
 
-  return { store, seat, conversation, approvals, hosts };
+  return { store, seat, conversation, approvals: approvalsStore, hosts };
 }

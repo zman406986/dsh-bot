@@ -70,7 +70,6 @@ const PANEL_CLASS = "multitask-dispatcher-roster-panel";
 
 
 
-
 export const ROSTER_PANEL_CSS = `
 .multitask-dispatcher-roster-panel{font-size:12px;line-height:1.5;min-width:0}
 .multitask-dispatcher-roster-panel__title{font-weight:600;margin-bottom:6px}

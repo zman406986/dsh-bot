@@ -56,19 +56,26 @@
 
 
 
-
-import type { CapsuleActivationIntent } from "./capsule-store.js";
 import type {
   ClientConversationLike,
   ClientRemoteLike,
   ClientSessionsLike,
 } from "./context.js";
-
-
-export const DISPATCHER_START_LINE = "/dispatcher-start";
+import type { AccessAskCard, AccessAskOptionChoice } from "./approval-cards.js";
+import type { ApprovalResolveOutcome } from "./approval-pane.js";
 
 
 export const DISPATCHER_STEER_LINE = "/dispatcher-steer";
+
+
+
+
+
+
+
+
+
+export const DISPATCHER_RESOLVE_LINE = "/dispatcher-resolve";
 
 
 
@@ -160,133 +167,6 @@ export function bindCommandTransport(sources: TransportSources): CommandTranspor
 }
 
 
-
-export type ActivationSendOutcome =
-  
-  | { readonly kind: "sent" }
-  
-  | { readonly kind: "failed" }
-  
-  | { readonly kind: "unresolved" }
-  
-  | { readonly kind: "unavailable" };
-
-
-export const CAPSULE_ACTION_SEND_FAILED_KEY = "capsule.action.send-failed";
-
-
-export const CAPSULE_ACTION_NOT_AVAILABLE_KEY = "capsule.action.not-available";
-
-
-export const CAPSULE_ACTION_NO_CHANNEL_KEY = "capsule.action.no-channel";
-
-
-export const CAPSULE_STOP_MESSAGE_KEY = "capsule.stop.message";
-
-
-
-
-
-
-
-export function activationOutcomeCopyKey(
-  outcome: ActivationSendOutcome,
-): string | null {
-  switch (outcome.kind) {
-    case "sent":
-      return null;
-    case "failed":
-      return CAPSULE_ACTION_SEND_FAILED_KEY;
-    case "unresolved":
-      return CAPSULE_ACTION_NOT_AVAILABLE_KEY;
-    case "unavailable":
-      return CAPSULE_ACTION_NO_CHANNEL_KEY;
-  }
-}
-
-
-
-
-
-
-
-
-
-
-
-export async function sendActivationIntent(
-  transport: CommandTransport,
-  currentSessionId: () => string | undefined,
-  intent: CapsuleActivationIntent,
-  stopMessage: string,
-): Promise<ActivationSendOutcome> {
-  const sessionId = currentSessionId();
-  if (sessionId === undefined) return { kind: "unavailable" };
-  try {
-    if (intent === "start") {
-      const result = await transport.sendCommand(sessionId, DISPATCHER_START_LINE);
-      if (result.kind === "no-channel") return { kind: "unavailable" };
-      return result.kind === "unresolved"
-        ? { kind: "unresolved" }
-        : { kind: "sent" };
-    }
-    const result = await transport.sendPrompt(sessionId, stopMessage);
-    return result.kind === "no-channel" ? { kind: "unavailable" } : { kind: "sent" };
-  } catch {
-    
-    return { kind: "failed" };
-  }
-}
-
-
-
-
-
-
-
-export interface CapsuleActionStatusBox {
-  readonly copyKey: string | null;
-  readonly version: number;
-}
-
-export interface CapsuleActionStatus {
-  
-  getBox(): CapsuleActionStatusBox;
-  
-  set(copyKey: string | null): void;
-  
-  subscribe(listener: () => void): () => void;
-}
-
-export function createCapsuleActionStatus(): CapsuleActionStatus {
-  let copyKey: string | null = null;
-  let version = 0;
-  let box: CapsuleActionStatusBox = { copyKey, version };
-  const listeners = new Set<() => void>();
-
-  return {
-    getBox() {
-      return box;
-    },
-    set(next: string | null) {
-      if (next === copyKey) return;
-      copyKey = next;
-      version += 1;
-      box = { copyKey, version };
-      for (const listener of [...listeners]) {
-        listener();
-      }
-    },
-    subscribe(listener: () => void) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-  };
-}
-
-
 export type SteerPrefillOutcome =
   | { readonly kind: "prefilled" }
   | { readonly kind: "unavailable" };
@@ -337,5 +217,52 @@ export function tryPrefillSteer(
     return { kind: "prefilled" };
   } catch {
     return { kind: "unavailable" };
+  }
+}
+
+
+
+
+
+
+
+export function dispatcherResolveLine(
+  workerId: string,
+  choice: AccessAskOptionChoice,
+): string {
+  return `${DISPATCHER_RESOLVE_LINE} ${workerId} ${choice}`;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+export async function submitAccessResolve(
+  transport: CommandTransport,
+  card: AccessAskCard,
+  choice: AccessAskOptionChoice,
+): Promise<ApprovalResolveOutcome> {
+  if (card.parentSessionId.length === 0 || card.workerId.length === 0) {
+    return { kind: "no-channel" };
+  }
+  try {
+    const result = await transport.sendCommand(
+      card.parentSessionId,
+      dispatcherResolveLine(card.workerId, choice),
+    );
+    if (result.kind === "no-channel" || result.kind === "unresolved") {
+      return { kind: "no-channel" };
+    }
+    return { kind: "routed" };
+  } catch {
+    return { kind: "failed" };
   }
 }

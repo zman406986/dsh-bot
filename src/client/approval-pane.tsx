@@ -35,6 +35,8 @@
 
 
 
+
+
 import { useState, useSyncExternalStore } from "react";
 import type { JSX } from "react";
 import type { TranslateFn } from "./overlay.js";
@@ -91,6 +93,14 @@ export const APPROVAL_CARD_KEYS = {
 } as const;
 
 
+
+
+
+
+
+
+
+
 export type ApprovalResolveOutcome =
   | { readonly kind: "routed" }
   | { readonly kind: "no-channel" }
@@ -98,7 +108,7 @@ export type ApprovalResolveOutcome =
 
 export interface ApprovalCardActions {
   readonly onResolve: (
-    requestId: string,
+    card: AccessAskCard,
     choice: AccessAskOptionChoice,
   ) => Promise<ApprovalResolveOutcome>;
 }
@@ -157,7 +167,7 @@ function AccessAskCardView(props: {
 
   const submit = (choice: AccessAskOptionChoice): void => {
     if (actions === undefined || outcome !== null) return;
-    void actions.onResolve(card.requestId, choice).then(setOutcome);
+    void actions.onResolve(card, choice).then(setOutcome);
   };
 
   return (

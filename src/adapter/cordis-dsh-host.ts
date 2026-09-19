@@ -3,6 +3,7 @@ import type { DurabilityPort } from "../core/durability.js";
 import type { AccessRequestEvent } from "../core/access-types.js";
 import { clampActivity, clampRecentResultExcerpt } from "../core/report-clamp.js";
 import type { UserQuestionsLike } from "./access-prompt.js";
+import type { HostApprovalServiceLike } from "./dispatch-approval.js";
 import type { SettledEvent, SpawnOptions, TerminalWorkerStatus } from "../core/types.js";
 import type { RosterRecentResultSource } from "../core/roster-snapshot.js";
 import {
@@ -173,6 +174,15 @@ export interface AdapterContext {
 
 
   userQuestions?: UserQuestionsLike;
+  
+
+
+
+
+
+
+
+  approval?: HostApprovalServiceLike;
   subagents: {
     startContinuable(spec: ContinuableStartSpecLike): Promise<ContinuableStartLike>;
     interrupt(targetSessionId: unknown, authority: unknown): void;

@@ -40,8 +40,15 @@
 
 
 
-import type { ClientLayoutLike } from "./context.js";
-import { LOCALE_NAMESPACE, type SlotRegistrationOptions } from "./overlay.js";
+
+
+
+
+
+
+
+
+import { LOCALE_NAMESPACE } from "./overlay.js";
 import type { RosterPanelState } from "./roster-store.js";
 import type { ShellMirror } from "./shell-store.js";
 
@@ -85,105 +92,6 @@ export function shellPageRegistration(): ShellPageRegistrationOptions {
     name: MAIN_PAGE_SLOT,
     key: SHELL_PAGE_KEY,
     locale: LOCALE_NAMESPACE,
-  };
-}
-
-
-
-
-
-
-
-
-export const SHELL_LAUNCHER_ENTRY_ID = "multitask-dispatcher-shell-launcher";
-
-
-
-
-
-
-
-export const SHELL_LAUNCHER_OVERLAY_ORDER = -11;
-
-
-export function shellLauncherRegistration(): SlotRegistrationOptions {
-  return {
-    name: "shell.overlay",
-    id: SHELL_LAUNCHER_ENTRY_ID,
-    order: SHELL_LAUNCHER_OVERLAY_ORDER,
-    locale: LOCALE_NAMESPACE,
-  };
-}
-
-
-export const SHELL_LAUNCHER_LABEL_KEY = "shell.title";
-
-
-
-
-
-
-
-
-
-export type ShellPageOpenOutcome =
-  | { readonly kind: "opened" }
-  | { readonly kind: "no-layout" }
-  | { readonly kind: "panel-not-registered" };
-
-
-
-
-
-
-
-export function openShellPage(
-  layout: ClientLayoutLike | undefined,
-  pageKey: string,
-): ShellPageOpenOutcome {
-  if (layout === undefined || typeof layout.selectPanel !== "function") {
-    return { kind: "no-layout" };
-  }
-  try {
-    layout.selectPanel(pageKey);
-    return { kind: "opened" };
-  } catch {
-    return { kind: "panel-not-registered" };
-  }
-}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-export interface ShellLauncherLayout {
-  
-  setFace(face: ClientLayoutLike | undefined): void;
-  
-  open(): ShellPageOpenOutcome;
-}
-
-
-export function createShellLauncherLayout(
-  pageKey: string,
-): ShellLauncherLayout {
-  let face: ClientLayoutLike | undefined;
-  return {
-    setFace(next: ClientLayoutLike | undefined) {
-      face = next;
-    },
-    open() {
-      return openShellPage(face, pageKey);
-    },
   };
 }
 
