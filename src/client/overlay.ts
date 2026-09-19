@@ -274,6 +274,9 @@ export const localeDictionary: LocaleDictionary = {
     "shell.row.presence-unavailable": "presence unavailable",
     
     
+    "shell.row.copy-id": "Copy session id",
+    
+    
     
     
     "shell.conv.waiting": "History has not arrived for this session yet.",
@@ -440,6 +443,9 @@ export const localeDictionary: LocaleDictionary = {
     "shell.row.needs-you": "{count} 个需要你",
     "shell.row.finished": "{count} 个已完成",
     "shell.row.presence-unavailable": "状态不可用",
+    
+    
+    "shell.row.copy-id": "复制会话 ID",
     
     
     
