@@ -28,10 +28,30 @@ import type { ConversationSourceLike } from "./conversation-store.js";
 
 
 
+
+
+
 export type SlotEntryOptions =
   | SlotRegistrationOptions
   | ToolviewRegistrationOptions
-  | SettingsCardRegistrationOptions;
+  | SettingsCardRegistrationOptions
+  | SingleSlotRegistrationOptions;
+
+
+
+
+
+
+
+
+
+
+export interface SingleSlotRegistrationOptions {
+  
+  readonly name: string;
+  
+  readonly locale: string;
+}
 
 
 export interface SlotsServiceLike {

@@ -34,6 +34,8 @@
 
 
 
+
+
 import type { ClientLayoutLike } from "./context.js";
 import { LOCALE_NAMESPACE, type SlotRegistrationOptions } from "./overlay.js";
 import type { RosterPanelState } from "./roster-store.js";
@@ -189,6 +191,8 @@ export function createShellLauncherLayout(
 
 
 
+
+
 export const ROOT_FRAME_SLOT = "root";
 
 
@@ -199,7 +203,47 @@ export const ROOT_FRAME_SLOT = "root";
 
 
 
+
+
 export const SHELL_ROOT_DYNAMIC_PRIORITY = 1;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export interface ShellRootRegistrationOptions {
+  
+  readonly name: string;
+  
+  readonly locale: string;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+export function shellRootRegistration(): ShellRootRegistrationOptions {
+  return {
+    name: ROOT_FRAME_SLOT,
+    locale: LOCALE_NAMESPACE,
+  };
+}
 
 
 export interface ShellCellEntry {

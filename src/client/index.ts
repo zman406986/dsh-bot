@@ -76,6 +76,12 @@
 
 
 
+
+
+
+
+
+
 import type {
   ClientContext,
   ClientSettingsScopeLike,
@@ -122,11 +128,13 @@ import { createPluginSettingsCard } from "./settings-card.js";
 import { createRosterPanel } from "./panel.js";
 import {
   MAIN_PAGE_SLOT,
+  ROOT_FRAME_SLOT,
   SHELL_PAGE_KEY,
   createShellLauncherLayout,
   openShellPage,
   shellLauncherRegistration,
   shellPageRegistration,
+  shellRootRegistration,
   shellSeatHostsPanel,
   shellSeatPanelState,
 } from "./shell-mount.js";
@@ -455,6 +463,43 @@ export function applyClientModule(
     });
     return ctx.slots.register(
       shellPageRegistration(),
+      createDispatcherShell(t, mount.store, mount.hosts),
+    );
+  });
+
+  
+
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  ctx.slots.inject(ROOT_FRAME_SLOT, () => {
+    const t = ctx.locale.bind(LOCALE_NAMESPACE);
+    const mount = mountShellPage(ctx, {
+      store: onboarding,
+      onSeen: writeOnboardingSeen,
+    });
+    return ctx.slots.register(
+      shellRootRegistration(),
       createDispatcherShell(t, mount.store, mount.hosts),
     );
   });
