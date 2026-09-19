@@ -36,6 +36,9 @@ import type {
 } from "../core/tools.js";
 
 
+export type { DispatchApprovalFn };
+
+
 
 
 

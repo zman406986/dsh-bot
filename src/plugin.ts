@@ -25,6 +25,7 @@ import {
   registerDispatcherTools,
   resolveExecSessionId,
   RESTART_DEGRADED_NOTICE,
+  type DispatchApprovalFn,
   secretStoredAccessNotice,
   type AccessPromptPump,
   type AdapterContext,
@@ -108,6 +109,36 @@ type CordisContext = AdapterContext &
   SettingsInjectContext & {
     effect: (execute: () => unknown, label?: string) => unknown;
   };
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export function dispatchApprovalSeamFor(
+  ctx: Pick<AdapterContext, "approval">,
+  host: Pick<CordisDshHost, "parentAgentOf">,
+  sessionId: string,
+): DispatchApprovalFn {
+  return createDispatchApprovalSeam({
+    getApproval: () => ctx.approval,
+    getAgent: () => host.parentAgentOf(sessionId),
+  });
+}
 
 
 
@@ -483,16 +514,7 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       
       
-      
-      
-      
-      
-      
-      
-      requestDispatchApproval: createDispatchApprovalSeam({
-        getApproval: () => ctx.approval,
-        getAgent: () => host.parentAgentOf(sessionId),
-      }),
+      requestDispatchApproval: dispatchApprovalSeamFor(ctx, host, sessionId),
     };
     
     
