@@ -47,7 +47,23 @@
 
 
 
-import type { ClientSettingsScopeLike } from "./context.js";
+
+
+
+
+
+
+
+
+
+
+
+
+
+import type {
+  ClientSettingsScopeLike,
+  ClientSettingsScopeSnapshotLike,
+} from "./context.js";
 import type { ShellMirror } from "./shell-store.js";
 
 
@@ -153,6 +169,8 @@ export const ONBOARDING_BEATS: readonly OnboardingBeat[] = [
 ];
 
 
+
+
 export type OnboardingPhase = "beats" | "done";
 
 
@@ -162,6 +180,17 @@ export interface OnboardingBox {
 
 
   readonly seenValue: unknown;
+  
+
+
+
+
+
+
+
+
+
+  readonly buffering: boolean;
   
   readonly beatIndex: number;
   readonly phase: OnboardingPhase;
@@ -192,6 +221,17 @@ export interface OnboardingStore {
 
   applyDocument(document: unknown): void;
   
+
+
+
+
+
+
+  applySnapshot(
+    status: ClientSettingsScopeSnapshotLike["status"],
+    document: unknown,
+  ): void;
+  
   advance(): void;
   
   complete(): void;
@@ -201,16 +241,30 @@ export interface OnboardingStore {
 
 export function createOnboardingStore(): OnboardingStore {
   let seenValue: unknown = undefined;
+  let buffering = false;
   let beatIndex = 0;
   let phase: OnboardingPhase = "beats";
   let saveFailed = false;
   let version = 0;
-  let box: OnboardingBox = { seenValue, beatIndex, phase, saveFailed, version };
+  let box: OnboardingBox = {
+    seenValue,
+    buffering,
+    beatIndex,
+    phase,
+    saveFailed,
+    version,
+  };
   const listeners = new Set<() => void>();
 
-  function publish(): void {
+  
+
+
+
+
+  function publish(changed: boolean): void {
+    if (!changed) return;
     version += 1;
-    box = { seenValue, beatIndex, phase, saveFailed, version };
+    box = { seenValue, buffering, beatIndex, phase, saveFailed, version };
     for (const listener of [...listeners]) listener();
   }
 
@@ -228,7 +282,38 @@ export function createOnboardingStore(): OnboardingStore {
       const next = onboardingSeenFromDocument(document);
       if (Object.is(next, seenValue)) return; 
       seenValue = next;
-      publish();
+      publish(true);
+    },
+    applySnapshot(status, document) {
+      if (status === "unavailable") {
+        
+        
+        const seenChanged = !Object.is(seenValue, undefined);
+        seenValue = undefined;
+        const bufferingChanged = buffering;
+        buffering = false;
+        publish(seenChanged || bufferingChanged);
+        return;
+      }
+      if (status === "loading" || document === undefined) {
+        
+        
+        
+        if (!buffering) {
+          buffering = true;
+          publish(true);
+        }
+        return;
+      }
+      
+      
+      
+      const next = onboardingSeenFromDocument(document);
+      const seenChanged = !Object.is(next, seenValue);
+      seenValue = next;
+      const bufferingChanged = buffering;
+      buffering = false;
+      publish(seenChanged || bufferingChanged);
     },
     advance() {
       if (phase !== "beats") return;
@@ -236,17 +321,17 @@ export function createOnboardingStore(): OnboardingStore {
       const next = Math.min(beatIndex + 1, last);
       if (next === beatIndex) return; 
       beatIndex = next;
-      publish();
+      publish(true);
     },
     complete() {
       if (phase === "done") return; 
       phase = "done";
-      publish();
+      publish(true);
     },
     markSaveFailed() {
       if (saveFailed) return;
       saveFailed = true;
-      publish();
+      publish(true);
     },
   };
 }
@@ -262,6 +347,15 @@ export type OnboardingPaneView =
 
 
       readonly saveFailed: boolean;
+    }
+  | {
+      
+
+
+
+
+
+      readonly kind: "pending";
     }
   | {
       readonly kind: "beats";
@@ -281,8 +375,13 @@ export type OnboardingPaneView =
 
 
 
+
+
 export function describeOnboardingPane(
-  box: Pick<OnboardingBox, "seenValue" | "beatIndex" | "phase" | "saveFailed">,
+  box: Pick<
+    OnboardingBox,
+    "seenValue" | "buffering" | "beatIndex" | "phase" | "saveFailed"
+  >,
   mirrors: ReadonlyMap<string, ShellMirror>,
 ): OnboardingPaneView {
   if (isOnboardingSuppressed(box.seenValue, mirrors) || box.phase === "done") {
@@ -290,6 +389,9 @@ export function describeOnboardingPane(
       kind: "settled",
       saveFailed: box.phase === "done" && box.saveFailed,
     };
+  }
+  if (box.buffering) {
+    return { kind: "pending" };
   }
   const index = Math.min(box.beatIndex, ONBOARDING_BEATS.length - 1);
   const beat = ONBOARDING_BEATS[index]!;

@@ -29,6 +29,10 @@
 
 
 
+
+
+
+
 import { useSyncExternalStore } from "react";
 import type { JSX } from "react";
 import type { TranslateFn } from "./overlay.js";
@@ -99,18 +103,7 @@ export function createOnboardingPane(
         data-beat={view.kind === "beats" ? view.beatId : undefined}
       >
         <style>{ONBOARDING_CSS}</style>
-        {view.kind === "settled" ? (
-          <div className={`${ONBOARDING_CLASS}__settled-wrap`}>
-            {view.saveFailed ? (
-              <p className={`${ONBOARDING_CLASS}__save-failed`}>
-                {t("shell.onboard.save-failed")}
-              </p>
-            ) : null}
-            <div className={`${ONBOARDING_CLASS}__settled`}>
-              {t("shell.noselection")}
-            </div>
-          </div>
-        ) : (
+        {view.kind === "beats" ? (
           <>
             <h2 className={`${ONBOARDING_CLASS}__title`}>{t(view.titleKey)}</h2>
             <p className={`${ONBOARDING_CLASS}__body`}>{t(view.bodyKey)}</p>
@@ -151,6 +144,20 @@ export function createOnboardingPane(
               </button>
             </div>
           </>
+        ) : (
+          
+          
+          
+          <div className={`${ONBOARDING_CLASS}__settled-wrap`}>
+            {view.kind === "settled" && view.saveFailed ? (
+              <p className={`${ONBOARDING_CLASS}__save-failed`}>
+                {t("shell.onboard.save-failed")}
+              </p>
+            ) : null}
+            <div className={`${ONBOARDING_CLASS}__settled`}>
+              {t("shell.noselection")}
+            </div>
+          </div>
         )}
       </div>
     );

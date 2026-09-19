@@ -275,10 +275,17 @@ export function applyClientModule(
           store.set({ kind: "channel-missing" });
           
           
-          onboarding.applyDocument(undefined);
+          onboarding.applySnapshot("unavailable", undefined);
           return;
         }
-        onboarding.applyDocument(snapshot.value);
+        
+        
+        
+        
+        
+        
+        
+        onboarding.applySnapshot(snapshot.status, snapshot.value);
         
         
         
