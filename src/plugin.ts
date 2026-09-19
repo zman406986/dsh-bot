@@ -129,6 +129,11 @@ type CordisContext = AdapterContext &
 
 
 
+
+
+
+
+
 export function dispatchApprovalSeamFor(
   ctx: Pick<AdapterContext, "approval">,
   host: Pick<CordisDshHost, "parentAgentOf">,
