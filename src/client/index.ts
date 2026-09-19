@@ -82,6 +82,10 @@
 
 
 
+
+
+
+
 import type {
   ClientContext,
   ClientSettingsScopeLike,
@@ -89,27 +93,17 @@ import type {
 import {
   LOCALE_NAMESPACE,
   localeDictionary,
-  SHELL_OVERLAY_SLOT,
-  rosterOverlayRegistration,
 } from "./overlay.js";
 import {
-  CAPSULE_STOP_MESSAGE_KEY,
-  activationOutcomeCopyKey,
   bindCommandTransport,
-  createCapsuleActionStatus,
-  sendActivationIntent,
   tryPrefillSteer,
   type SteerPrefillOutcome,
 } from "./actions.js";
-import {
-  createDispatcherCapsule
-} from "./capsule.js";
 import {
   createCapsuleFooterStore,
   createCapsuleStore,
   type CapsuleFooterStore,
   type CapsuleStore,
-  type OnActivationIntent,
 } from "./capsule-store.js";
 import { createRosterStore, type RosterStore } from "./roster-store.js";
 import { createToolviewComponent } from "./toolview-panel.js";
@@ -129,10 +123,6 @@ import { createRosterPanel } from "./panel.js";
 import {
   MAIN_PAGE_SLOT,
   ROOT_FRAME_SLOT,
-  SHELL_PAGE_KEY,
-  createShellLauncherLayout,
-  openShellPage,
-  shellLauncherRegistration,
   shellPageRegistration,
   shellRootRegistration,
   shellSeatHostsPanel,
@@ -140,7 +130,6 @@ import {
 } from "./shell-mount.js";
 import {
   createDispatcherShell,
-  createShellLauncher,
   type ShellHosts,
 } from "./shell.js";
 import {
@@ -322,59 +311,6 @@ export function applyClientModule(
   
   
   
-  ctx.slots.inject(SHELL_OVERLAY_SLOT, () => {
-    const t = ctx.locale.bind(LOCALE_NAMESPACE);
-
-    
-    
-    
-    
-    const transport = bindCommandTransport({
-      remote: () => ctx.remote,
-      sessions: () => ctx.sessions,
-    });
-    const actionStatus = createCapsuleActionStatus();
-    const currentSessionId = () => ctx.sessions?.list.getSnapshot().current;
-    const onActivationIntent: OnActivationIntent = (intent) => {
-      
-      
-      actionStatus.set(null);
-      const seat = ctx.locale.bind(LOCALE_NAMESPACE);
-      void sendActivationIntent(
-        transport,
-        currentSessionId,
-        intent,
-        seat(CAPSULE_STOP_MESSAGE_KEY),
-      ).then((outcome) => actionStatus.set(activationOutcomeCopyKey(outcome)));
-    };
-    const onRowSteer = (workerId: string): SteerPrefillOutcome =>
-      tryPrefillSteer(
-        {
-          sessions: () => ctx.sessions,
-          conversation: () => ctx.conversation,
-        },
-        workerId,
-      );
-
-    ctx.slots.register(
-      rosterOverlayRegistration(),
-      createDispatcherCapsule(
-        t,
-        store,
-        capsule,
-        onActivationIntent,
-        actionStatus,
-        onRowSteer,
-        footer,
-      ),
-    );
-  });
-
-  
-  
-  
-  
-  
   
   ctx.slots.inject(TOOL_CALL_TOOLVIEW_SLOT, () => {
     const t = ctx.locale.bind(LOCALE_NAMESPACE);
@@ -416,7 +352,6 @@ export function applyClientModule(
   });
 
   
-
   
   
   
@@ -427,27 +362,6 @@ export function applyClientModule(
   
   
   
-  const launcherLayout = createShellLauncherLayout(SHELL_PAGE_KEY);
-  ctx.effect(() => {
-    launcherLayout.setFace(undefined);
-    if (typeof ctx.inject !== "function") return () => {};
-    ctx.inject(["layout"], (child) => {
-      launcherLayout.setFace(child.layout);
-      
-      
-      
-      return () => launcherLayout.setFace(undefined);
-    });
-    return () => launcherLayout.setFace(undefined);
-  }, "multitask-dispatcher: shell launcher layout watch");
-
-  ctx.slots.inject(SHELL_OVERLAY_SLOT, () => {
-    const t = ctx.locale.bind(LOCALE_NAMESPACE);
-    return ctx.slots.register(
-      shellLauncherRegistration(),
-      createShellLauncher(t, () => launcherLayout.open()),
-    );
-  });
 
   
   
