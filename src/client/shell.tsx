@@ -46,7 +46,7 @@
 
 
 import { useSyncExternalStore } from "react";
-import type { JSX } from "react";
+import type { ComponentType, JSX } from "react";
 import type { TranslateFn } from "./overlay.js";
 import { formatTemplate, rosterBlockedKey } from "./roster-store.js";
 import {
@@ -139,6 +139,18 @@ export function waitingPhrase(
 }
 
 
+
+
+
+
+
+
+
+
+
+
+
+
 export interface ShellHosts {
   
 
@@ -146,7 +158,8 @@ export interface ShellHosts {
 
 
 
-  readonly rosterPanel?: (sessionId: string) => JSX.Element | null;
+
+  readonly rosterPanel?: ComponentType<{ readonly sessionId: string }>;
   
 
 
@@ -154,7 +167,8 @@ export interface ShellHosts {
 
 
 
-  readonly conversation?: (sessionId: string) => JSX.Element | null;
+
+  readonly conversation?: ComponentType<{ readonly sessionId: string }>;
   
 
 
@@ -171,7 +185,7 @@ export interface ShellHosts {
 
 
 
-  readonly onboarding?: (() => JSX.Element) | undefined;
+  readonly onboarding?: ComponentType | undefined;
 }
 
 
@@ -362,7 +376,9 @@ export function createDispatcherShell(
               
               
               
-              hosts.onboarding()
+              
+              
+              <hosts.onboarding />
             ) : (
               <div className={`${SHELL_CLASS}__noselection`}>
                 {t("shell.noselection")}
@@ -376,9 +392,10 @@ export function createDispatcherShell(
               {
 
 
+
 }
               {hosts.conversation ? (
-                hosts.conversation(panes.main.sessionId)
+                <hosts.conversation sessionId={panes.main.sessionId} />
               ) : (
                 <div className={`${SHELL_CLASS}__conversation-pending`}>
                   {t("shell.conversation.pending")}
@@ -388,9 +405,9 @@ export function createDispatcherShell(
           )}
         </section>
         <aside className={`${SHELL_CLASS}__right`} data-pane="right">
-          {panes.right.kind === "hosted-roster" && hosts.rosterPanel
-            ? hosts.rosterPanel(panes.right.sessionId)
-            : null}
+          {panes.right.kind === "hosted-roster" && hosts.rosterPanel ? (
+            <hosts.rosterPanel sessionId={panes.right.sessionId} />
+          ) : null}
         </aside>
       </div>
     );

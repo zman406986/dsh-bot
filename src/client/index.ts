@@ -86,6 +86,8 @@
 
 
 
+import { createElement } from "react";
+import type { JSX } from "react";
 import type {
   ClientContext,
   ClientSettingsScopeLike,
@@ -606,14 +608,27 @@ export function mountShellPage(
       )
     : undefined;
 
+  
+  
+  
+  
+  
+  
+  
+  const RosterSeat = (props: { readonly sessionId: string }): JSX.Element | null =>
+    
+    
+    
+    
+    shellSeatHostsPanel(store.getBox().state.mirrors.get(props.sessionId))
+      ? createElement(seatPanel)
+      : null;
+
   const hosts: ShellHosts = {
     
     
     
-    rosterPanel: (sessionId) =>
-      shellSeatHostsPanel(store.getBox().state.mirrors.get(sessionId))
-        ? seatPanel()
-        : null,
+    rosterPanel: RosterSeat,
     
     
     
@@ -622,7 +637,8 @@ export function mountShellPage(
     
     
     
-    conversation: (sessionId) => conversationPane({ sessionId }),
+    
+    conversation: conversationPane,
     
     
     onSelectSession: (sessionId) => {
