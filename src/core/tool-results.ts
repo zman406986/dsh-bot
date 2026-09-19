@@ -40,6 +40,16 @@ export type SpawnWorkerToolResult =
       readonly stream_key: string;
       readonly title: string;
       
+
+
+
+
+
+
+
+
+      readonly gated?: true;
+      
       readonly ack: string;
     }
   | {

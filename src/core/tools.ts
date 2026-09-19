@@ -274,6 +274,7 @@ export function createDispatcherTools(
       
       
       
+      let postureGated = false;
       const posture = multitask.reviewPosture.lookupDispatch(title, {
         parentSessionId,
       });
@@ -305,6 +306,10 @@ export function createDispatcherTools(
               `(approval outcome: ${outcome}); re-plan without this dispatch`,
           };
         }
+        
+        
+        
+        postureGated = true;
       }
 
       const request = {
@@ -327,6 +332,7 @@ export function createDispatcherTools(
         worker_id: result.workerId,
         stream_key: streamKey,
         title,
+        ...(postureGated ? { gated: true as const } : {}),
         ack: formatSpawnAck({
           title,
           workerId: result.workerId,
