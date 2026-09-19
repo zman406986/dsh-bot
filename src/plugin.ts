@@ -230,6 +230,24 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     ctx.storageDomain,
   );
   
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  const rebuildsInFlight = new Map<string, number>();
+  
   let multitaskRef: Multitask | null = null;
   const host: CordisDshHost = createCordisDshHost(ctx, {
     markers,
@@ -265,10 +283,14 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     
     
     
+    
+    
+    
+    
     onRosterChanged: (sessionId) => {
-      if (lifecycle.isDispatcherSession(sessionId)) {
-        publishRosterSnapshot(sessionId);
-      }
+      if (!lifecycle.isDispatcherSession(sessionId)) return;
+      if (rebuildsInFlight.has(sessionId)) return;
+      publishRosterSnapshot(sessionId);
     },
   });
   multitaskRef = multitask;
@@ -517,41 +539,70 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
   const rebuildAndNotice = async (sessionId: string): Promise<void> => {
+    
+    
+    const activation = lifecycle.activationGeneration(sessionId);
+    
+    
+    if (activation !== null) rebuildsInFlight.set(sessionId, activation);
     let notice: string | null = null;
     try {
-      notice = assembleRestartNotice(
-        await multitask.rebuildFromDurability(sessionId),
-      );
-    } catch {
+      try {
+        notice = assembleRestartNotice(
+          await multitask.rebuildFromDurability(sessionId),
+        );
+      } catch {
+        
+        
+        notice = RESTART_DEGRADED_NOTICE;
+      }
       
       
-      notice = RESTART_DEGRADED_NOTICE;
+      
+      
+      
+      
+      
+      
+      
+      
+      if (
+        activation === null ||
+        lifecycle.activationGeneration(sessionId) !== activation
+      ) {
+        return;
+      }
+      publishRosterSnapshot(sessionId);
+      
+      
+      pumpFor(sessionId).sync();
+      if (notice !== null) {
+        
+        
+        
+        
+        
+        
+        
+        lifecycle.wakeNotice(sessionId, notice);
+      }
+      
+      
+      
+      
+      
+      
+      multitask.redriveUndelivered(sessionId);
+    } finally {
+      
+      
+      if (
+        activation !== null &&
+        rebuildsInFlight.get(sessionId) === activation
+      ) {
+        rebuildsInFlight.delete(sessionId);
+      }
     }
-    
-    
-    
-    if (!lifecycle.isDispatcherSession(sessionId)) return;
-    publishRosterSnapshot(sessionId);
-    
-    
-    pumpFor(sessionId).sync();
-    if (notice !== null) {
-      
-      
-      
-      
-      
-      
-      
-      lifecycle.wakeNotice(sessionId, notice);
-    }
-    
-    
-    
-    
-    
-    
-    multitask.redriveUndelivered(sessionId);
   };
 
   const lifecycle = bindDispatcherLifecycle(ctx, host, multitask, {
