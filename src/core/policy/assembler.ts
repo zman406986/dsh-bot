@@ -216,7 +216,9 @@ export function assemblePeerWakeTurn(
       sections.push("");
       sections.push(`### ${notice.fromName} (${notice.fromAgentId})`);
       sections.push(`- Target: ${peerTargetLabel(notice.to)}`);
-      sections.push(`- Conversation: ${notice.conversationId}`);
+      
+      
+      
       sections.push(`- Priority: ${notice.priority ? "yes" : "no"}`);
       sections.push(`- Received: ${notice.createdAtMs}`);
       sections.push(`- Message id: ${notice.messageId}`);

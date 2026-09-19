@@ -249,6 +249,13 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     
     
     
+    isLiveDispatcherSession: (sessionId) =>
+      lifecycle.isDispatcherSession(sessionId),
+    
+    
+    
+    
+    
     
     onRosterChanged: (sessionId) => {
       if (lifecycle.isDispatcherSession(sessionId)) {

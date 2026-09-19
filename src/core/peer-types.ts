@@ -4,10 +4,14 @@
 
 
 
-export type PeerTarget =
-  | { readonly kind: "agent"; readonly agentId: string }
-  | { readonly kind: "group"; readonly groupId: string }
-  | { readonly kind: "broadcast" };
+
+
+
+
+
+
+
+export type PeerTarget = { readonly kind: "agent"; readonly agentId: string };
 
 
 export interface PeerEnvelope {
@@ -21,6 +25,7 @@ export interface PeerEnvelope {
 
 
 
+
   readonly conversationId: string;
   readonly text: string;
   
@@ -29,9 +34,17 @@ export interface PeerEnvelope {
 
 
 
+
   readonly priority: boolean;
   readonly createdAtMs: number;
 }
+
+
+
+
+
+
+
 
 
 export type PeerSendAck =
@@ -39,12 +52,6 @@ export type PeerSendAck =
       readonly ok: true;
       readonly messageId: string;
       readonly acceptedAtMs: number;
-      
-
-
-
-      readonly priorityHonored: boolean;
-      readonly reason?: "group-target" | "broadcast-target";
     }
   | {
       readonly ok: false;
@@ -53,7 +60,8 @@ export type PeerSendAck =
         | "invalid-envelope"
         | "unknown-target"
         | "inbox-full"
-        | "message-id-reuse";
+        | "message-id-reuse"
+        | "self-target";
       readonly detail: string;
     };
 
@@ -76,20 +84,14 @@ export interface PeerNotice {
 
 
 
+
 export function effectivePeerPriority(envelope: PeerEnvelope): boolean {
-  return envelope.priority && envelope.to.kind === "agent";
+  return envelope.priority;
 }
 
 
 export function peerTargetLabel(to: PeerTarget): string {
-  switch (to.kind) {
-    case "agent":
-      return `agent ${to.agentId}`;
-    case "group":
-      return `group ${to.groupId}`;
-    case "broadcast":
-      return "broadcast";
-  }
+  return `agent ${to.agentId}`;
 }
 
 
@@ -130,14 +132,7 @@ export function samePeerPayload(
 }
 
 function targetsEqual(a: PeerTarget, b: PeerTarget): boolean {
-  if (a.kind !== b.kind) return false;
-  if (a.kind === "agent" && b.kind === "agent") {
-    return a.agentId === b.agentId;
-  }
-  if (a.kind === "group" && b.kind === "group") {
-    return a.groupId === b.groupId;
-  }
-  return a.kind === "broadcast" && b.kind === "broadcast";
+  return a.kind === b.kind && a.agentId === b.agentId;
 }
 
 function imageRefsEqual(

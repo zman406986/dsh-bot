@@ -111,6 +111,16 @@ export interface MultitaskOptions {
 
 
   readonly maxRedrives?: number;
+  
+
+
+
+
+
+
+
+
+  readonly isLiveDispatcherSession?: (sessionId: string) => boolean;
 }
 
 
@@ -236,6 +246,8 @@ export interface Multitask {
 
 
 
+
+
   sendPeer(sessionId: string, envelope: PeerEnvelope): PeerSendAck;
   
   listPendingPeers(sessionId: string): readonly PeerEnvelope[];
@@ -279,6 +291,7 @@ export function createMultitask(
   options?: MultitaskOptions,
 ): Multitask {
   const durability = options?.durability;
+  const isLiveDispatcherSession = options?.isLiveDispatcherSession;
   const workers = new Map<string, WorkerRecord>();
   
 
@@ -963,6 +976,30 @@ export function createMultitask(
     wakeBus,
     todos: todoLedger,
     sendPeer(sessionId: string, envelope: PeerEnvelope): PeerSendAck {
+      
+      
+      
+      
+      
+      
+      
+      if (envelope.fromAgentId === sessionId) {
+        return {
+          ok: false,
+          messageId: envelope.messageId,
+          reason: "self-target",
+          detail:
+            "the target dispatcher session is the sender's own session; peer messages to yourself are refused",
+        };
+      }
+      if (isLiveDispatcherSession !== undefined && !isLiveDispatcherSession(sessionId)) {
+        return {
+          ok: false,
+          messageId: envelope.messageId,
+          reason: "unknown-target",
+          detail: `no live dispatcher session "${sessionId}" — the message was not delivered`,
+        };
+      }
       const result = peerInbox.send(sessionId, envelope);
       if (!result.ack.ok || !result.appended) {
         
