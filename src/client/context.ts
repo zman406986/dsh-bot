@@ -173,8 +173,6 @@ export interface ClientSettingsScopeBinderLike {
 
 export interface ClientInjectedServices {
   settingsScope?: ClientSettingsScopeBinderLike;
-  
-  layout?: ClientLayoutLike;
 }
 
 
@@ -305,17 +303,6 @@ export interface ClientRemoteLike {
 
 
 
-export interface ClientLayoutLike {
-  selectPanel(panelId: string): void;
-}
-
-
-
-
-
-
-
-
 
 
 
@@ -329,12 +316,4 @@ export interface ClientContext extends ClientEffectContext {
   remote?: ClientRemoteLike;
   sessions?: ClientSessionsLike;
   conversation?: ClientConversationLike;
-  
-
-
-
-
-
-
-  layout?: ClientLayoutLike;
 }
