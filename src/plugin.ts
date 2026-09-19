@@ -33,7 +33,7 @@ import {
   type SettingsInjectContext,
   type StorageDomainDurability,
 } from "./adapter/index.js";
-import { registerWorkerAccessTool } from "./adapter/worker-access-tool.js";
+import { registerWorkerAccessTool, createPendingAskSettleWaiter } from "./adapter/worker-access-tool.js";
 import { createWorkerAgentDef } from "./worker/agent-def.js";
 
 
@@ -468,6 +468,10 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     if (globalAccessDisposer !== null) return;
     
     
+    const pendingAskOf = (workerId: string): boolean =>
+      multitask.listPendingAccess().some((t) => t.workerId === workerId);
+    
+    
     
     globalAccessDisposer = registerWorkerAccessTool({
       ctx,
@@ -478,11 +482,22 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
           if (sessionId === null) return null;
           return host.owns(sessionId) ? sessionId : null;
         },
-        hasPendingAsk: (workerId) =>
-          multitask.listPendingAccess().some((t) => t.workerId === workerId),
+        hasPendingAsk: pendingAskOf,
         emit: (event) => {
           host.emitAccessRequest(event);
         },
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        awaitSettled: createPendingAskSettleWaiter({
+          isPending: pendingAskOf,
+        }),
       },
     });
   };
