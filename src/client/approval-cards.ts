@@ -375,10 +375,21 @@ export function createApprovalCardsStore(options: {
       }
       emit({
         kind: "ready",
+        
+        
+        
+        
+        
+        
+        
         cards: projectAccessAskCards(pending, notices, {
           remembered,
-          locationFor: options.locationFor,
-          workerTitleOf: options.workerTitleOf,
+          ...(options.locationFor !== undefined && {
+            locationFor: options.locationFor,
+          }),
+          ...(options.workerTitleOf !== undefined && {
+            workerTitleOf: options.workerTitleOf,
+          }),
         }),
       });
     },

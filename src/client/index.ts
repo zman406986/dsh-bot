@@ -146,6 +146,10 @@ import {
 } from "./conversation-store.js";
 import { bindConversationFeed, requestOlder } from "./conversation-feed.js";
 import {
+  createApprovalCardsStore,
+  type ApprovalCardsStore,
+} from "./approval-cards.js";
+import {
   createConversationPane,
   type ConversationSendOutcome,
 } from "./conversation.js";
@@ -406,6 +410,14 @@ export function applyClientModule(
   
   
   
+  
+  
+  
+  
+  
+  
+  
+  
   ctx.slots.inject(ROOT_FRAME_SLOT, () => {
     const t = ctx.locale.bind(LOCALE_NAMESPACE);
     const mount = mountShellPage(ctx, {
@@ -448,6 +460,12 @@ export interface ShellPageMount {
   
   readonly conversation: ConversationStore;
   
+
+
+
+
+  readonly approvals: ApprovalCardsStore;
+  
   readonly hosts: ShellHosts;
 }
 
@@ -469,6 +487,12 @@ export function mountShellPage(
   const store = createDispatcherShellStore();
   const seat = createRosterStore();
   const conversation = createConversationStore();
+  
+  
+  
+  
+  
+  const approvals = createApprovalCardsStore();
   let binding: ShellFeedBinding | undefined;
 
   
@@ -513,6 +537,8 @@ export function mountShellPage(
   
   
   
+  
+  
   const conversationPane = createConversationPane(
     ctx.locale.bind(LOCALE_NAMESPACE),
     conversation,
@@ -529,6 +555,7 @@ export function mountShellPage(
       },
       onLoadOlder: (sessionId) => requestOlder(ctx.sessions, sessionId),
     },
+    { cards: approvals },
   );
 
   
@@ -607,5 +634,5 @@ export function mountShellPage(
     onboarding: onboardingPane,
   };
 
-  return { store, seat, conversation, hosts };
+  return { store, seat, conversation, approvals, hosts };
 }

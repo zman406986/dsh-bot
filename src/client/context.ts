@@ -31,6 +31,7 @@ import type { ConversationSourceLike } from "./conversation-store.js";
 
 
 
+
 export type SlotEntryOptions =
   | SlotRegistrationOptions
   | ToolviewRegistrationOptions
@@ -46,11 +47,20 @@ export type SlotEntryOptions =
 
 
 
+
+
+
+
 export interface SingleSlotRegistrationOptions {
   
   readonly name: string;
   
   readonly locale: string;
+  
+
+
+
+  readonly priority: number;
 }
 
 
