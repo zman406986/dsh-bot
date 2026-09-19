@@ -208,10 +208,17 @@ function Composer(props: {
         disabled={sending}
         onChange={(event) => setText(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-            event.preventDefault();
-            submit();
-          }
+          if (event.key !== "Enter") return;
+          
+          
+          
+          
+          
+          
+          
+          if (event.shiftKey || event.nativeEvent.isComposing) return;
+          event.preventDefault();
+          submit();
         }}
       />
       <div className={`${CONVERSATION_CLASS}__bar`}>

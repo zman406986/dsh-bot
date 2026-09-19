@@ -56,10 +56,17 @@
 
 
 
+
+
+
+
+
 import type {
   ClientConversationLike,
   ClientRemoteLike,
   ClientSessionsLike,
+  ScopedAgentContextLike,
+  ScopedConversationLike,
 } from "./context.js";
 import type { AccessAskCard, AccessAskOptionChoice } from "./approval-cards.js";
 import type { ApprovalResolveOutcome } from "./approval-pane.js";
@@ -134,6 +141,74 @@ export interface TransportSources {
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export function scopedConversation(
+  actx: ScopedAgentContextLike | undefined,
+): ScopedConversationLike | undefined {
+  if (actx == null) return undefined;
+  const faceOf = (value: unknown): ScopedConversationLike | undefined =>
+    typeof value === "object" && value !== null
+      ? (value as ScopedConversationLike)
+      : undefined;
+  if (typeof actx.get === "function") {
+    
+    
+    try {
+      return faceOf(actx.get("conversation"));
+    } catch {
+      return undefined;
+    }
+  }
+  try {
+    return faceOf(actx.conversation);
+  } catch {
+    
+    return undefined;
+  }
+}
+
+
+
+
+
+
+
 export function bindCommandTransport(sources: TransportSources): CommandTransport {
   return {
     async sendCommand(sessionId, line) {
@@ -155,11 +230,12 @@ export function bindCommandTransport(sources: TransportSources): CommandTranspor
     async sendPrompt(sessionId, text) {
       const sessions = sources.sessions();
       if (sessions === undefined) return { kind: "no-channel" };
-      const actx = sessions.scope(sessionId);
-      const sink = actx?.conversation;
-      if (actx == null || typeof sink?.send !== "function") {
+      const sink = scopedConversation(sessions.scope(sessionId));
+      if (sink === undefined || typeof sink.send !== "function") {
         return { kind: "no-channel" };
       }
+      
+      
       await sink.send(text);
       return { kind: "sent" };
     },
