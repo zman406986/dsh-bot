@@ -30,10 +30,23 @@
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
 import type {
   DispatchApprovalFn,
   DispatchApprovalOutcome,
 } from "../core/tools.js";
+import { DEFAULT_ACCESS_TIMEOUT_MS } from "../core/access-relay.js";
 
 
 export type { DispatchApprovalFn };
@@ -72,6 +85,15 @@ export interface DispatchApprovalSeamOptions {
   readonly getAgent: () => unknown;
   
   readonly toolName?: string;
+  
+
+
+
+
+
+
+
+  readonly timeoutMs?: number;
 }
 
 const APPROVAL_OUTCOMES: readonly string[] = [
@@ -80,6 +102,38 @@ const APPROVAL_OUTCOMES: readonly string[] = [
   "cancelled",
   "unavailable",
 ];
+
+
+function resolveTimeoutMs(value: number | undefined): number {
+  return value !== undefined && Number.isFinite(value) && value > 0
+    ? value
+    : DEFAULT_ACCESS_TIMEOUT_MS;
+}
+
+
+
+
+
+
+
+
+
+
+function boundedAsk(
+  asked: Promise<unknown>,
+  timeoutMs: number,
+): Promise<unknown> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error("dispatch approval ask: deadline reached")),
+      timeoutMs,
+    );
+  });
+  return Promise.race([asked, deadline]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
 
 
 
@@ -91,6 +145,7 @@ export function createDispatchApprovalSeam(
   options: DispatchApprovalSeamOptions,
 ): DispatchApprovalFn {
   const toolName = options.toolName ?? DISPATCH_APPROVAL_TOOL_NAME;
+  const timeoutMs = resolveTimeoutMs(options.timeoutMs);
   return async (request) => {
     let service: unknown;
     try {
@@ -113,19 +168,21 @@ export function createDispatchApprovalSeam(
     }
     if (agent === undefined || agent === null) return "unavailable";
     try {
-      const outcome = await (
-        service as HostApprovalServiceLike
-      ).request({
+      const asked = (service as HostApprovalServiceLike).request({
         agent,
         toolName,
         reason:
           `auto-review gate: dispatch "${request.title}" ` +
           `(${request.streamKey}) needs approval before it can spawn`,
       });
+      
+      
+      const outcome = await boundedAsk(asked, timeoutMs);
       return APPROVAL_OUTCOMES.includes(outcome as string)
         ? (outcome as DispatchApprovalOutcome)
         : "unavailable";
     } catch {
+      
       
       return "unavailable";
     }
