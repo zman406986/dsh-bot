@@ -43,6 +43,16 @@ import type { SettingsOwnerScopeLike } from "./settings-section.js";
 
 
 
+
+
+
+
+
+
+
+
+
+
 export interface RosterChannelStats {
   
   readonly attached: boolean;
@@ -50,6 +60,11 @@ export interface RosterChannelStats {
   readonly writes: number;
   
   readonly failures: number;
+  
+
+
+
+  readonly asyncFailures: number;
   
   readonly skipped: number;
 }
@@ -113,21 +128,45 @@ export function createSettingsRosterChannel(): SettingsRosterChannel {
   let scope: SettingsOwnerScopeLike | null = null;
   let lastSnapshot: RosterSnapshot | null = null;
   const writtenSessions = new Set<string>();
-  const stats = { attached: false, writes: 0, failures: 0, skipped: 0 };
+  const stats = {
+    attached: false,
+    writes: 0,
+    failures: 0,
+    asyncFailures: 0,
+    skipped: 0,
+  };
+
+  
+
+
+
+
+
+
 
   function write(document: Record<string, unknown>): boolean {
     if (scope === null || typeof scope.update !== "function") {
       stats.skipped += 1;
       return false;
     }
+    let result: unknown;
     try {
-      scope.update(document);
-      stats.writes += 1;
-      return true;
+      result = scope.update(document);
     } catch {
       stats.failures += 1;
       return false;
     }
+    stats.writes += 1;
+    if (
+      typeof result === "object" &&
+      result !== null &&
+      typeof (result as PromiseLike<unknown>).then === "function"
+    ) {
+      void Promise.resolve(result).then(undefined, () => {
+        stats.asyncFailures += 1;
+      });
+    }
+    return true;
   }
 
   
