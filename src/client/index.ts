@@ -226,12 +226,39 @@ export function apply(ctx: ClientContext): void {
 
 
 
+
+
+
+
+
+
+
+
+export interface ClientModuleComposition {
+  readonly approvalsFeed: ApprovalRelayFeed;
+  readonly mounts: readonly ShellPageMount[];
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 export function applyClientModule(
   ctx: ClientContext,
   store: RosterStore,
   card: SettingsCardStore = createSettingsCardStore(),
   onboarding: OnboardingStore = createOnboardingStore(),
-): void {
+): ClientModuleComposition {
   
   
   ctx.effect(
@@ -273,6 +300,8 @@ export function applyClientModule(
   
   
   const approvalFeed = createApprovalRelayFeed();
+  
+  const mounts: ShellPageMount[] = [];
   let seenScope: ClientSettingsScopeLike | null = null;
   ctx.effect(() => {
     let disposeWatch: (() => void) | undefined;
@@ -424,6 +453,7 @@ export function applyClientModule(
       onSeen: writeOnboardingSeen,
       approvalsFeed: approvalFeed,
     });
+    mounts.push(mount);
     return ctx.slots.register(
       shellPageRegistration(),
       createDispatcherShell(t, mount.store, mount.hosts),
@@ -470,11 +500,14 @@ export function applyClientModule(
       onSeen: writeOnboardingSeen,
       approvalsFeed: approvalFeed,
     });
+    mounts.push(mount);
     return ctx.slots.register(
       shellRootRegistration(),
       createDispatcherShell(t, mount.store, mount.hosts),
     );
   });
+
+  return { approvalsFeed: approvalFeed, mounts };
 }
 
 
