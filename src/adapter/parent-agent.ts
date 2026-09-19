@@ -124,6 +124,16 @@ export interface BindDispatcherLifecycleResult {
   
   isDispatcherSession(sessionId: string): boolean;
   
+
+
+
+
+
+
+
+
+  activationGeneration(sessionId: string): number | null;
+  
   dispatcherSessionIds(): readonly string[];
   
   unbind(): void;
@@ -186,6 +196,15 @@ export function bindDispatcherLifecycle(
 
 
   const sessions = new Map<string, AgentLike>();
+  
+
+
+
+
+
+
+  const generations = new Map<string, number>();
+  let activationSeq = 0;
   let unbound = false;
   const disposers: Array<() => void> = [];
 
@@ -278,6 +297,10 @@ export function bindDispatcherLifecycle(
       
       
       sessions.set(sessionId, agent);
+      
+      
+      activationSeq += 1;
+      generations.set(sessionId, activationSeq);
       host.bindParent(agent, sessionId);
       
       if (policyEnabled) {
@@ -305,6 +328,11 @@ export function bindDispatcherLifecycle(
 
     isDispatcherSession(sessionId: string): boolean {
       return sessions.has(sessionId);
+    },
+
+    activationGeneration(sessionId: string): number | null {
+      if (!sessions.has(sessionId)) return null;
+      return generations.get(sessionId) ?? null;
     },
 
     dispatcherSessionIds(): readonly string[] {
