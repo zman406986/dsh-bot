@@ -155,6 +155,10 @@ import {
   createApprovalRelayFeed,
   type ApprovalRelayFeed,
 } from "./approval-feed.js";
+import {
+  createShellMirrorFeed,
+  type ShellMirrorFeed,
+} from "./shell-mirror-feed.js";
 import type { ApprovalCardActions } from "./approval-pane.js";
 import {
   createConversationPane,
@@ -234,8 +238,13 @@ export function apply(ctx: ClientContext): void {
 
 
 
+
+
+
 export interface ClientModuleComposition {
   readonly approvalsFeed: ApprovalRelayFeed;
+  
+  readonly mirrorsFeed: ShellMirrorFeed;
   readonly mounts: readonly ShellPageMount[];
 }
 
@@ -301,6 +310,15 @@ export function applyClientModule(
   
   const approvalFeed = createApprovalRelayFeed();
   
+
+
+
+
+
+
+
+  const mirrorsFeed = createShellMirrorFeed();
+  
   const mounts: ShellPageMount[] = [];
   let seenScope: ClientSettingsScopeLike | null = null;
   ctx.effect(() => {
@@ -345,6 +363,10 @@ export function applyClientModule(
         if (snapshot.value === undefined) return;
         store.applyChannelValue(snapshot.value);
         approvalFeed.applyChannelValue(snapshot.value);
+        
+        
+        
+        mirrorsFeed.applyChannelValue(snapshot.value);
       };
       disposeWatch = scope.subscribe(readSnapshot);
       
@@ -452,6 +474,7 @@ export function applyClientModule(
       store: onboarding,
       onSeen: writeOnboardingSeen,
       approvalsFeed: approvalFeed,
+      mirrorsFeed: mirrorsFeed,
     });
     mounts.push(mount);
     return ctx.slots.register(
@@ -499,6 +522,7 @@ export function applyClientModule(
       store: onboarding,
       onSeen: writeOnboardingSeen,
       approvalsFeed: approvalFeed,
+      mirrorsFeed: mirrorsFeed,
     });
     mounts.push(mount);
     return ctx.slots.register(
@@ -507,7 +531,7 @@ export function applyClientModule(
     );
   });
 
-  return { approvalsFeed: approvalFeed, mounts };
+  return { approvalsFeed: approvalFeed, mirrorsFeed, mounts };
 }
 
 
@@ -571,13 +595,27 @@ export interface ShellApprovalFeedWiring {
   readonly approvalsFeed?: ApprovalRelayFeed;
 }
 
+
+
+
+
+
+
+export interface ShellMirrorFeedWiring {
+  readonly mirrorsFeed?: ShellMirrorFeed;
+}
+
 export function mountShellPage(
   ctx: ClientContext,
-  wiring?: ShellOnboardingWiring & ShellApprovalFeedWiring,
+  wiring?: ShellOnboardingWiring &
+    ShellApprovalFeedWiring &
+    ShellMirrorFeedWiring,
 ): ShellPageMount {
   const onboarding = wiring && wiring.store ? wiring : undefined;
   const approvals =
     wiring && wiring.approvalsFeed !== undefined ? wiring : undefined;
+  const mirrors =
+    wiring && wiring.mirrorsFeed !== undefined ? wiring : undefined;
   const store = createDispatcherShellStore();
   const seat = createRosterStore();
   const conversation = createConversationStore();
@@ -597,6 +635,18 @@ export function mountShellPage(
     if (feed === undefined) return () => {};
     return feed.attach(approvalsStore);
   }, "multitask-dispatcher: shell approval relay feed");
+
+  
+  
+  
+  
+  
+  
+  ctx.effect(() => {
+    const feed = mirrors?.mirrorsFeed;
+    if (feed === undefined) return () => {};
+    return feed.attach(store);
+  }, "multitask-dispatcher: shell per-session mirror feed");
 
   
   
