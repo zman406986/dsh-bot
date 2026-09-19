@@ -154,6 +154,41 @@ export function openShellPage(
 
 
 
+
+
+
+
+
+export interface ShellLauncherLayout {
+  
+  setFace(face: ClientLayoutLike | undefined): void;
+  
+  open(): ShellPageOpenOutcome;
+}
+
+
+export function createShellLauncherLayout(
+  pageKey: string,
+): ShellLauncherLayout {
+  let face: ClientLayoutLike | undefined;
+  return {
+    setFace(next: ClientLayoutLike | undefined) {
+      face = next;
+    },
+    open() {
+      return openShellPage(face, pageKey);
+    },
+  };
+}
+
+
+
+
+
+
+
+
+
 export const ROOT_FRAME_SLOT = "root";
 
 

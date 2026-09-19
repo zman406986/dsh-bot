@@ -70,6 +70,12 @@
 
 
 
+
+
+
+
+
+
 import type {
   ClientContext,
   ClientSettingsScopeLike,
@@ -117,6 +123,7 @@ import { createRosterPanel } from "./panel.js";
 import {
   MAIN_PAGE_SLOT,
   SHELL_PAGE_KEY,
+  createShellLauncherLayout,
   openShellPage,
   shellLauncherRegistration,
   shellPageRegistration,
@@ -153,7 +160,26 @@ import {
 import { createOnboardingPane } from "./onboarding-pane.js";
 
 
-export const inject: readonly string[] = ["slots", "locale"];
+
+
+
+
+
+
+
+
+
+
+
+
+
+export const inject: readonly string[] = [
+  "slots",
+  "locale",
+  "sessions",
+  "remote",
+  "conversation",
+];
 
 
 
@@ -390,11 +416,28 @@ export function applyClientModule(
   
   
   
+  
+  
+  
+  const launcherLayout = createShellLauncherLayout(SHELL_PAGE_KEY);
+  ctx.effect(() => {
+    launcherLayout.setFace(undefined);
+    if (typeof ctx.inject !== "function") return () => {};
+    ctx.inject(["layout"], (child) => {
+      launcherLayout.setFace(child.layout);
+      
+      
+      
+      return () => launcherLayout.setFace(undefined);
+    });
+    return () => launcherLayout.setFace(undefined);
+  }, "multitask-dispatcher: shell launcher layout watch");
+
   ctx.slots.inject(SHELL_OVERLAY_SLOT, () => {
     const t = ctx.locale.bind(LOCALE_NAMESPACE);
     return ctx.slots.register(
       shellLauncherRegistration(),
-      createShellLauncher(t, () => openShellPage(ctx.layout, SHELL_PAGE_KEY)),
+      createShellLauncher(t, () => launcherLayout.open()),
     );
   });
 
@@ -416,6 +459,7 @@ export function applyClientModule(
     );
   });
 }
+
 
 
 
@@ -472,6 +516,10 @@ export function mountShellPage(
   
   
   
+  
+  
+  
+  
   ctx.effect(() => {
     if (ctx.sessions === undefined) return () => {};
     const bound = bindShellSessionsFeed(store, ctx.sessions, {
@@ -481,6 +529,7 @@ export function mountShellPage(
     return bound.dispose;
   }, "multitask-dispatcher: shell sessions feed binding");
 
+  
   
   
   

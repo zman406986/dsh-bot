@@ -135,8 +135,16 @@ export interface ClientSettingsScopeBinderLike {
 }
 
 
+
+
+
+
+
+
 export interface ClientInjectedServices {
   settingsScope?: ClientSettingsScopeBinderLike;
+  
+  layout?: ClientLayoutLike;
 }
 
 
@@ -280,6 +288,10 @@ export interface ClientLayoutLike {
 
 
 
+
+
+
+
 export interface ClientContext extends ClientEffectContext {
   slots: SlotsServiceLike;
   locale: LocaleServiceLike;
@@ -288,6 +300,7 @@ export interface ClientContext extends ClientEffectContext {
   sessions?: ClientSessionsLike;
   conversation?: ClientConversationLike;
   
+
 
 
 
