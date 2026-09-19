@@ -69,6 +69,10 @@
 
 
 
+
+
+
+
 import type {
   AccessDecision,
   AccessNotice,
@@ -101,7 +105,62 @@ export const ACCESS_PROMPT_DENY_DETAIL = "denied from the access prompt";
 
 
 
+
+
 export const APPROVAL_LOCATION_LOCAL = "Runs on your computer.";
+
+
+
+
+
+
+
+
+
+export const APPROVAL_LOCATION_REMOTE =
+  "Runs on the product's computer (remote box).";
+
+
+
+
+
+
+
+
+
+export const APPROVAL_PRODUCER_KINDS = {
+  
+  worker: "worker",
+  
+  computerWorker: "computer-worker",
+  
+  browserWorker: "browser-worker",
+} as const;
+
+
+
+
+
+
+
+
+
+
+
+
+export function approvalLocationLineFor(
+  producerKind: string | null | undefined,
+): string {
+  switch (producerKind) {
+    case APPROVAL_PRODUCER_KINDS.computerWorker:
+    case APPROVAL_PRODUCER_KINDS.browserWorker:
+      return APPROVAL_LOCATION_REMOTE;
+    default:
+      
+      
+      return APPROVAL_LOCATION_LOCAL;
+  }
+}
 
 
 
@@ -235,16 +294,20 @@ export function isWildcardAccessTarget(target: string): boolean {
 
 
 
-export function accessPromptQuestion(ticket: {
-  workerId: string;
-  requestId: string;
-  body: AccessRequestBody;
-}): AccessPromptQuestionLike {
+
+
+export function accessPromptQuestion(
+  ticket: {
+    workerId: string;
+    requestId: string;
+    body: AccessRequestBody;
+  },
+  producerKind: string = APPROVAL_PRODUCER_KINDS.worker,
+): AccessPromptQuestionLike {
   const reason = clampApprovalDetail(ticket.body.reason);
+  const locationLine = approvalLocationLineFor(producerKind);
   const detail =
-    reason.length > 0
-      ? `${reason}\n\n${APPROVAL_LOCATION_LOCAL}`
-      : APPROVAL_LOCATION_LOCAL;
+    reason.length > 0 ? `${reason}\n\n${locationLine}` : locationLine;
   return {
     id: accessPromptQuestionId(ticket.requestId),
     question: `Worker ${ticket.workerId} needs approval to ${describeAccessAction(ticket.body)}.`,
