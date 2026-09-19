@@ -42,6 +42,11 @@ import { useSyncExternalStore } from "react";
 import type { JSX } from "react";
 import type { TranslateFn } from "./overlay.js";
 import { TOOLVIEW_DEGRADED_KEY, type ToolviewModel } from "./toolviews.js";
+import {
+  createApprovalCardsSection,
+  DispatchCardView,
+  type ApprovalCardsSeat,
+} from "./approval-pane.js";
 import type {
   ConversationItem,
   ConversationStore,
@@ -287,12 +292,20 @@ function Item(props: { t: TranslateFn; item: ConversationItem }): JSX.Element {
   const { t, item } = props;
   if (item.kind === "tool") {
     return (
-      <details
-        className={`${CONVERSATION_CLASS}__item ${CONVERSATION_CLASS}__tool`}
-        data-tool={item.toolName}
-        data-settled={item.settled ? "true" : "false"}
-        data-failed={item.failed ? "true" : "false"}
-      >
+      <>
+        {
+
+
+}
+        {item.dispatch !== null ? (
+          <DispatchCardView t={t} card={item.dispatch} />
+        ) : null}
+        <details
+          className={`${CONVERSATION_CLASS}__item ${CONVERSATION_CLASS}__tool`}
+          data-tool={item.toolName}
+          data-settled={item.settled ? "true" : "false"}
+          data-failed={item.failed ? "true" : "false"}
+        >
         <summary className={`${CONVERSATION_CLASS}__tool-head`}>
           <span className={`${CONVERSATION_CLASS}__tool-name`}>
             {item.toolName}
@@ -317,7 +330,8 @@ function Item(props: { t: TranslateFn; item: ConversationItem }): JSX.Element {
         <div className={`${CONVERSATION_CLASS}__tool-body`}>
           <ToolBody t={t} view={item.view} />
         </div>
-      </details>
+        </details>
+      </>
     );
   }
   const roleKey =
@@ -358,11 +372,20 @@ function Item(props: { t: TranslateFn; item: ConversationItem }): JSX.Element {
 
 
 
+
+
+
+
+
 export function createConversationPane(
   t: TranslateFn,
   store: ConversationStore,
   actions: ConversationActions,
+  approvals?: ApprovalCardsSeat,
 ): (props: { sessionId: string }) => JSX.Element {
+  const ApprovalCards = approvals
+    ? createApprovalCardsSection(t, approvals)
+    : null;
   return (props) => {
     const sessionId = props.sessionId;
     useSyncExternalStore(store.subscribe, store.getBox);
@@ -371,6 +394,7 @@ export function createConversationPane(
     return (
       <div className={CONVERSATION_CLASS} data-pane="conversation">
         <style>{CONVERSATION_CSS}</style>
+        {ApprovalCards !== null ? <ApprovalCards /> : null}
         {state.kind !== "ready" ? (
           <div className={`${CONVERSATION_CLASS}__notice`} data-state={state.kind}>
             {t(

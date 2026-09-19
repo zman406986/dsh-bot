@@ -74,6 +74,11 @@
 
 
 import { describeToolview, type ToolviewModel } from "./toolviews.js";
+import { SPAWN_WORKER_TOOL } from "../core/policy/prompts.js";
+import {
+  projectDispatchCard,
+  type WorkerDispatchCard,
+} from "./approval-cards.js";
 
 
 export interface ConversationEventLike {
@@ -131,6 +136,15 @@ export type ConversationItem =
       readonly toolName: string;
       
       readonly view: ToolviewModel;
+      
+
+
+
+
+
+
+
+      readonly dispatch: WorkerDispatchCard | null;
       
       readonly failed: boolean;
       
@@ -374,6 +388,9 @@ export function reduceConversationWindow(
           callId,
           toolName: name,
           view: describeToolview(name, { args, result: null }),
+          
+          
+          dispatch: null,
           failed: false,
           settled: false,
         };
@@ -390,12 +407,24 @@ export function reduceConversationWindow(
         if (callId === null) continue;
         const call = toolCalls.get(callId);
         if (call === undefined) continue; 
+        const resultRecord = toolResultRecord(data);
         const updated: ToolItem = {
           ...call.item,
           view: describeToolview(call.item.toolName, {
             args: call.args,
-            result: toolResultRecord(data),
+            result: resultRecord,
           }),
+          
+          
+          
+          dispatch:
+            call.item.toolName === SPAWN_WORKER_TOOL
+              ? projectDispatchCard({
+                  callId,
+                  args: call.args,
+                  result: resultRecord,
+                })
+              : null,
           failed:
             toolResultIsError(data.message) ||
             (data.error !== undefined && data.error !== null),

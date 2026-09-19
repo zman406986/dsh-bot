@@ -317,6 +317,27 @@ export const localeDictionary: LocaleDictionary = {
     "shell.onboard.step": "Step {current} of {total}",
     "shell.onboard.save-failed":
       "Couldn't save that you have seen this introduction — it may appear again next time.",
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    "shell.approval.target": "Target",
+    "shell.approval.secret-promise":
+      "The value stays stored securely — it is never shown to workers or in this chat.",
+    "shell.approval.unavailable":
+      "Answering is not available in this surface yet.",
+    "shell.approval.no-channel":
+      "No approval channel is reachable here — nothing was changed.",
+    "shell.approval.failed":
+      "The answer could not be delivered — nothing was changed.",
+    "shell.approval.submitted":
+      "Answer sent — this card updates when the dispatcher confirms.",
+    "shell.dispatch.gating": "Gate",
   },
   zh: {
     "roster.title": "工作者",
@@ -457,6 +478,20 @@ export const localeDictionary: LocaleDictionary = {
     "shell.onboard.step": "第 {current} 步，共 {total} 步",
     "shell.onboard.save-failed":
       "未能保存“已完成引导”的记录——下次可能会再次显示。",
+    
+    
+    
+    
+    
+    
+    "shell.approval.target": "目标",
+    "shell.approval.secret-promise":
+      "数值始终安全存储——不会显示给工作者，也不会出现在此聊天中。",
+    "shell.approval.unavailable": "此表面暂不支持审批答复。",
+    "shell.approval.no-channel": "此处没有可用的审批通道——没有任何更改。",
+    "shell.approval.failed": "答复未能送达——没有任何更改。",
+    "shell.approval.submitted": "答复已提交——待调度器确认后此卡片会更新。",
+    "shell.dispatch.gating": "审批门",
   },
 };
 
