@@ -196,21 +196,61 @@ export interface ClientEffectContext {
 
 
 
+export interface ScopedConversationLike {
+  
+  send(text: string): Promise<void>;
+  
+
+
+
+
+
+
+  loadOlder?(): Promise<void>;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 export interface ScopedAgentContextLike {
-  conversation?: {
-    
-    send(text: string): Promise<void>;
-    
+  
 
 
 
 
 
+  get?(name: string): unknown;
+  
 
-    loadOlder?(): Promise<void>;
-  };
+
+
+  conversation?: ScopedConversationLike;
 }
 
 

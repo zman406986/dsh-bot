@@ -22,7 +22,14 @@
 
 
 
+
+
+
+
+
+
 import type { ClientSessionsLike } from "./context.js";
+import { scopedConversation } from "./actions.js";
 import type { ShellSelection } from "./shell-store.js";
 import {
   type ConversationSourceLike,
@@ -113,15 +120,17 @@ export function bindConversationFeed(
 
 
 
+
 export function requestOlder(
   sessions: ClientSessionsLike | undefined,
   sessionId: string,
 ): void {
-  const actx = sessions?.scope(sessionId);
-  const load = actx?.conversation?.loadOlder;
-  if (actx == null || typeof load !== "function") return;
   try {
-    void load().catch(() => {});
+    const face = scopedConversation(sessions?.scope(sessionId));
+    if (face === undefined || typeof face.loadOlder !== "function") return;
+    
+    
+    void face.loadOlder().catch(() => {});
   } catch {
     
   }
