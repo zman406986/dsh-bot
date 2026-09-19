@@ -34,8 +34,47 @@ export interface RegisterableTool {
       readonly type: string;
       readonly text?: string;
     }>;
+    
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    readonly presentationMeta?: (args: unknown, value: unknown) => unknown;
   };
   readonly execute: (args: unknown, exec?: unknown) => Promise<unknown>;
+}
+
+
+
+
+
+
+
+
+
+
+export function structuredPresentationMeta(
+  _args: unknown,
+  value: unknown,
+): unknown {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return value;
+  }
+  const record = { ...(value as Record<string, unknown>) };
+  delete record.ack;
+  delete record.summary;
+  delete record.note;
+  return record;
 }
 
 
@@ -110,6 +149,9 @@ export function toRegisterableTool(
       
       schema: { type: "object" },
       render: renderStructured,
+      
+      
+      presentationMeta: structuredPresentationMeta,
     },
     execute(args: unknown, exec?: unknown): Promise<unknown> {
       const record =
