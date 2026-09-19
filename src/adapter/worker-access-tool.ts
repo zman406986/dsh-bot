@@ -4,6 +4,21 @@
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 import type { AccessClass, AccessRequestBody } from "../core/access-types.js";
 import { toAccessClass } from "../core/access-types.js";
 import type { AdapterContext } from "./cordis-dsh-host.js";
@@ -32,6 +47,19 @@ export interface RequestAccessResult {
   readonly summary: string;
   readonly requestId?: string;
 }
+
+
+
+
+
+
+
+
+export const ASK_SETTLED_SUMMARY =
+  "Your access ask is settled. The parent's decision arrives as your next " +
+  "message — continue from it. If no message comes, the ask was cancelled " +
+  "(the worker was stopped or the wait expired): do not retry the same ask; " +
+  "adjust the plan or end with a final report explaining what was blocked.";
 
 
 export function toAccessRequestBody(args: {
@@ -87,6 +115,18 @@ export interface WorkerAccessToolDeps {
     createdAtMs: number;
   }) => void;
   
+
+
+
+
+
+
+
+
+
+
+  readonly awaitSettled?: (workerId: string, requestId: string) => Promise<void>;
+  
   readonly newRequestId?: () => string;
   readonly now?: () => number;
 }
@@ -130,12 +170,63 @@ export function createRequestAccessHandler(deps: WorkerAccessToolDeps) {
       body,
       createdAtMs: now(),
     });
+    if (deps.awaitSettled !== undefined) {
+      
+      
+      
+      
+      await deps.awaitSettled(workerId, requestId);
+      return {
+        ok: true,
+        requestId,
+        summary: ASK_SETTLED_SUMMARY,
+      };
+    }
     return {
       ok: true,
       requestId,
       summary:
         "Access request sent to the parent. Stop and wait for a parent message; do not retry the same ask.",
     };
+  };
+}
+
+export interface PendingAskSettleWaiterOptions {
+  
+
+
+
+
+  readonly isPending: (workerId: string) => boolean;
+  
+  readonly pollMs?: number;
+  
+  readonly delay?: (ms: number) => Promise<void>;
+}
+
+
+
+
+
+
+
+
+
+
+export function createPendingAskSettleWaiter(
+  options: PendingAskSettleWaiterOptions,
+): (workerId: string, requestId: string) => Promise<void> {
+  const pollMs = options.pollMs ?? 100;
+  const delay =
+    options.delay ??
+    ((ms: number) =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, ms);
+      }));
+  return async (workerId: string) => {
+    while (options.isPending(workerId)) {
+      await delay(pollMs);
+    }
   };
 }
 
