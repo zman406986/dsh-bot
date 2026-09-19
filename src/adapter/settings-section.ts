@@ -16,14 +16,40 @@
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 export const SETTINGS_NAMESPACE = "multitask-dispatcher";
 
 
-export interface SettingsSectionHooksLike<T> {
-  setSource?: (current: () => T) => void;
-  onChange?: () => void;
-  validate?: (value: T) => void;
-}
 
 
 
@@ -51,13 +77,17 @@ export interface SettingsSectionInstallOptions {
 
 
 export interface SettingsProviderLike {
-  installSection(
-    owner: unknown,
+  
+
+
+
+
+
+  register(
     ns: string,
     schema: unknown,
-    entry: unknown,
-    hooks: SettingsSectionHooksLike<unknown>,
-  ): SettingsOwnerScopeLike | void;
+    options?: { base?: unknown; applies?: string },
+  ): SettingsOwnerScopeLike;
 }
 
 
@@ -88,6 +118,11 @@ export interface SettingsInjectContext {
 
 
 
+
+
+
+
+
 export function installMultitaskSettingsSection(
   ctx: SettingsInjectContext,
   schema: unknown,
@@ -97,13 +132,8 @@ export function installMultitaskSettingsSection(
   ctx.inject(["settings"], (settingsCtx) => {
     const settings = settingsCtx.settings;
     if (settings === undefined) return;
-    const scope = settings.installSection(ctx, SETTINGS_NAMESPACE, schema, config, {
-      setSource: () => {
-        
-      },
-      onChange: () => {
-        
-      },
+    const scope = settings.register(SETTINGS_NAMESPACE, schema, {
+      base: config,
     });
     if (scope !== undefined && options?.onScope !== undefined) {
       options.onScope(scope);
