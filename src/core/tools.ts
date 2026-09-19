@@ -16,6 +16,7 @@ import {
 import {
   CHECK_WORKERS_TOOL,
   DELIVER_RESULT_TOOL,
+  SEND_PEER_TOOL,
   SPAWN_WORKER_TOOL,
   STEER_WORKER_TOOL,
   STOP_WORKER_TOOL,
@@ -23,6 +24,8 @@ import {
 } from "./policy/prompts.js";
 import {
   formatCheckSummary,
+  formatPeerSendAck,
+  formatPeerSendRefusal,
   formatSpawnAck,
   formatSteerNote,
   formatStopNote,
@@ -30,6 +33,7 @@ import {
   toCheckRow,
   type CheckWorkersToolResult,
   type DeliverResultToolResult,
+  type SendPeerToolResult,
   type SpawnWorkerToolResult,
   type SteerWorkerToolResult,
   type StopWorkerToolResult,
@@ -223,6 +227,21 @@ const WORKER_ID_PARAM: ToolParameterNode = {
   required: true,
   description: "Target worker id.",
 };
+
+
+
+
+
+
+
+export const SEND_PEER_TEXT_MAX_CHARS = 8000;
+
+
+
+
+
+
+export const PEER_DIRECT_CONVERSATION_ID = "direct";
 
 
 
@@ -600,7 +619,107 @@ export function createDispatcherTools(
     },
   };
 
-  return [spawnWorker, checkWorkers, steerWorker, stopWorker, deliverResult];
+  
+
+
+
+
+
+
+
+
+
+  const sendPeer: DispatcherToolDef = {
+    name: SEND_PEER_TOOL,
+    description: TOOL_DESCRIPTIONS[SEND_PEER_TOOL],
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        to_session: {
+          type: "string",
+          required: true,
+          description:
+            "The peer dispatcher's session id — from a peer message you received, or supplied by the user.",
+        },
+        text: {
+          type: "string",
+          required: true,
+          description:
+            "The message body. Self-contained: the peer does not see this conversation either.",
+        },
+        priority: {
+          type: "boolean",
+          required: false,
+          description:
+            "Request the peer's attention now. Interrupts only the peer's background work — never a turn their user is driving. Default false.",
+        },
+      },
+    },
+    async execute(args): Promise<SendPeerToolResult> {
+      const senderSessionId = requireSessionId();
+      const toSession = requireString(args, "to_session");
+      const text = requireString(args, "text");
+      const priority = args.priority === undefined ? false : args.priority;
+      if (typeof priority !== "boolean") {
+        return {
+          ok: false,
+          reason: "invalid-envelope",
+          detail: "priority must be a boolean when provided",
+        };
+      }
+      if (text.length > SEND_PEER_TEXT_MAX_CHARS) {
+        
+        return {
+          ok: false,
+          reason: "invalid-envelope",
+          detail: `text is ${text.length} characters; a peer message is capped at ${SEND_PEER_TEXT_MAX_CHARS} — send a shorter message`,
+        };
+      }
+
+      const messageId = `peer-${crypto.randomUUID()}`;
+      const ack = multitask.sendPeer(toSession, {
+        messageId,
+        fromAgentId: senderSessionId,
+        fromName: senderSessionId,
+        to: { kind: "agent", agentId: toSession },
+        conversationId: PEER_DIRECT_CONVERSATION_ID,
+        text,
+        priority,
+        createdAtMs: Date.now(),
+      });
+
+      if (ack.ok) {
+        return {
+          ok: true,
+          message_id: ack.messageId,
+          to_session: toSession,
+          summary: formatPeerSendAck({
+            toSession,
+            messageId: ack.messageId,
+            priority,
+          }),
+        };
+      }
+      return {
+        ok: false,
+        reason: ack.reason,
+        detail:
+          ack.reason === "invalid-envelope"
+            ? ack.detail
+            : formatPeerSendRefusal(ack.reason, toSession),
+      };
+    },
+  };
+
+  return [
+    spawnWorker,
+    checkWorkers,
+    steerWorker,
+    stopWorker,
+    deliverResult,
+    sendPeer,
+  ];
 }
 
 

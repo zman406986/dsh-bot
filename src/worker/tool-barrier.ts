@@ -33,6 +33,9 @@ export const WORKER_DENIED_TOOL_CANDIDATES: readonly string[] = [
   "steer_worker",
   "stop_worker",
   "deliver_result",
+  
+  
+  "send_peer",
 ] as const;
 
 

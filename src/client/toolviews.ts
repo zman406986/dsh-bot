@@ -25,6 +25,7 @@ import {
   CHECK_WORKERS_TOOL,
   DELIVER_RESULT_TOOL,
   DISPATCHER_TOOL_NAMES,
+  SEND_PEER_TOOL,
   SPAWN_WORKER_TOOL,
   STEER_WORKER_TOOL,
   STOP_WORKER_TOOL,
@@ -43,12 +44,14 @@ export const TOOL_CALL_TOOLVIEW_SLOT = "tool.call.toolview";
 
 
 
+
 export const TOOLVIEW_TOOL_NAMES: readonly string[] = [
   SPAWN_WORKER_TOOL,
   CHECK_WORKERS_TOOL,
   STEER_WORKER_TOOL,
   STOP_WORKER_TOOL,
   DELIVER_RESULT_TOOL,
+  SEND_PEER_TOOL,
 ];
 
 
@@ -92,6 +95,8 @@ export const TOOLVIEW_FIELD_KEYS = {
   steer: "toolview.field.steer",
   delivered: "toolview.field.delivered",
   attachments: "toolview.field.attachments",
+  peer: "toolview.field.peer",
+  priority: "toolview.field.priority",
 } as const;
 
 
@@ -335,6 +340,35 @@ function describeDeliver(payload: ToolCallPayload): ToolviewModel {
 
 
 
+
+
+function describeSendPeer(payload: ToolCallPayload): ToolviewModel {
+  const args = asRecord(payload.args);
+  const result = asRecord(payload.result);
+  const fields: ToolviewField[] = [];
+
+  const toSession = asString(result?.to_session) ?? asString(args?.to_session);
+  if (toSession !== null) {
+    fields.push({ labelKey: TOOLVIEW_FIELD_KEYS.peer, value: toSession });
+  }
+  const priority = asBool(args?.priority);
+  if (priority !== null) {
+    fields.push({
+      labelKey: TOOLVIEW_FIELD_KEYS.priority,
+      value: priority ? "true" : "false",
+    });
+  }
+  const outcome = outcomeField(result);
+  if (outcome !== null) fields.push(outcome);
+
+  return detailOrDegraded(fields, []);
+}
+
+
+
+
+
+
 export function describeToolview(
   toolName: string,
   props: unknown,
@@ -357,6 +391,8 @@ export function describeToolview(
         return describeStop(payload);
       case DELIVER_RESULT_TOOL:
         return describeDeliver(payload);
+      case SEND_PEER_TOOL:
+        return describeSendPeer(payload);
       default:
         return DEGRADED;
     }

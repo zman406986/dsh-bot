@@ -164,6 +164,10 @@ export const localeDictionary: LocaleDictionary = {
     "toolview.field.attachments": "Attachments",
     
     
+    "toolview.field.peer": "To session",
+    "toolview.field.priority": "Priority",
+    
+    
     
     
     
@@ -364,6 +368,9 @@ export const localeDictionary: LocaleDictionary = {
     "toolview.field.steer": "纠偏",
     "toolview.field.delivered": "已送达",
     "toolview.field.attachments": "附件",
+    
+    "toolview.field.peer": "目标会话",
+    "toolview.field.priority": "优先",
     "activation.presence-hint":
       "“工作者”面板会显示实时进度；结果完成后会直接送达本聊天。",
     "capsule.chip.open": "打开工作者面板",
