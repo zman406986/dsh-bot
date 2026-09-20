@@ -255,6 +255,13 @@ function liveViewport(): { width: number; height: number } {
 
 
 
+
+
+
+
+
+
+
 function beginDrag(
   event: ReactPointerEvent<HTMLDivElement>,
   store: FloatingWindowStore,
