@@ -78,25 +78,9 @@
 
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
 import { createElement } from "react";
 import type { JSX } from "react";
-import type {
-  ClientContext,
-  ClientSettingsScopeLike,
-} from "./context.js";
+import type { ClientContext } from "./context.js";
 import {
   LOCALE_NAMESPACE,
   localeDictionary,
@@ -123,17 +107,10 @@ import {
 import { createPluginSettingsCard } from "./settings-card.js";
 import { createRosterPanel } from "./panel.js";
 import {
-  MAIN_PAGE_SLOT,
-  ROOT_FRAME_SLOT,
-  shellPageRegistration,
-  shellRootRegistration,
   shellSeatHostsPanel,
   shellSeatPanelState,
 } from "./shell-mount.js";
-import {
-  createDispatcherShell,
-  type ShellHosts,
-} from "./shell.js";
+import type { ShellHosts } from "./shell.js";
 import {
   createDispatcherShellStore,
   type DispatcherShellStore,
@@ -166,10 +143,10 @@ import {
 } from "./conversation.js";
 import {
   createOnboardingStore,
-  writeOnboardingSeenRecord,
   type OnboardingStore,
 } from "./onboarding.js";
 import { createOnboardingPane } from "./onboarding-pane.js";
+
 
 
 
@@ -219,6 +196,8 @@ export function apply(ctx: ClientContext): void {
     createSettingsCardStore(),
   );
 }
+
+
 
 
 
@@ -307,7 +286,6 @@ export function applyClientModule(
   
   
   
-  
   const approvalFeed = createApprovalRelayFeed();
   
 
@@ -317,10 +295,17 @@ export function applyClientModule(
 
 
 
+
+
+
   const mirrorsFeed = createShellMirrorFeed();
   
+
+
+
+
+
   const mounts: ShellPageMount[] = [];
-  let seenScope: ClientSettingsScopeLike | null = null;
   ctx.effect(() => {
     let disposeWatch: (() => void) | undefined;
     if (typeof ctx.inject !== "function") {
@@ -336,7 +321,6 @@ export function applyClientModule(
         return;
       }
       const scope = binder.bind({ namespace: LOCALE_NAMESPACE });
-      seenScope = scope;
       card.attach(scope);
       const readSnapshot = () => {
         const snapshot = scope.getSnapshot();
@@ -376,7 +360,6 @@ export function applyClientModule(
     });
     return () => {
       if (disposeWatch !== undefined) disposeWatch();
-      seenScope = null;
       card.detach();
     };
   }, "multitask-dispatcher: roster settings watch");
@@ -387,12 +370,6 @@ export function applyClientModule(
   
   
   
-  
-  
-  
-  const writeOnboardingSeen = (): void => {
-    writeOnboardingSeenRecord(seenScope, () => onboarding.markSaveFailed());
-  };
 
   
   
@@ -461,30 +438,6 @@ export function applyClientModule(
   
   
   
-
-  
-  
-  
-  
-  
-  
-  ctx.slots.inject(MAIN_PAGE_SLOT, () => {
-    const t = ctx.locale.bind(LOCALE_NAMESPACE);
-    const mount = mountShellPage(ctx, {
-      store: onboarding,
-      onSeen: writeOnboardingSeen,
-      approvalsFeed: approvalFeed,
-      mirrorsFeed: mirrorsFeed,
-    });
-    mounts.push(mount);
-    return ctx.slots.register(
-      shellPageRegistration(),
-      createDispatcherShell(t, mount.store, mount.hosts),
-    );
-  });
-
-  
-
   
   
   
@@ -499,40 +452,12 @@ export function applyClientModule(
   
   
   
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  ctx.slots.inject(ROOT_FRAME_SLOT, () => {
-    const t = ctx.locale.bind(LOCALE_NAMESPACE);
-    const mount = mountShellPage(ctx, {
-      store: onboarding,
-      onSeen: writeOnboardingSeen,
-      approvalsFeed: approvalFeed,
-      mirrorsFeed: mirrorsFeed,
-    });
-    mounts.push(mount);
-    return ctx.slots.register(
-      shellRootRegistration(),
-      createDispatcherShell(t, mount.store, mount.hosts),
-    );
-  });
 
   return { approvalsFeed: approvalFeed, mirrorsFeed, mounts };
 }
+
+
+
 
 
 
