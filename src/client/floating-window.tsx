@@ -254,15 +254,20 @@ function liveViewport(): { width: number; height: number } {
 
 
 
+
 function beginDrag(
   event: ReactPointerEvent<HTMLDivElement>,
   store: FloatingWindowStore,
 ): void {
   if (event.button !== 0) return;
-  const startX = event.clientX;
-  const startY = event.clientY;
+  let lastX = event.clientX;
+  let lastY = event.clientY;
   const onMove = (move: PointerEvent) => {
-    store.moveBy(move.clientX - startX, move.clientY - startY, liveViewport());
+    const dx = move.clientX - lastX;
+    const dy = move.clientY - lastY;
+    lastX = move.clientX;
+    lastY = move.clientY;
+    store.moveBy(dx, dy, liveViewport());
   };
   const onUp = () => {
     window.removeEventListener("pointermove", onMove);
