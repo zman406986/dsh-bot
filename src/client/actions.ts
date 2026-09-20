@@ -233,10 +233,20 @@ export function bindCommandTransport(sources: TransportSources): CommandTranspor
   return {
     async sendCommand(sessionId, line) {
       const remote = sources.remote();
-      if (
-        remote === undefined ||
-        typeof remote.commands?.execute !== "function"
-      ) {
+      if (remote === undefined) return { kind: "no-channel" };
+      
+      
+      
+      
+      
+      
+      
+      
+      try {
+        if (typeof remote.commands?.execute !== "function") {
+          return { kind: "no-channel" };
+        }
+      } catch {
         return { kind: "no-channel" };
       }
       

@@ -200,11 +200,26 @@ import {
 
 
 
+
+
+
+
+
+
+
+
+
+
+
 export const inject: readonly string[] = [
   "slots",
   "locale",
   "sessions",
   "remote",
+  
+  
+  
+  "remote.commands",
   "conversation",
 ];
 
@@ -798,6 +813,31 @@ export function mountShellPage(
       ? createElement(seatPanel)
       : null;
 
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  const reportCommandFailure = (
+    line: string,
+    sessionId: string,
+    outcome: unknown,
+  ): void => {
+    const kind =
+      typeof outcome === "object" && outcome !== null
+        ? (outcome as { readonly kind?: unknown }).kind
+        : undefined;
+    if (kind === "executed") return;
+    console.warn(
+      `[multitask-dispatcher] "${line}" in session ${sessionId} did not reach the host command channel`,
+      outcome,
+    );
+  };
+
   const hosts: ShellHosts = {
     
     
@@ -835,15 +875,33 @@ export function mountShellPage(
     
     
     
+    
+    
+    
+    
+    
+    
+    
+    
     onAddDispatcherSession: (sessionId) => {
-      void sendTransport.sendCommand(sessionId, DISPATCHER_START_LINE).catch(
-        () => {},
-      );
+      void sendTransport
+        .sendCommand(sessionId, DISPATCHER_START_LINE)
+        .then((result) =>
+          reportCommandFailure(DISPATCHER_START_LINE, sessionId, result),
+        )
+        .catch((error: unknown) =>
+          reportCommandFailure(DISPATCHER_START_LINE, sessionId, error),
+        );
     },
     onDeleteDispatcherSession: (sessionId) => {
-      void sendTransport.sendCommand(sessionId, DISPATCHER_STOP_LINE).catch(
-        () => {},
-      );
+      void sendTransport
+        .sendCommand(sessionId, DISPATCHER_STOP_LINE)
+        .then((result) =>
+          reportCommandFailure(DISPATCHER_STOP_LINE, sessionId, result),
+        )
+        .catch((error: unknown) =>
+          reportCommandFailure(DISPATCHER_STOP_LINE, sessionId, error),
+        );
     },
   };
 
