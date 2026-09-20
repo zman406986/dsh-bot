@@ -27,7 +27,15 @@
 
 
 
+
+
+
+
 export const SHELL_OVERLAY_SLOT = "shell.overlay";
+
+
+
+
 
 
 
@@ -35,6 +43,22 @@ export const SHELL_OVERLAY_SLOT = "shell.overlay";
 
 export const ROSTER_ENTRY_ID = "multitask-dispatcher-roster";
 
+
+
+
+
+
+
+export const LAUNCHER_ENTRY_ID = "multitask-dispatcher-launcher";
+
+
+
+
+
+
+
+
+export const LAUNCHER_OVERLAY_ORDER = -10;
 
 
 
@@ -64,6 +88,25 @@ export function rosterOverlayRegistration(): SlotRegistrationOptions {
     name: SHELL_OVERLAY_SLOT,
     id: ROSTER_ENTRY_ID,
     order: ROSTER_OVERLAY_ORDER,
+    locale: LOCALE_NAMESPACE,
+  };
+}
+
+
+
+
+
+
+
+
+
+
+
+export function launcherOverlayRegistration(): SlotRegistrationOptions {
+  return {
+    name: SHELL_OVERLAY_SLOT,
+    id: LAUNCHER_ENTRY_ID,
+    order: LAUNCHER_OVERLAY_ORDER,
     locale: LOCALE_NAMESPACE,
   };
 }
@@ -277,6 +320,17 @@ export const localeDictionary: LocaleDictionary = {
     "shell.approval.submitted":
       "Answer sent — this card updates when the dispatcher confirms.",
     "shell.dispatch.gating": "Gate",
+    
+    
+    
+    
+    
+    
+    
+    "launcher.chip.label": "Dispatchers",
+    "launcher.window.close": "Close the dispatcher window",
+    "launcher.window.failed":
+      "The dispatcher window hit an error and its content stopped rendering. Close it here and reopen it from the Dispatchers button.",
   },
   zh: {
     "roster.title": "工作者",
@@ -410,6 +464,15 @@ export const localeDictionary: LocaleDictionary = {
     "shell.approval.failed": "答复未能送达——没有任何更改。",
     "shell.approval.submitted": "答复已提交——待调度器确认后此卡片会更新。",
     "shell.dispatch.gating": "审批门",
+    
+    
+    
+    
+    
+    "launcher.chip.label": "调度台",
+    "launcher.window.close": "关闭调度窗口",
+    "launcher.window.failed":
+      "调度窗口遇到错误，内容已停止渲染。请在此关闭它，再通过“调度台”按钮重新打开。",
   },
 };
 
