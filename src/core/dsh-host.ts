@@ -41,6 +41,12 @@ export interface DshHost {
 
 
 
+
+
+
+
+
+
   resolveCredential?(
     credentialName: string,
   ): Promise<{ value: string; source: string } | undefined>;

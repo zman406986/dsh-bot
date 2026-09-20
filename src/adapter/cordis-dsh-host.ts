@@ -599,28 +599,20 @@ export function createCordisDshHost(
       accessRequestCallbacks.push(cb);
     },
 
-    async resolveCredential(
-      credentialName: string,
-    ): Promise<{ value: string; source: string } | undefined> {
-      
-      
-      const credentials = (ctx as { credentials?: {
-        resolve?: (ref: unknown) => Promise<{ value: string; source: string } | undefined>;
-        credentialRef?: (name: string) => unknown;
-      } }).credentials;
-      if (credentials === undefined || typeof credentials.resolve !== "function") {
-        return undefined;
-      }
-      try {
-        const ref =
-          typeof credentials.credentialRef === "function"
-            ? credentials.credentialRef(credentialName)
-            : credentialName;
-        return await credentials.resolve(ref);
-      } catch {
-        return undefined;
-      }
-    },
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
 
     async spawnWorker(prompt: string, opts: SpawnOptions): Promise<string> {
       
