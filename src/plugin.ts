@@ -22,6 +22,7 @@ import {
   registerDispatcherResolveCommand,
   registerDispatcherStartCommand,
   registerDispatcherSteerCommand,
+  registerDispatcherStopCommand,
   registerDispatcherTools,
   resolveExecSessionId,
   RESTART_DEGRADED_NOTICE,
@@ -734,6 +735,26 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       isWildcardTarget: isWildcardAccessTarget,
     });
   }, "multitask-dispatcher: dispatcher-resolve command");
+
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  ctx.effect(function* () {
+    yield registerDispatcherStopCommand({
+      ctx,
+      activeSessionIds: () => lifecycle.dispatcherSessionIds(),
+      deactivate: (sessionId) => lifecycle.deactivate(sessionId),
+    });
+  }, "multitask-dispatcher: dispatcher-stop command");
 
   
   

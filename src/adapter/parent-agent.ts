@@ -136,6 +136,21 @@ export interface BindDispatcherLifecycleResult {
   
   dispatcherSessionIds(): readonly string[];
   
+
+
+
+
+
+
+
+
+
+
+
+
+
+  deactivate(sessionId: string): void;
+  
   unbind(): void;
 }
 
@@ -337,6 +352,10 @@ export function bindDispatcherLifecycle(
 
     dispatcherSessionIds(): readonly string[] {
       return [...sessions.keys()];
+    },
+
+    deactivate(sessionId: string): void {
+      deactivateSession(sessionId);
     },
 
     unbind(): void {

@@ -104,6 +104,8 @@ import {
 import { createDispatcherShell, type ShellHosts } from "./shell.js";
 import {
   bindCommandTransport,
+  DISPATCHER_START_LINE,
+  DISPATCHER_STOP_LINE,
   submitAccessResolve,
   tryPrefillSteer,
   type SteerPrefillOutcome,
@@ -821,6 +823,28 @@ export function mountShellPage(
     
     
     onboarding: onboardingPane,
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    onAddDispatcherSession: (sessionId) => {
+      void sendTransport.sendCommand(sessionId, DISPATCHER_START_LINE).catch(
+        () => {},
+      );
+    },
+    onDeleteDispatcherSession: (sessionId) => {
+      void sendTransport.sendCommand(sessionId, DISPATCHER_STOP_LINE).catch(
+        () => {},
+      );
+    },
   };
 
   return { store, seat, conversation, approvals: approvalsStore, hosts };

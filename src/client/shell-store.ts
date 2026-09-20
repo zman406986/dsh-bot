@@ -309,6 +309,101 @@ export function describeShellPanes(state: ShellState): ShellPaneView {
 }
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export type ShellAddPickerView =
+  | {
+      
+      readonly kind: "ready";
+      readonly candidates: readonly ShellSessionRow[];
+    }
+  | {
+      
+      readonly kind: "empty";
+    };
+
+export function describeAddPicker(state: ShellState): ShellAddPickerView {
+  const candidates: ShellSessionRow[] = [];
+  for (const id of state.order) {
+    const row = state.rows.get(id);
+    if (row !== undefined && row.dispatcher === false) {
+      candidates.push(row);
+    }
+  }
+  return candidates.length === 0
+    ? { kind: "empty" }
+    : { kind: "ready", candidates };
+}
+
+
+
+
+
+
+
+
+
+
+
+export const SHELL_DELETE_CONFIRM_MS = 4_000;
+
+export interface ShellDeleteArmState {
+  
+  readonly armedSessionId: string | null;
+  
+  readonly armedAtMs: number;
+}
+
+
+export const SHELL_DELETE_IDLE: ShellDeleteArmState = {
+  armedSessionId: null,
+  armedAtMs: 0,
+};
+
+
+export type ShellDeletePressAction = "arm" | "confirm";
+
+export function shellDeletePress(
+  state: ShellDeleteArmState,
+  sessionId: string,
+  nowMs: number,
+  windowMs: number = SHELL_DELETE_CONFIRM_MS,
+): {
+  readonly state: ShellDeleteArmState;
+  readonly action: ShellDeletePressAction;
+} {
+  const elapsed = nowMs - state.armedAtMs;
+  if (
+    state.armedSessionId === sessionId &&
+    elapsed >= 0 &&
+    elapsed <= windowMs
+  ) {
+    
+    
+    return { state: SHELL_DELETE_IDLE, action: "confirm" };
+  }
+  return {
+    state: { armedSessionId: sessionId, armedAtMs: nowMs },
+    action: "arm",
+  };
+}
+
+
 export interface ShellStoreBox {
   readonly state: ShellState;
   readonly version: number;
