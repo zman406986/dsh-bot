@@ -514,6 +514,12 @@ export function applyClientModule(
   
   
   
+  
+  
+  
+  
+  
+  
   const floatingWindow = createFloatingWindowStore();
   ctx.effect(
     () => () => disposeWindowLayer(),

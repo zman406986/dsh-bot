@@ -71,6 +71,13 @@
 
 
 
+
+
+
+
+
+
+
 import { Component, useSyncExternalStore, createElement } from "react";
 import type { JSX, PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
@@ -109,11 +116,43 @@ export const FLOATING_WINDOW_CLASS = "multitask-dispatcher-fwin";
 
 
 
-export const FLOATING_WINDOW_CSS = `
-.multitask-dispatcher-fwin__capsule{position:fixed;z-index:1000;display:inline-flex;align-items:center;gap:6px;padding:4px 12px;border-radius:999px;border:1px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-3);font-size:12px;font-weight:600;letter-spacing:.04em;opacity:.85;cursor:grab;user-select:none;touch-action:none;color:inherit;font-family:inherit}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export const CAPSULE_CSS = `
+.multitask-dispatcher-fwin__capsule{position:fixed;z-index:1001;display:inline-flex;align-items:center;gap:6px;padding:4px 12px;border-radius:999px;border:1px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-3);font-size:12px;font-weight:600;letter-spacing:.04em;opacity:.85;cursor:grab;user-select:none;touch-action:none;color:inherit;font-family:inherit}
 .multitask-dispatcher-fwin__capsule:hover{opacity:1}
 .multitask-dispatcher-fwin__capsule:active{cursor:grabbing}
 .multitask-dispatcher-fwin__capsule[aria-pressed="true"]{border-color:var(--dsw-alias-state-business-primary)}
+`;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export const FLOATING_WINDOW_CSS = `
 .multitask-dispatcher-fwin{position:fixed;z-index:1000;display:flex;flex-direction:column;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l3);border-radius:10px;overflow:hidden;font-size:13px;line-height:1.5;font-family:inherit;color:inherit}
 .multitask-dispatcher-fwin__titlebar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px 6px 12px;background:var(--dsw-alias-bg-layer-3);border-bottom:1px solid var(--dsw-alias-border-l3);cursor:move;user-select:none;touch-action:none}
 .multitask-dispatcher-fwin__title{font-weight:600;opacity:.75;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -526,6 +565,19 @@ export function createFloatingWindow(
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
 export function createLauncherChip(
   t: (key: string) => string,
   store: FloatingWindowStore,
@@ -550,34 +602,52 @@ export function createLauncherChip(
       dispatchers: String(counts.dispatchers),
       workers: String(counts.workers),
     });
+    
+    
+    
+    
+    
+    
+    const target = windowLayer();
+    const capsule = (
+      <button
+        type="button"
+        className={`${FLOATING_WINDOW_CLASS}__capsule`}
+        data-launcher="dispatcher"
+        aria-pressed={box.state.open}
+        aria-label={aria}
+        title={aria}
+        data-dispatcher-count={counts.dispatchers}
+        data-worker-count={counts.workers}
+        style={{ left: capsuleBox.state.x, top: capsuleBox.state.y }}
+        onClick={() => {
+          if (suppressNextClick) {
+            suppressNextClick = false;
+            return;
+          }
+          store.toggle(liveViewport());
+        }}
+        onPointerDown={(event) => {
+          suppressNextClick = false;
+          beginCapsuleDrag(event, capsuleStore, () => {
+            suppressNextClick = true;
+          });
+        }}
+      >
+        {`${counts.dispatchers} | ${counts.workers}`}
+      </button>
+    );
     return (
       <>
-        <button
-          type="button"
-          className={`${FLOATING_WINDOW_CLASS}__capsule`}
-          data-launcher="dispatcher"
-          aria-pressed={box.state.open}
-          aria-label={aria}
-          title={aria}
-          data-dispatcher-count={counts.dispatchers}
-          data-worker-count={counts.workers}
-          style={{ left: capsuleBox.state.x, top: capsuleBox.state.y }}
-          onClick={() => {
-            if (suppressNextClick) {
-              suppressNextClick = false;
-              return;
-            }
-            store.toggle(liveViewport());
-          }}
-          onPointerDown={(event) => {
-            suppressNextClick = false;
-            beginCapsuleDrag(event, capsuleStore, () => {
-              suppressNextClick = true;
-            });
-          }}
-        >
-          {`${counts.dispatchers} | ${counts.workers}`}
-        </button>
+        {
+
+
+
+
+
+}
+        <style>{CAPSULE_CSS}</style>
+        {target === null ? null : createPortal(capsule, target)}
         {createElement(Window)}
       </>
     );
