@@ -508,6 +508,12 @@ export function applyClientModule(
   
   
   
+  
+  
+  
+  
+  
+  
   const floatingWindow = createFloatingWindowStore();
   ctx.effect(
     () => () => disposeWindowLayer(),
@@ -527,6 +533,7 @@ export function applyClientModule(
       createLauncherChip(
         t,
         floatingWindow,
+        mount.store,
         createElement(createDispatcherShell(t, mount.store, mount.hosts)),
       ),
     );

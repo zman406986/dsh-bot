@@ -327,7 +327,13 @@ export const localeDictionary: LocaleDictionary = {
     
     
     
-    "launcher.chip.label": "Dispatchers",
+    
+    
+    
+    
+    
+    "launcher.capsule.aria":
+      "{dispatchers} dispatchers, {workers} workers running",
     "launcher.window.close": "Close the dispatcher window",
     
     
@@ -494,7 +500,11 @@ export const localeDictionary: LocaleDictionary = {
     
     
     
-    "launcher.chip.label": "调度台",
+    
+    
+    
+    "launcher.capsule.aria":
+      "{dispatchers} 个调度会话，{workers} 个工作者进行中",
     "launcher.window.close": "关闭调度窗口",
     
     

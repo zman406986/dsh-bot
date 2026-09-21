@@ -47,6 +47,17 @@
 
 
 
+
+
+
+
+
+
+
+
+
+
+
 export interface WindowViewport {
   readonly width: number;
   readonly height: number;
@@ -481,6 +492,121 @@ export function createFloatingWindowStore(): FloatingWindowStore {
         width: fill.width,
         height: fill.height,
       });
+    },
+  };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export const CAPSULE_NOMINAL_WIDTH = 96;
+export const CAPSULE_NOMINAL_HEIGHT = 32;
+
+
+
+
+
+
+
+
+export function clampCapsulePosition(
+  x: number,
+  y: number,
+  viewport: WindowViewport,
+): { x: number; y: number } {
+  const maxX = Math.max(0, viewport.width - CAPSULE_NOMINAL_WIDTH);
+  const maxY = Math.max(0, viewport.height - CAPSULE_NOMINAL_HEIGHT);
+  return {
+    x: Math.min(maxX, Math.max(0, x)),
+    y: Math.min(maxY, Math.max(0, y)),
+  };
+}
+
+
+
+
+
+
+
+export function defaultCapsulePlacement(viewport: WindowViewport): {
+  x: number;
+  y: number;
+} {
+  return clampCapsulePosition(
+    FLOATING_WINDOW_MARGIN,
+    FLOATING_WINDOW_MARGIN,
+    viewport,
+  );
+}
+
+
+export interface CapsuleState {
+  
+  readonly x: number;
+  readonly y: number;
+}
+
+
+export interface CapsuleBox {
+  readonly state: CapsuleState;
+  readonly version: number;
+}
+
+export interface CapsuleStore {
+  subscribe(listener: () => void): () => void;
+  getBox(): CapsuleBox;
+  
+
+
+
+
+
+
+  moveBy(dx: number, dy: number, viewport: WindowViewport): void;
+}
+
+export function createCapsuleStore(): CapsuleStore {
+  
+  
+  
+  let state: CapsuleState = defaultCapsulePlacement(FALLBACK_VIEWPORT);
+  let version = 0;
+  let box: CapsuleBox = { state, version };
+  const listeners = new Set<() => void>();
+
+  function emit(next: CapsuleState): void {
+    state = next;
+    version += 1;
+    box = { state, version };
+    for (const listener of [...listeners]) listener();
+  }
+
+  return {
+    getBox() {
+      return box;
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    moveBy(dx, dy, viewport) {
+      const placed = clampCapsulePosition(state.x + dx, state.y + dy, viewport);
+      if (placed.x === state.x && placed.y === state.y) return;
+      emit(placed);
     },
   };
 }

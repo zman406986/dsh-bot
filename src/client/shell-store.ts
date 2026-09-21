@@ -184,6 +184,65 @@ export function describeWaiting(
 }
 
 
+
+
+
+
+
+
+
+
+function mirrorSnapshotStale(
+  mirror: ShellMirror,
+  nowMs: number | undefined,
+): boolean {
+  return (
+    nowMs !== undefined &&
+    mirror.kind === "snapshot" &&
+    nowMs - mirror.snapshot.publishedAtMs > ROSTER_STALE_WINDOW_MS
+  );
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export interface CapsuleCounts {
+  readonly dispatchers: number;
+  readonly workers: number;
+}
+
+export function describeCapsuleCounts(
+  mirrors: ReadonlyMap<string, ShellMirror>,
+  nowMs?: number,
+): CapsuleCounts {
+  let dispatchers = 0;
+  let workers = 0;
+  for (const mirror of mirrors.values()) {
+    if (mirror.kind !== "snapshot" || mirrorSnapshotStale(mirror, nowMs)) {
+      continue;
+    }
+    dispatchers += 1;
+    workers += describePresence(mirror.snapshot).working;
+  }
+  return { dispatchers, workers };
+}
+
+
 export interface ShellRowView extends ShellSessionRow {
   readonly selected: boolean;
   
@@ -238,10 +297,9 @@ function view(
   selected: boolean,
 ): ShellRowView {
   const mirror = state.mirrors.get(row.sessionId);
-  const stale =
-    nowMs !== undefined &&
-    mirror?.kind === "snapshot" &&
-    nowMs - mirror.snapshot.publishedAtMs > ROSTER_STALE_WINDOW_MS;
+  
+  
+  const stale = mirror !== undefined && mirrorSnapshotStale(mirror, nowMs);
   return {
     ...row,
     selected,

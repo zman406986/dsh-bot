@@ -67,15 +67,26 @@
 
 
 
+
+
+
+
 import { Component, useSyncExternalStore, createElement } from "react";
 import type { JSX, PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import type {
+  CapsuleStore,
   FloatingWindowResizeEdge,
   FloatingWindowState,
   FloatingWindowStore,
 } from "./floating-window-store.js";
-import { FALLBACK_VIEWPORT } from "./floating-window-store.js";
+import {
+  createCapsuleStore,
+  FALLBACK_VIEWPORT,
+} from "./floating-window-store.js";
+import type { DispatcherShellStore } from "./shell-store.js";
+import { describeCapsuleCounts } from "./shell-store.js";
+import { formatTemplate } from "./roster-store.js";
 
 
 export const FLOATING_WINDOW_CLASS = "multitask-dispatcher-fwin";
@@ -95,10 +106,14 @@ export const FLOATING_WINDOW_CLASS = "multitask-dispatcher-fwin";
 
 
 
+
+
+
 export const FLOATING_WINDOW_CSS = `
-.multitask-dispatcher-fwin-chip{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;border:1px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-3);font-size:12px;font-weight:600;opacity:.85;cursor:pointer;color:inherit;font-family:inherit}
-.multitask-dispatcher-fwin-chip:hover{opacity:1}
-.multitask-dispatcher-fwin-chip[aria-pressed="true"]{border-color:var(--dsw-alias-state-business-primary)}
+.multitask-dispatcher-fwin__capsule{position:fixed;z-index:1000;display:inline-flex;align-items:center;gap:6px;padding:4px 12px;border-radius:999px;border:1px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-3);font-size:12px;font-weight:600;letter-spacing:.04em;opacity:.85;cursor:grab;user-select:none;touch-action:none;color:inherit;font-family:inherit}
+.multitask-dispatcher-fwin__capsule:hover{opacity:1}
+.multitask-dispatcher-fwin__capsule:active{cursor:grabbing}
+.multitask-dispatcher-fwin__capsule[aria-pressed="true"]{border-color:var(--dsw-alias-state-business-primary)}
 .multitask-dispatcher-fwin{position:fixed;z-index:1000;display:flex;flex-direction:column;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l3);border-radius:10px;overflow:hidden;font-size:13px;line-height:1.5;font-family:inherit;color:inherit}
 .multitask-dispatcher-fwin__titlebar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px 6px 12px;background:var(--dsw-alias-bg-layer-3);border-bottom:1px solid var(--dsw-alias-border-l3);cursor:move;user-select:none;touch-action:none}
 .multitask-dispatcher-fwin__title{font-weight:600;opacity:.75;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -402,6 +417,63 @@ function beginResize(
 
 
 
+export const CAPSULE_DRAG_THRESHOLD_PX = 4;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+function beginCapsuleDrag(
+  event: ReactPointerEvent<HTMLButtonElement>,
+  store: CapsuleStore,
+  onDragged: () => void,
+): void {
+  if (event.button !== 0) return;
+  let lastX = event.clientX;
+  let lastY = event.clientY;
+  let travelled = 0;
+  let reported = false;
+  const onMove = (move: PointerEvent) => {
+    const dx = move.clientX - lastX;
+    const dy = move.clientY - lastY;
+    lastX = move.clientX;
+    lastY = move.clientY;
+    travelled += Math.abs(dx) + Math.abs(dy);
+    if (!reported && travelled > CAPSULE_DRAG_THRESHOLD_PX) {
+      reported = true;
+      onDragged();
+    }
+    store.moveBy(dx, dy, liveViewport());
+  };
+  const onUp = () => {
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", onUp);
+    window.removeEventListener("pointercancel", onUp);
+  };
+  window.addEventListener("pointermove", onMove);
+  window.addEventListener("pointerup", onUp);
+  window.addEventListener("pointercancel", onUp);
+}
+
+
+
+
+
+
+
+
 
 
 export function createFloatingWindow(
@@ -440,24 +512,71 @@ export function createFloatingWindow(
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 export function createLauncherChip(
   t: (key: string) => string,
   store: FloatingWindowStore,
+  shellStore: DispatcherShellStore,
   content: JSX.Element,
 ): () => JSX.Element {
   const Window = createFloatingWindow(t, store, content);
+  const capsuleStore = createCapsuleStore();
+  
+  
+  
+  let suppressNextClick = false;
   return () => {
     const box = useSyncExternalStore(store.subscribe, store.getBox);
+    const shellBox = useSyncExternalStore(shellStore.subscribe, shellStore.getBox);
+    const capsuleBox = useSyncExternalStore(
+      capsuleStore.subscribe,
+      capsuleStore.getBox,
+    );
+    const counts = describeCapsuleCounts(shellBox.state.mirrors, Date.now());
+    const aria = formatTemplate(t("launcher.capsule.aria"), {
+      dispatchers: String(counts.dispatchers),
+      workers: String(counts.workers),
+    });
     return (
       <>
         <button
           type="button"
-          className={`${FLOATING_WINDOW_CLASS}-chip`}
+          className={`${FLOATING_WINDOW_CLASS}__capsule`}
           data-launcher="dispatcher"
           aria-pressed={box.state.open}
-          onClick={() => store.toggle(liveViewport())}
+          aria-label={aria}
+          title={aria}
+          data-dispatcher-count={counts.dispatchers}
+          data-worker-count={counts.workers}
+          style={{ left: capsuleBox.state.x, top: capsuleBox.state.y }}
+          onClick={() => {
+            if (suppressNextClick) {
+              suppressNextClick = false;
+              return;
+            }
+            store.toggle(liveViewport());
+          }}
+          onPointerDown={(event) => {
+            suppressNextClick = false;
+            beginCapsuleDrag(event, capsuleStore, () => {
+              suppressNextClick = true;
+            });
+          }}
         >
-          {t("launcher.chip.label")}
+          {`${counts.dispatchers} | ${counts.workers}`}
         </button>
         {createElement(Window)}
       </>
