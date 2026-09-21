@@ -329,6 +329,10 @@ export const localeDictionary: LocaleDictionary = {
     
     "launcher.chip.label": "Dispatchers",
     "launcher.window.close": "Close the dispatcher window",
+    
+    
+    "launcher.window.maximize": "Maximize the dispatcher window",
+    "launcher.window.restore": "Restore the dispatcher window",
     "launcher.window.failed":
       "The dispatcher window hit an error and its content stopped rendering. Close it here and reopen it from the Dispatchers button.",
     
@@ -484,6 +488,10 @@ export const localeDictionary: LocaleDictionary = {
     
     "launcher.chip.label": "调度台",
     "launcher.window.close": "关闭调度窗口",
+    
+    
+    "launcher.window.maximize": "最大化调度窗口",
+    "launcher.window.restore": "还原调度窗口",
     "launcher.window.failed":
       "调度窗口遇到错误，内容已停止渲染。请在此关闭它，再通过“调度台”按钮重新打开。",
     

@@ -60,10 +60,18 @@
 
 
 
+
+
+
+
+
+
+
 import { Component, useSyncExternalStore, createElement } from "react";
 import type { JSX, PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import type {
+  FloatingWindowResizeEdge,
   FloatingWindowState,
   FloatingWindowStore,
 } from "./floating-window-store.js";
@@ -71,6 +79,11 @@ import { FALLBACK_VIEWPORT } from "./floating-window-store.js";
 
 
 export const FLOATING_WINDOW_CLASS = "multitask-dispatcher-fwin";
+
+
+
+
+
 
 
 
@@ -91,6 +104,15 @@ export const FLOATING_WINDOW_CSS = `
 .multitask-dispatcher-fwin__title{font-weight:600;opacity:.75;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .multitask-dispatcher-fwin__close{flex:none;border:none;background:transparent;color:inherit;font:inherit;font-size:14px;opacity:.6;cursor:pointer;padding:0 6px}
 .multitask-dispatcher-fwin__close:hover{opacity:.95}
+.multitask-dispatcher-fwin__maximize{flex:none;border:none;background:transparent;color:inherit;font:inherit;font-size:12px;opacity:.6;cursor:pointer;padding:0 6px}
+.multitask-dispatcher-fwin__maximize:hover{opacity:.95}
+.multitask-dispatcher-fwin__maximize[aria-pressed="true"]{opacity:.95}
+.multitask-dispatcher-fwin__resize-e{position:absolute;top:0;right:0;width:6px;height:100%;cursor:ew-resize;touch-action:none}
+.multitask-dispatcher-fwin__resize-w{position:absolute;top:0;left:0;width:6px;height:100%;cursor:ew-resize;touch-action:none}
+.multitask-dispatcher-fwin__resize-s{position:absolute;left:0;bottom:0;width:100%;height:6px;cursor:ns-resize;touch-action:none}
+.multitask-dispatcher-fwin__resize-se{position:absolute;right:0;bottom:0;width:12px;height:12px;cursor:nwse-resize;touch-action:none}
+.multitask-dispatcher-fwin__resize-sw{position:absolute;left:0;bottom:0;width:12px;height:12px;cursor:nesw-resize;touch-action:none}
+.multitask-dispatcher-fwin[data-window-maximized="true"] [data-resize-edge]{pointer-events:none}
 .multitask-dispatcher-fwin__body{flex:1;min-height:0}
 .multitask-dispatcher-fwin__failed{padding:14px;opacity:.7}
 `;
@@ -101,6 +123,10 @@ export interface FloatingWindowChrome {
   readonly title: string;
   
   readonly close: string;
+  
+  readonly maximize: string;
+  
+  readonly restore: string;
   
   readonly failed: string;
 }
@@ -113,6 +139,8 @@ export function floatingWindowChrome(t: (key: string) => string): FloatingWindow
   return {
     title: t("shell.title"),
     close: t("launcher.window.close"),
+    maximize: t("launcher.window.maximize"),
+    restore: t("launcher.window.restore"),
     failed: t("launcher.window.failed"),
   };
 }
@@ -157,7 +185,29 @@ export class DispatcherWindowBoundary extends Component<
 export interface FloatingWindowActions {
   readonly onClose: () => void;
   readonly onTitlebarPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  
+  readonly onToggleMaximize: () => void;
+  
+  readonly onResizePointerDown: (
+    edge: FloatingWindowResizeEdge,
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) => void;
 }
+
+
+
+
+
+
+
+
+
+
+const RESIZE_EDGES = ["e", "w", "s", "se", "sw"] as const;
+
+
+
+
 
 
 
@@ -176,10 +226,12 @@ export function describeFloatingWindow(
   content: JSX.Element,
   openEpoch: number,
 ): JSX.Element {
+  const maximizeLabel = state.maximized ? chrome.restore : chrome.maximize;
   return (
     <div
       className={FLOATING_WINDOW_CLASS}
       data-window="dispatcher"
+      data-window-maximized={state.maximized || undefined}
       style={{
         left: state.x,
         top: state.y,
@@ -196,6 +248,17 @@ export function describeFloatingWindow(
         <span className={`${FLOATING_WINDOW_CLASS}__title`}>{chrome.title}</span>
         <button
           type="button"
+          className={`${FLOATING_WINDOW_CLASS}__maximize`}
+          data-window-maximize="true"
+          aria-pressed={state.maximized}
+          aria-label={maximizeLabel}
+          title={maximizeLabel}
+          onClick={actions.onToggleMaximize}
+        >
+          {state.maximized ? "❐" : "□"}
+        </button>
+        <button
+          type="button"
           className={`${FLOATING_WINDOW_CLASS}__close`}
           aria-label={chrome.close}
           title={chrome.close}
@@ -209,6 +272,16 @@ export function describeFloatingWindow(
           {content}
         </DispatcherWindowBoundary>
       </div>
+      {
+}
+      {...RESIZE_EDGES.map((edge) => (
+        <div
+          key={edge}
+          className={`${FLOATING_WINDOW_CLASS}__resize-${edge}`}
+          data-resize-edge={edge}
+          onPointerDown={(event) => actions.onResizePointerDown(edge, event)}
+        />
+      ))}
     </div>
   );
 }
@@ -262,6 +335,8 @@ function liveViewport(): { width: number; height: number } {
 
 
 
+
+
 function beginDrag(
   event: ReactPointerEvent<HTMLDivElement>,
   store: FloatingWindowStore,
@@ -275,6 +350,40 @@ function beginDrag(
     lastX = move.clientX;
     lastY = move.clientY;
     store.moveBy(dx, dy, liveViewport());
+  };
+  const onUp = () => {
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", onUp);
+    window.removeEventListener("pointercancel", onUp);
+  };
+  window.addEventListener("pointermove", onMove);
+  window.addEventListener("pointerup", onUp);
+  window.addEventListener("pointercancel", onUp);
+}
+
+
+
+
+
+
+
+
+
+
+function beginResize(
+  edge: FloatingWindowResizeEdge,
+  event: ReactPointerEvent<HTMLDivElement>,
+  store: FloatingWindowStore,
+): void {
+  if (event.button !== 0) return;
+  let lastX = event.clientX;
+  let lastY = event.clientY;
+  const onMove = (move: PointerEvent) => {
+    const dx = move.clientX - lastX;
+    const dy = move.clientY - lastY;
+    lastX = move.clientX;
+    lastY = move.clientY;
+    store.resizeBy(edge, dx, dy, liveViewport());
   };
   const onUp = () => {
     window.removeEventListener("pointermove", onMove);
@@ -312,6 +421,9 @@ export function createFloatingWindow(
         {
           onClose: () => store.close(),
           onTitlebarPointerDown: (event) => beginDrag(event, store),
+          onToggleMaximize: () => store.toggleMaximize(liveViewport()),
+          onResizePointerDown: (edge, event) =>
+            beginResize(edge, event, store),
         },
         content,
         box.state.openEpoch,
