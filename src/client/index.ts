@@ -903,6 +903,25 @@ export function mountShellPage(
           reportCommandFailure(DISPATCHER_STOP_LINE, sessionId, error),
         );
     },
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    onCloseDispatcherSession: (sessionId) => {
+      void sendTransport
+        .sendCommand(sessionId, DISPATCHER_STOP_LINE)
+        .then((result) =>
+          reportCommandFailure(DISPATCHER_STOP_LINE, sessionId, result),
+        )
+        .catch((error: unknown) =>
+          reportCommandFailure(DISPATCHER_STOP_LINE, sessionId, error),
+        );
+    },
   };
 
   return { store, seat, conversation, approvals: approvalsStore, hosts };

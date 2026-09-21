@@ -348,6 +348,14 @@ export const localeDictionary: LocaleDictionary = {
     "shell.row.delete-confirm": "Confirm delete",
     "shell.row.delete-title":
       "Deactivates the dispatcher in this chat — the chat itself is not deleted. Run /dispatcher-start there to activate it again.",
+    
+    
+    
+    
+    "shell.row.close": "Close dispatcher",
+    "shell.row.close-confirm": "Confirm close",
+    "shell.row.close-title":
+      "Deactivates the dispatcher in this chat — the chat itself stays. Run /dispatcher-start there to activate it again.",
   },
   zh: {
     "roster.title": "工作者",
@@ -504,6 +512,12 @@ export const localeDictionary: LocaleDictionary = {
     "shell.row.delete-confirm": "确认删除",
     "shell.row.delete-title":
       "停用该聊天中的调度器——聊天本身不会被删除。在该聊天中运行 /dispatcher-start 可重新激活。",
+    
+    
+    "shell.row.close": "关闭调度会话",
+    "shell.row.close-confirm": "确认关闭",
+    "shell.row.close-title":
+      "停用该聊天中的调度器——聊天本身保留。在该聊天中运行 /dispatcher-start 可重新激活。",
   },
 };
 

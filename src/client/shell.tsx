@@ -62,7 +62,11 @@
 
 
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+
+
+
+
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ComponentType, JSX } from "react";
 import type { TranslateFn } from "./overlay.js";
 import { formatTemplate, rosterBlockedKey } from "./roster-store.js";
@@ -120,6 +124,10 @@ export const SHELL_CSS = `
 .multitask-dispatcher-shell__row-actions button{border:none;padding:0;background:transparent;color:inherit;font:inherit;font-size:11px;opacity:.55;cursor:pointer;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .multitask-dispatcher-shell__row-actions button:hover{opacity:.9;text-decoration:underline}
 .multitask-dispatcher-shell__row-actions button[data-armed="true"]{opacity:1;color:var(--dsw-alias-state-warn-primary)}
+.multitask-dispatcher-shell__row-menu{position:fixed;z-index:1001;min-width:180px;padding:4px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l3);border-radius:8px}
+.multitask-dispatcher-shell__row-menu-item{display:block;width:100%;border:none;border-radius:6px;padding:5px 8px;background:transparent;color:inherit;font:inherit;font-size:12px;opacity:.85;cursor:pointer;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.multitask-dispatcher-shell__row-menu-item:hover{background:color-mix(in srgb,var(--dsw-alias-bg-layer-3) 75%,transparent);opacity:1}
+.multitask-dispatcher-shell__row-menu-item[data-armed="true"]{opacity:1;color:var(--dsw-alias-state-warn-primary)}
 .multitask-dispatcher-shell__add{position:sticky;bottom:0;z-index:1;margin-top:auto;padding:6px 6px 2px;border-top:1px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-3)}
 .multitask-dispatcher-shell__add-toggle{width:100%;border:none;padding:4px 2px;background:transparent;color:inherit;font:inherit;font-size:12px;opacity:.7;cursor:pointer;text-align:left}
 .multitask-dispatcher-shell__add-toggle:hover{opacity:1;text-decoration:underline}
@@ -133,6 +141,43 @@ export const SHELL_CSS = `
 .multitask-dispatcher-shell__noselection{margin:auto;opacity:.6;padding:14px}
 .multitask-dispatcher-shell__right{min-height:0;overflow-y:auto;border-left:1px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-3);padding:10px}
 `;
+
+
+
+
+
+
+
+export const SHELL_ROW_MENU_BOX = { width: 190, height: 38 } as const;
+
+
+
+
+
+
+export function clampRowMenuPosition(
+  clientX: number,
+  clientY: number,
+  viewportWidth: number,
+  viewportHeight: number,
+): { readonly left: number; readonly top: number } {
+  const maxLeft = Math.max(0, viewportWidth - SHELL_ROW_MENU_BOX.width);
+  const maxTop = Math.max(0, viewportHeight - SHELL_ROW_MENU_BOX.height);
+  return {
+    left: Math.min(Math.max(0, clientX), maxLeft),
+    top: Math.min(Math.max(0, clientY), maxTop),
+  };
+}
+
+
+
+
+
+export interface ShellRowMenuState {
+  readonly sessionId: string;
+  readonly clientX: number;
+  readonly clientY: number;
+}
 
 
 
@@ -245,6 +290,20 @@ export interface ShellHosts {
 
 
   readonly onDeleteDispatcherSession?: (sessionId: string) => void;
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  readonly onCloseDispatcherSession?: (sessionId: string) => void;
 }
 
 
@@ -269,14 +328,21 @@ function defaultCopyToClipboard(text: string): void {
 
 
 
+
+
+
+
 function ShellRow(props: {
   t: TranslateFn;
   row: ShellRowView;
   onSelect: (sessionId: string) => void;
   onCopyId: (sessionId: string) => void;
   onDelete?: ((sessionId: string) => void) | undefined;
+  onRowContextMenu?:
+    | ((sessionId: string, clientX: number, clientY: number) => void)
+    | undefined;
 }): JSX.Element {
-  const { t, row, onSelect, onCopyId, onDelete } = props;
+  const { t, row, onSelect, onCopyId, onDelete, onRowContextMenu } = props;
   const [arm, setArm] = useState<ShellDeleteArmState>(SHELL_DELETE_IDLE);
   const armedHere = arm.armedSessionId === row.sessionId;
   
@@ -313,6 +379,18 @@ function ShellRow(props: {
         data-selected={row.selected ? "true" : "false"}
         data-presence={dot}
         onClick={() => onSelect(row.sessionId)}
+        onContextMenu={
+          onRowContextMenu !== undefined && row.dispatcher
+            ? (event) => {
+                
+                
+                
+                
+                event.preventDefault();
+                onRowContextMenu(row.sessionId, event.clientX, event.clientY);
+              }
+            : undefined
+        }
       >
         <span className={`${SHELL_CLASS}__row-head`}>
           <span
@@ -476,6 +554,97 @@ export function createDispatcherShell(
     const sidebar = describeShellSidebar(box.state, Date.now());
     const panes = describeShellPanes(box.state);
 
+    
+    
+    
+    
+    const [menu, setMenu] = useState<ShellRowMenuState | null>(null);
+    const [menuArm, setMenuArm] = useState<ShellDeleteArmState>(
+      SHELL_DELETE_IDLE,
+    );
+    const menuRef = useRef<HTMLDivElement | null>(null);
+
+    const menuVisible = (() => {
+      if (menu === null || sidebar.kind !== "ready") return false;
+      const row = sidebar.rows.find(
+        (candidate) => candidate.sessionId === menu.sessionId,
+      );
+      return row !== undefined && row.dispatcher;
+    })();
+
+    
+    
+    
+    
+    
+    useEffect(() => {
+      if (menu !== null && !menuVisible) setMenu(null);
+    }, [menu, menuVisible]);
+
+    
+    
+    
+    
+    
+    useEffect(() => {
+      if (menu === null) return;
+      const dismiss = (event: Event): void => {
+        if (menuRef.current?.contains(event.target as Node | null)) return;
+        setMenu(null);
+      };
+      const onKey = (event: KeyboardEvent): void => {
+        if (event.key === "Escape") setMenu(null);
+      };
+      const onScroll = (): void => setMenu(null);
+      document.addEventListener("pointerdown", dismiss, true);
+      document.addEventListener("keydown", onKey);
+      document.addEventListener("scroll", onScroll, true);
+      return () => {
+        document.removeEventListener("pointerdown", dismiss, true);
+        document.removeEventListener("keydown", onKey);
+        document.removeEventListener("scroll", onScroll, true);
+      };
+    }, [menu]);
+
+    
+    
+    
+    
+    const menuArmedHere =
+      menu !== null && menuArm.armedSessionId === menu.sessionId;
+    useEffect(() => {
+      if (!menuArmedHere) return;
+      const remaining = menuArm.armedAtMs + SHELL_DELETE_CONFIRM_MS - Date.now();
+      if (remaining <= 0) {
+        setMenuArm(SHELL_DELETE_IDLE);
+        return;
+      }
+      const timer = setTimeout(() => setMenuArm(SHELL_DELETE_IDLE), remaining);
+      return () => clearTimeout(timer);
+    }, [menuArmedHere, menuArm.armedAtMs]);
+
+    const openRowMenu = (
+      sessionId: string,
+      clientX: number,
+      clientY: number,
+    ): void => {
+      setMenuArm(SHELL_DELETE_IDLE); 
+      setMenu({ sessionId, clientX, clientY });
+    };
+    const menuClosePress = (): void => {
+      if (menu === null) return;
+      const sessionId = menu.sessionId;
+      
+      
+      
+      const press = shellDeletePress(menuArm, sessionId, Date.now());
+      setMenuArm(press.state);
+      if (press.action === "confirm") {
+        setMenu(null);
+        hosts.onCloseDispatcherSession?.(sessionId);
+      }
+    };
+
     const selectedTitle = (() => {
       if (panes.main.kind !== "conversation") return null;
       const sessionId = panes.main.sessionId;
@@ -512,6 +681,11 @@ export function createDispatcherShell(
                     );
                   }}
                   onDelete={hosts.onDeleteDispatcherSession}
+                  onRowContextMenu={
+                    hosts.onCloseDispatcherSession !== undefined
+                      ? openRowMenu
+                      : undefined
+                  }
                 />
               ))}
             </ul>
@@ -563,6 +737,38 @@ export function createDispatcherShell(
             <hosts.rosterPanel sessionId={panes.right.sessionId} />
           ) : null}
         </aside>
+        {menu !== null && menuVisible ? (
+          
+          
+          
+          <div
+            className={`${SHELL_CLASS}__row-menu`}
+            data-row-menu={menu.sessionId}
+            ref={menuRef}
+            style={clampRowMenuPosition(
+              menu.clientX,
+              menu.clientY,
+              window.innerWidth,
+              window.innerHeight,
+            )}
+          >
+            <button
+              type="button"
+              className={`${SHELL_CLASS}__row-menu-item`}
+              data-row-menu-close={menu.sessionId}
+              data-armed={menuArmedHere ? "true" : "false"}
+              aria-label={
+                menuArmedHere ? t("shell.row.close-confirm") : t("shell.row.close")
+              }
+              title={t("shell.row.close-title")}
+              onClick={menuClosePress}
+            >
+              {menuArmedHere
+                ? t("shell.row.close-confirm")
+                : t("shell.row.close")}
+            </button>
+          </div>
+        ) : null}
       </div>
     );
   };
