@@ -339,6 +339,17 @@ export function createMultitask(
 
 
 
+  const inFlightStreamKeys = new Set<string>();
+  
+
+
+
+
+
+
+
+
+
 
 
   const unknownStateHolds = new Map<string, UnknownStateWorker>();
@@ -609,58 +620,79 @@ export function createMultitask(
       
       
       
-      
-      const hold = findUnknownStateHold(request.parentSessionId, request.streamKey);
-      if (hold !== undefined) {
+      if (inFlightStreamKeys.has(streamKeyId)) {
         return {
           ok: false,
-          reason: "stream-key-held-by-unknown-state",
-          detail:
-            `stream key "${request.streamKey}" is still held by ${hold.workerId}, ` +
-            `whose state is unknown since the restart; resolve that worker (or use a new stream key) before re-dispatching onto this stream`,
+          reason: "duplicate-stream-key",
+          detail: `stream key "${request.streamKey}" already has a spawn in flight`,
         };
       }
-      const workerId = await host.spawnWorker(request.prompt, {
-        parentSessionId: request.parentSessionId,
-        streamKey: request.streamKey,
-        title: request.title,
-        ...(request.credentialNames !== undefined
-          ? { credentialNames: request.credentialNames }
-          : {}),
-      });
-      const record: WorkerRecord = {
-        workerId,
-        parentSessionId: request.parentSessionId,
-        streamKey: request.streamKey,
-        title: request.title,
-        status: "spawned",
-        startedAtMs: Date.now(),
-        toolCallCount: 0,
-        transcriptRef: null,
-        todoId: request.todoId ?? null,
+      inFlightStreamKeys.add(streamKeyId);
+      try {
         
         
-        redriveAttempts: 0,
-      };
-      workers.set(workerId, record);
-      liveByStreamKey.set(streamKeyId, workerId);
-      
-      
-      if (request.todoId !== undefined) {
-        todoLedger.linkWorker(
-          request.todoId,
+        
+        
+        
+        
+        
+        const hold = findUnknownStateHold(request.parentSessionId, request.streamKey);
+        if (hold !== undefined) {
+          return {
+            ok: false,
+            reason: "stream-key-held-by-unknown-state",
+            detail:
+              `stream key "${request.streamKey}" is still held by ${hold.workerId}, ` +
+              `whose state is unknown since the restart; resolve that worker (or use a new stream key) before re-dispatching onto this stream`,
+          };
+        }
+        const workerId = await host.spawnWorker(request.prompt, {
+          parentSessionId: request.parentSessionId,
+          streamKey: request.streamKey,
+          title: request.title,
+          ...(request.credentialNames !== undefined
+            ? { credentialNames: request.credentialNames }
+            : {}),
+        });
+        const record: WorkerRecord = {
           workerId,
-          request.streamKey,
-        );
+          parentSessionId: request.parentSessionId,
+          streamKey: request.streamKey,
+          title: request.title,
+          status: "spawned",
+          startedAtMs: Date.now(),
+          toolCallCount: 0,
+          transcriptRef: null,
+          todoId: request.todoId ?? null,
+          
+          
+          redriveAttempts: 0,
+        };
+        workers.set(workerId, record);
+        liveByStreamKey.set(streamKeyId, workerId);
+        
+        
+        if (request.todoId !== undefined) {
+          todoLedger.linkWorker(
+            request.todoId,
+            workerId,
+            request.streamKey,
+          );
+        }
+        
+        
+        
+        if (durability !== undefined) {
+          await Promise.resolve(durability.writeWorkerMarker(toDurableMarker(record)));
+        }
+        notifyRosterChanged(request.parentSessionId);
+        return { ok: true, workerId };
+      } finally {
+        
+        
+        
+        inFlightStreamKeys.delete(streamKeyId);
       }
-      
-      
-      
-      if (durability !== undefined) {
-        await Promise.resolve(durability.writeWorkerMarker(toDurableMarker(record)));
-      }
-      notifyRosterChanged(request.parentSessionId);
-      return { ok: true, workerId };
     },
 
     async abortWorker(workerId: string): Promise<StopResult> {
