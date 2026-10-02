@@ -269,6 +269,18 @@ export interface CordisDshHost extends DshHost {
 
 
 
+
+
+
+  recentActivities(workerId: string, n: number): readonly WorkerActivityEntry[];
+  
+
+
+
+
+
+
+
   onWorkerToolCall(cb: (workerId: string) => void): void;
   
 
@@ -419,6 +431,64 @@ interface WorkerEntry {
   readonly agentSessionId: string;
 }
 
+
+export const WORKER_ACTIVITY_RING_CAPACITY = 5;
+
+
+export interface WorkerActivityEntry {
+  readonly phrase: string;
+  readonly atMs: number;
+}
+
+
+
+
+
+
+
+
+
+
+
+export class WorkerActivityRing {
+  readonly #rings = new Map<string, WorkerActivityEntry[]>();
+
+  
+  record(workerId: string, phrase: string, atMs: number): void {
+    const ring = this.#rings.get(workerId);
+    const entries = ring ?? [];
+    entries.push({ phrase, atMs });
+    if (entries.length > WORKER_ACTIVITY_RING_CAPACITY) {
+      entries.splice(0, entries.length - WORKER_ACTIVITY_RING_CAPACITY);
+    }
+    this.#rings.set(workerId, entries);
+  }
+
+  
+  latest(workerId: string): WorkerActivityEntry | undefined {
+    const ring = this.#rings.get(workerId);
+    return ring?.[ring.length - 1];
+  }
+
+  
+  recent(workerId: string, n: number): readonly WorkerActivityEntry[] {
+    if (!Number.isFinite(n) || n <= 0) return [];
+    const ring = this.#rings.get(workerId);
+    if (ring === undefined) return [];
+    return ring.slice(-n).reverse();
+  }
+
+  
+  clear(workerId: string): void {
+    this.#rings.delete(workerId);
+  }
+
+  
+  clearAll(): void {
+    this.#rings.clear();
+  }
+}
+
 export function createCordisDshHost(
   ctx: AdapterContext,
   options?: CordisDshHostOptions,
@@ -448,7 +518,22 @@ export function createCordisDshHost(
   
   
   
-  const workerActivity = new Map<string, { phrase: string; atMs: number }>();
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  const activityRing = new WorkerActivityRing();
+  
+  
+  
+  
+  
+  const settledWorkerIds = new Set<string>();
   
   
   
@@ -470,7 +555,11 @@ export function createCordisDshHost(
     if (!workers.has(workerId)) return;
     
     
-    workerActivity.delete(workerId);
+    
+    
+    
+    
+    settledWorkerIds.add(workerId);
     const status = mapStopReason(end.stopReason);
     const event: SettledEvent = {
       workerId,
@@ -510,7 +599,7 @@ export function createCordisDshHost(
     }
     const phrase = describeToolActivity(event.data);
     if (phrase !== null) {
-      workerActivity.set(workerId, { phrase, atMs: Date.now() });
+      activityRing.record(workerId, phrase, Date.now());
     }
   });
 
@@ -556,7 +645,10 @@ export function createCordisDshHost(
     },
 
     recentActivity(workerId: string): string | null {
-      return workerActivity.get(workerId)?.phrase ?? null;
+      
+      
+      if (settledWorkerIds.has(workerId)) return null;
+      return activityRing.latest(workerId)?.phrase ?? null;
     },
 
     
@@ -567,7 +659,25 @@ export function createCordisDshHost(
 
 
     lastActivityAtMs(workerId: string): number | null {
-      return workerActivity.get(workerId)?.atMs ?? null;
+      
+      if (settledWorkerIds.has(workerId)) return null;
+      return activityRing.latest(workerId)?.atMs ?? null;
+    },
+
+    
+
+
+
+
+
+
+
+
+    recentActivities(
+      workerId: string,
+      n: number,
+    ): readonly WorkerActivityEntry[] {
+      return activityRing.recent(workerId, n);
     },
 
     
@@ -762,7 +872,8 @@ export function createCordisDshHost(
       }
       spawnControllers.clear();
       workers.clear();
-      workerActivity.clear();
+      activityRing.clearAll();
+      settledWorkerIds.clear();
       workerResults.clear();
       settledCallbacks.length = 0;
       stepBoundaryCallbacks.length = 0;
