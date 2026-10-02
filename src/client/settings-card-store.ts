@@ -200,6 +200,7 @@ function numberFieldSpec(
 
 
 
+
 export const SETTINGS_CARD_FIELDS: readonly SettingsCardFieldSpec[] = [
   booleanFieldSpec(
     "enabled",
@@ -210,6 +211,11 @@ export const SETTINGS_CARD_FIELDS: readonly SettingsCardFieldSpec[] = [
     "accessRequestTimeoutMs",
     "settings.card.field.accessRequestTimeoutMs.label",
     "settings.card.field.accessRequestTimeoutMs.hint",
+  ),
+  numberFieldSpec(
+    "wakeCoalesceWindowMs",
+    "settings.card.field.wakeCoalesceWindowMs.label",
+    "settings.card.field.wakeCoalesceWindowMs.hint",
   ),
 ];
 

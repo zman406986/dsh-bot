@@ -35,6 +35,8 @@ import {
   type StorageDomainDurability,
 } from "./adapter/index.js";
 import { registerWorkerAccessTool, createPendingAskSettleWaiter } from "./adapter/worker-access-tool.js";
+import type { WorkerActivityEntry } from "./adapter/cordis-dsh-host.js";
+import { clampActivity } from "./core/report-clamp.js";
 import { createWorkerAgentDef } from "./worker/agent-def.js";
 
 
@@ -59,6 +61,14 @@ export const Config = z.object({
 
 
   accessRequestTimeoutMs: z.number().default(120_000),
+  
+
+
+
+
+
+
+  wakeCoalesceWindowMs: z.number().min(0).default(0),
 });
 
 export const name = "multitask-dispatcher";
@@ -94,6 +104,8 @@ export const inject: string[] = [
 export interface PluginConfig {
   enabled: boolean;
   accessRequestTimeoutMs?: number;
+  
+  wakeCoalesceWindowMs?: number;
 }
 
 
@@ -151,14 +163,76 @@ export function dispatchApprovalSeamFor(
 
 
 
+type WakeActivitySource = (
+  workerId: string,
+  n: number,
+) => readonly WorkerActivityEntry[];
+
+
+export const WAKE_DIGEST_ACTIVITY_COUNT = 3;
+
+
+export const WAKE_ACTIVITY_DIGEST_HEADING = "## Recent worker activity";
 
 
 
 
-function composeWakeText(
+
+
+
+
+
+
+
+
+
+
+
+export function assembleActivityDigest(
+  notices: readonly WakeNotice[],
+  recentActivities: WakeActivitySource,
+): string {
+  const lines: string[] = [];
+  for (const notice of notices) {
+    const entries = recentActivities(
+      notice.workerId,
+      WAKE_DIGEST_ACTIVITY_COUNT,
+    );
+    for (const entry of entries) {
+      const phrase = clampActivity(entry.phrase);
+      if (phrase !== null) {
+        lines.push(`- ${notice.workerId} · ${phrase}`);
+      }
+    }
+  }
+  if (lines.length === 0) return "";
+  return [WAKE_ACTIVITY_DIGEST_HEADING, "", ...lines].join("\n");
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export function composeWakeText(
   multitask: Multitask,
   sessionId: string,
   suppressPromptedAccessAsk?: (requestId: string) => boolean,
+  recentActivities?: WakeActivitySource,
 ): string | null {
   const drained = multitask.drainWake(sessionId);
   if (drained === undefined) return null;
@@ -220,7 +294,15 @@ function composeWakeText(
     requests: accessRequests,
     resolved: drained.wake.accessNotices ?? [],
   });
-  return `${reminder}\n\n${wake}`;
+  const body = `${reminder}\n\n${wake}`;
+  
+  
+  
+  const digest =
+    recentActivities !== undefined
+      ? assembleActivityDigest(notices, recentActivities)
+      : "";
+  return digest.length > 0 ? `${body}\n\n${digest}` : body;
 }
 
 
@@ -293,8 +375,16 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       if (multitaskRef === null) return null;
       
       
-      return composeWakeText(multitaskRef, sessionId, (requestId) =>
-        pumpFor(sessionId).suppressesConversational(requestId),
+      
+      
+      
+      
+      return composeWakeText(
+        multitaskRef,
+        sessionId,
+        (requestId) =>
+          pumpFor(sessionId).suppressesConversational(requestId),
+        (workerId, n) => host.recentActivities(workerId, n),
       );
     },
   });
@@ -302,10 +392,22 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     typeof config.accessRequestTimeoutMs === "number"
       ? config.accessRequestTimeoutMs
       : undefined;
+  
+  
+  const wakeCoalesceWindowMs =
+    typeof config.wakeCoalesceWindowMs === "number" &&
+    Number.isFinite(config.wakeCoalesceWindowMs)
+      ? Math.max(0, config.wakeCoalesceWindowMs)
+      : 0;
   const multitask: Multitask = createMultitask(host, {
     durability: markers,
     ...(accessTimeoutMs !== undefined
       ? { access: { timeoutMs: accessTimeoutMs } }
+      : {}),
+    
+    
+    ...(wakeCoalesceWindowMs > 0
+      ? { wake: { coalesceWindowMs: wakeCoalesceWindowMs } }
       : {}),
     
     

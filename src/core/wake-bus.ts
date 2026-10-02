@@ -107,6 +107,13 @@ export interface EnqueuePeerInput {
 
 
 
+
+
+
+
+
+
+
 export interface WakeBus {
   
   enqueueWorkerSettled(input: EnqueueSettledInput): void;
@@ -138,6 +145,13 @@ export interface WakeBus {
   noteTurnStarted(sessionId: string, owner?: TurnOwner): void;
   
   noteTurnEnded(sessionId: string): void;
+  
+
+
+
+
+
+  dispose(): void;
   
   drain(sessionId: string): WakeEvent | undefined;
   
@@ -175,6 +189,19 @@ interface SessionWakeState {
 
 
   pendingRedrive: boolean;
+  
+
+
+
+
+  coalescing: { cancel: () => void; dueAtMs: number } | null;
+}
+
+export interface WakeBusDegradedInfo {
+  
+  readonly consecutiveFailures: number;
+  
+  readonly lastError: unknown;
 }
 
 export interface WakeBusOptions {
@@ -188,7 +215,37 @@ export interface WakeBusOptions {
   onInterrupt?: (sessionId: string) => void;
   
   onDrain?: (event: WakeEvent) => void;
+  
+
+
+
+
+
+
+
+
+  coalesceWindowMs?: number;
+  
+  now?: () => number;
+  
+
+
+
+
+  schedule?: (fn: () => void, ms: number) => () => void;
+  
+
+
+
+
+
+  coalesceFailBudget?: number;
+  
+  onDegraded?: (info: WakeBusDegradedInfo) => void;
 }
+
+
+export const DEFAULT_COALESCE_FAIL_BUDGET = 3;
 
 function isBackground(source: WakeSource): boolean {
   return (
@@ -228,9 +285,32 @@ function ownerForSource(source: WakeSource): TurnOwner {
   return "worker-settled";
 }
 
+function defaultSchedule(fn: () => void, ms: number): () => void {
+  const handle = setTimeout(fn, ms);
+  return () => clearTimeout(handle);
+}
+
 export function createWakeBus(options: WakeBusOptions): WakeBus {
   const { onDeliver, onInterrupt, onDrain } = options;
+  const coalesceWindowMs = options.coalesceWindowMs ?? 0;
+  const now = options.now ?? Date.now;
+  const schedule = options.schedule ?? defaultSchedule;
+  const coalesceFailBudget =
+    options.coalesceFailBudget ?? DEFAULT_COALESCE_FAIL_BUDGET;
+  const onDegraded = options.onDegraded;
   const sessions = new Map<string, SessionWakeState>();
+  
+
+
+
+
+  let generation = 0;
+  
+
+
+
+  let degraded = false;
+  let coalesceFailures = 0;
 
   function ensure(sessionId: string): SessionWakeState {
     let state = sessions.get(sessionId);
@@ -246,10 +326,82 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
         normalPeers: [],
         ready: null,
         pendingRedrive: false,
+        coalescing: null,
       };
       sessions.set(sessionId, state);
     }
     return state;
+  }
+
+  
+  function coalescingActive(): boolean {
+    return !degraded && coalesceWindowMs > 0;
+  }
+
+  
+
+
+
+
+  function scheduleCoalescedDrain(
+    sessionId: string,
+    state: SessionWakeState,
+  ): void {
+    if (state.coalescing !== null) return;
+    const gen = generation;
+    const dueAtMs = now() + coalesceWindowMs;
+    const cancel = schedule(() => {
+      
+      if (gen !== generation) return;
+      const current = sessions.get(sessionId);
+      if (current === undefined || current.coalescing === null) return;
+      current.coalescing = null;
+      
+      if (current.busy) return;
+      runCoalescedDrain(sessionId, current);
+    }, coalesceWindowMs);
+    state.coalescing = { cancel, dueAtMs };
+  }
+
+  
+  function cancelCoalescedDrain(state: SessionWakeState): void {
+    const pending = state.coalescing;
+    if (pending === null) return;
+    state.coalescing = null;
+    pending.cancel();
+  }
+
+  
+
+
+
+
+
+
+  function runCoalescedDrain(sessionId: string, state: SessionWakeState): void {
+    try {
+      tryFlush(sessionId, state);
+      coalesceFailures = 0;
+    } catch (error) {
+      coalesceFailures += 1;
+      if (degraded) return;
+      if (coalesceFailures >= coalesceFailBudget) {
+        degraded = true;
+        onDegraded?.({
+          consecutiveFailures: coalesceFailures,
+          lastError: error,
+        });
+      }
+    }
+  }
+
+  
+  function coalesceOrFlush(sessionId: string, state: SessionWakeState): void {
+    if (coalescingActive()) {
+      scheduleCoalescedDrain(sessionId, state);
+    } else {
+      flushBackground(sessionId, state);
+    }
   }
 
   
@@ -405,8 +557,10 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
       }
       state.pending.push(notice);
       
+      
+      
       if (!state.busy && state.ready === null) {
-        flushBackground(input.parentSessionId, state);
+        coalesceOrFlush(input.parentSessionId, state);
       }
     },
 
@@ -432,7 +586,7 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
       }
       state.pendingAccessRequests.push(notice);
       if (!state.busy && state.ready === null) {
-        flushBackground(input.parentSessionId, state);
+        coalesceOrFlush(input.parentSessionId, state);
       }
     },
 
@@ -448,7 +602,7 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
       }
       state.pendingAccessNotices.push(input.notice);
       if (!state.busy && state.ready === null) {
-        flushBackground(input.parentSessionId, state);
+        coalesceOrFlush(input.parentSessionId, state);
       }
     },
 
@@ -505,13 +659,28 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
       }
 
       
+      
       if (effectivePriority) state.priorityPeers.push(notice);
       else state.normalPeers.push(notice);
-      tryFlush(input.sessionId, state);
+      if (coalescingActive()) {
+        scheduleCoalescedDrain(input.sessionId, state);
+      } else {
+        tryFlush(input.sessionId, state);
+      }
     },
 
     enqueueUserWake(sessionId: string): void {
       const state = ensure(sessionId);
+      
+      
+      
+      
+      if (state.coalescing !== null) {
+        cancelCoalescedDrain(state);
+        if (!state.busy && state.ready === null) {
+          runCoalescedDrain(sessionId, state);
+        }
+      }
       
       reclaimReadyNonUser(state);
       
@@ -530,6 +699,13 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
       
       
       if (state.busy) {
+        state.pendingRedrive = true;
+        return;
+      }
+      
+      
+      
+      if (state.coalescing !== null) {
         state.pendingRedrive = true;
         return;
       }
@@ -556,6 +732,10 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
       state.busy = true;
       
       
+      
+      cancelCoalescedDrain(state);
+      
+      
       state.currentTurn = owner ?? state.pendingOwner ?? "user";
       state.pendingOwner = null;
     },
@@ -570,6 +750,16 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
       }
       if (state.ready === null) {
         tryFlush(sessionId, state);
+      }
+    },
+
+    dispose(): void {
+      
+      
+      
+      generation += 1;
+      for (const state of sessions.values()) {
+        cancelCoalescedDrain(state);
       }
     },
 

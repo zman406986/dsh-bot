@@ -25,7 +25,12 @@ import {
   type SteerQueue,
   wrapParentCorrection,
 } from "./steer-queue.js";
-import { createWakeBus, type WakeBus, type WakeEvent } from "./wake-bus.js";
+import {
+  createWakeBus,
+  type WakeBus,
+  type WakeBusDegradedInfo,
+  type WakeEvent,
+} from "./wake-bus.js";
 import {
   createPeerInbox,
   type PeerInbox,
@@ -81,6 +86,27 @@ export interface MultitaskAccessOptions {
 }
 
 
+
+
+
+export interface MultitaskWakeOptions {
+  
+
+
+
+
+  readonly coalesceWindowMs?: number;
+  
+  readonly now?: () => number;
+  
+  readonly schedule?: (fn: () => void, ms: number) => () => void;
+  
+  readonly coalesceFailBudget?: number;
+  
+  readonly onDegraded?: (info: WakeBusDegradedInfo) => void;
+}
+
+
 export interface MultitaskOptions {
   
 
@@ -90,6 +116,8 @@ export interface MultitaskOptions {
   readonly durability?: DurabilityPort;
   
   readonly access?: MultitaskAccessOptions;
+  
+  readonly wake?: MultitaskWakeOptions;
   
   readonly peer?: PeerInboxOptions;
   
@@ -317,7 +345,24 @@ export function createMultitask(
   const steerQueue: SteerQueue = createSteerQueue();
   const todoLedger: TodoLedger = createTodoLedger();
   const peerInbox: PeerInbox = createPeerInbox(options?.peer);
+  
+  
+  
+  const wakeOptions = options?.wake;
   const wakeBus: WakeBus = createWakeBus({
+    ...(wakeOptions?.coalesceWindowMs !== undefined
+      ? { coalesceWindowMs: wakeOptions.coalesceWindowMs }
+      : {}),
+    ...(wakeOptions?.now !== undefined ? { now: wakeOptions.now } : {}),
+    ...(wakeOptions?.schedule !== undefined
+      ? { schedule: wakeOptions.schedule }
+      : {}),
+    ...(wakeOptions?.coalesceFailBudget !== undefined
+      ? { coalesceFailBudget: wakeOptions.coalesceFailBudget }
+      : {}),
+    ...(wakeOptions?.onDegraded !== undefined
+      ? { onDegraded: wakeOptions.onDegraded }
+      : {}),
     onDeliver: (sessionId) => {
       void host.requestDispatcherWakeup(sessionId);
     },
