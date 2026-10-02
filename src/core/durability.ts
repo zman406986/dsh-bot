@@ -1,4 +1,5 @@
 import type { WorkerRecord, WorkerStatus } from "./types.js";
+import type { TodoExternalOrigin } from "./todo-reconciler.js";
 
 
 
@@ -23,6 +24,13 @@ export interface DurableWorkerMarker {
 
 
   readonly redriveAttempts?: number;
+  
+
+
+
+
+
+  readonly external?: TodoExternalOrigin;
   readonly startedAtMs: number;
   readonly updatedAtMs: number;
 }
@@ -77,7 +85,15 @@ export interface RebuildReport {
 }
 
 
-export function toDurableMarker(record: WorkerRecord): DurableWorkerMarker {
+
+
+
+
+
+export function toDurableMarker(
+  record: WorkerRecord,
+  external?: TodoExternalOrigin | null,
+): DurableWorkerMarker {
   return {
     workerId: record.workerId,
     parentSessionId: record.parentSessionId,
@@ -87,6 +103,7 @@ export function toDurableMarker(record: WorkerRecord): DurableWorkerMarker {
     transcriptRef: record.transcriptRef,
     todoId: record.todoId,
     redriveAttempts: record.redriveAttempts,
+    ...(external ? { external } : {}),
     startedAtMs: record.startedAtMs,
     updatedAtMs: Date.now(),
   };

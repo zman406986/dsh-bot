@@ -603,7 +603,9 @@ export function createDispatcherTools(
 
       let todoCompleted: string | null = null;
       if (todoId !== undefined) {
-        const marked = multitask.markDelivered(todoId);
+        
+        
+        const marked = multitask.markDelivered(todoId, text);
         todoCompleted = marked ? todoId : null;
         if (!marked) {
           detail = `todo ${todoId} could not be marked delivered`;

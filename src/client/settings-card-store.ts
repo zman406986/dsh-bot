@@ -112,7 +112,7 @@ export interface SettingsCardFieldSpec {
   
   readonly field: string;
   
-  readonly kind: "boolean" | "number";
+  readonly kind: "boolean" | "number" | "string";
   
   readonly labelKey: string;
   
@@ -159,6 +159,22 @@ function parseNumber(field: string, text: string): SettingsCardWrite | undefined
 }
 
 
+function formatString(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+
+
+
+
+
+function parseString(field: string, text: string): SettingsCardWrite | undefined {
+  const trimmed = text.trim();
+  if (trimmed === "") return { kind: "clear", field };
+  return { kind: "set", field, value: trimmed };
+}
+
+
 function booleanFieldSpec(
   field: string,
   labelKey: string,
@@ -191,6 +207,23 @@ function numberFieldSpec(
 }
 
 
+function stringFieldSpec(
+  field: string,
+  labelKey: string,
+  hintKey: string,
+): SettingsCardFieldSpec {
+  return {
+    field,
+    kind: "string",
+    labelKey,
+    hintKey,
+    format: formatString,
+    parse: (text) => parseString(field, text),
+  };
+}
+
+
+
 
 
 
@@ -217,6 +250,21 @@ export const SETTINGS_CARD_FIELDS: readonly SettingsCardFieldSpec[] = [
     "settings.card.field.wakeCoalesceWindowMs.label",
     "settings.card.field.wakeCoalesceWindowMs.hint",
   ),
+  booleanFieldSpec(
+    "inboxEnabled",
+    "settings.card.field.inboxEnabled.label",
+    "settings.card.field.inboxEnabled.hint",
+  ),
+  stringFieldSpec(
+    "inboxDir",
+    "settings.card.field.inboxDir.label",
+    "settings.card.field.inboxDir.hint",
+  ),
+  numberFieldSpec(
+    "inboxRescanIntervalMs",
+    "settings.card.field.inboxRescanIntervalMs.label",
+    "settings.card.field.inboxRescanIntervalMs.hint",
+  ),
 ];
 
 
@@ -241,7 +289,7 @@ export interface SettingsCardSnapshotInput {
 
 export interface SettingsCardFieldBox {
   readonly field: string;
-  readonly kind: "boolean" | "number";
+  readonly kind: "boolean" | "number" | "string";
   readonly labelKey: string;
   readonly hintKey: string;
   

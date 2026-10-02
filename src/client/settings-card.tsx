@@ -135,6 +135,8 @@ function Chevron(): JSX.Element {
 
 
 
+
+
 function FieldControl(props: {
   t: TranslateFn;
   box: SettingsCardFieldBox;
@@ -186,6 +188,15 @@ function FieldControl(props: {
             checked={box.checked === true}
             disabled={disabled}
             onChange={(event) => onEdit(event.target.checked ? "true" : "false")}
+          />
+        ) : box.kind === "string" ? (
+          <input
+            id={id}
+            type="text"
+            className={`${CARD_CLASS}__input`}
+            value={box.text}
+            disabled={disabled}
+            onChange={(event) => onEdit(event.target.value)}
           />
         ) : (
           <input

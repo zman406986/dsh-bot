@@ -44,6 +44,20 @@ export type DeliveryReason =
 
 
 
+export interface TodoExternalOrigin {
+  readonly kind: "inbox";
+  readonly jobId: string;
+  readonly jobDir: string;
+}
+
+
+
+
+
+
+
+
+
 
 
 
@@ -72,6 +86,8 @@ export interface TodoItem {
   
   readonly disposition: DeliveryDisposition | null;
   readonly dispositionReason: DeliveryReason | null;
+  
+  readonly external: TodoExternalOrigin | null;
   readonly createdAtMs: number;
   readonly updatedAtMs: number;
 }
@@ -453,6 +469,8 @@ export interface CreateTodoInput {
 
 
   readonly redriveAttempts?: number;
+  
+  readonly external?: TodoExternalOrigin;
   readonly nowMs?: number;
 }
 
@@ -567,6 +585,7 @@ export function createTodoLedger(options?: {
         redriveAttempts: input.redriveAttempts ?? 0,
         disposition: null,
         dispositionReason: null,
+        external: input.external ?? null,
         createdAtMs: at,
         updatedAtMs: at,
       });

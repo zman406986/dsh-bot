@@ -45,6 +45,18 @@ export interface SettledWorkerNotice {
 }
 
 
+
+
+
+
+
+export interface ExternalJobNotice {
+  readonly jobId: string;
+  readonly promptText: string;
+  readonly jobDir: string;
+}
+
+
 export interface WakeEvent {
   readonly sessionId: string;
   readonly source: WakeSource;
@@ -58,6 +70,11 @@ export interface WakeEvent {
 
 
   readonly peerMessages?: readonly PeerNotice[];
+  
+
+
+
+  readonly externalJobs?: readonly ExternalJobNotice[];
 }
 
 export interface EnqueueSettledInput {
@@ -86,6 +103,11 @@ export interface EnqueuePeerInput {
   readonly notice: PeerNotice;
   
   readonly effectivePriority: boolean;
+}
+
+export interface EnqueueExternalJobInput {
+  readonly sessionId: string;
+  readonly job: ExternalJobNotice;
 }
 
 
@@ -127,6 +149,13 @@ export interface WakeBus {
 
 
   enqueuePeer(input: EnqueuePeerInput): void;
+  
+
+
+
+
+
+  enqueueExternalJob(input: EnqueueExternalJobInput): void;
   
   enqueueUserWake(sessionId: string): void;
   
@@ -181,6 +210,8 @@ interface SessionWakeState {
   priorityPeers: PeerNotice[];
   
   normalPeers: PeerNotice[];
+  
+  pendingExternalJobs: ExternalJobNotice[];
   
   ready: WakeEvent | null;
   
@@ -249,7 +280,11 @@ export const DEFAULT_COALESCE_FAIL_BUDGET = 3;
 
 function isBackground(source: WakeSource): boolean {
   return (
-    source === "worker-settled" || source === "worker-access-request"
+    source === "worker-settled" ||
+    source === "worker-access-request" ||
+    
+    
+    source === "external-event"
   );
 }
 
@@ -271,11 +306,13 @@ function sourceFor(
   settled: readonly SettledWorkerNotice[],
   accessRequests: readonly AccessRequestNotice[],
   accessNotices: readonly AccessNotice[],
+  externalJobs: readonly ExternalJobNotice[],
 ): WakeSource {
   if (settled.length > 0) return "worker-settled";
   if (accessRequests.length > 0 || accessNotices.length > 0) {
     return "worker-access-request";
   }
+  if (externalJobs.length > 0) return "external-event";
   return "worker-settled";
 }
 
@@ -324,6 +361,7 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
         pendingAccessNotices: [],
         priorityPeers: [],
         normalPeers: [],
+        pendingExternalJobs: [],
         ready: null,
         pendingRedrive: false,
         coalescing: null,
@@ -409,21 +447,30 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
     const hasPending =
       state.pending.length > 0 ||
       state.pendingAccessRequests.length > 0 ||
-      state.pendingAccessNotices.length > 0;
+      state.pendingAccessNotices.length > 0 ||
+      state.pendingExternalJobs.length > 0;
     if (!hasPending) return;
     const settledWorkers = state.pending;
     const accessRequests = state.pendingAccessRequests;
     const accessNotices = state.pendingAccessNotices;
+    const externalJobs = state.pendingExternalJobs;
     state.pending = [];
     state.pendingAccessRequests = [];
     state.pendingAccessNotices = [];
-    const source = sourceFor(settledWorkers, accessRequests, accessNotices);
+    state.pendingExternalJobs = [];
+    const source = sourceFor(
+      settledWorkers,
+      accessRequests,
+      accessNotices,
+      externalJobs,
+    );
     state.ready = {
       sessionId,
       source,
       settledWorkers,
       accessRequests,
       accessNotices,
+      externalJobs,
     };
     
     
@@ -509,6 +556,12 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
       
       
       state.pendingRedrive = true;
+    } else if (state.ready.source === "external-event") {
+      
+      
+      state.pendingExternalJobs.unshift(
+        ...(state.ready.externalJobs ?? []),
+      );
     } else {
       state.pending.unshift(...state.ready.settledWorkers);
       state.pendingAccessRequests.unshift(
@@ -666,6 +719,35 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
         scheduleCoalescedDrain(input.sessionId, state);
       } else {
         tryFlush(input.sessionId, state);
+      }
+    },
+
+    enqueueExternalJob(input: EnqueueExternalJobInput): void {
+      const state = ensure(input.sessionId);
+      
+      
+      if (state.ready !== null && canJoinBackground(state.ready.source)) {
+        state.ready = {
+          ...state.ready,
+          externalJobs: [...(state.ready.externalJobs ?? []), input.job],
+          
+          
+          
+          source:
+            state.ready.settledWorkers.length > 0 ||
+            (state.ready.accessRequests ?? []).length > 0 ||
+            (state.ready.accessNotices ?? []).length > 0
+              ? state.ready.source
+              : "external-event",
+        };
+        return;
+      }
+      state.pendingExternalJobs.push(input.job);
+      
+      
+      
+      if (!state.busy && state.ready === null) {
+        coalesceOrFlush(input.sessionId, state);
       }
     },
 

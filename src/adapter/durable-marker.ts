@@ -27,6 +27,50 @@ export interface StorageDomainLike {
 export const MARKER_DOMAIN_NAME = "multitask_dispatcher";
 export const MARKER_TABLE_NAME = "worker_markers";
 
+export const INBOX_TABLE_NAME = "inbox_jobs";
+
+
+
+
+
+
+export const DOMAIN_VERSION = 2;
+
+
+
+
+
+
+
+export type InboxJobState =
+  | "claimed"
+  | "presented"
+  | "replied"
+  | "failed"
+  | "cancelled";
+
+export interface InboxJobCheckpoint {
+  readonly jobId: string;
+  readonly state: InboxJobState;
+  
+
+
+
+
+
+  readonly jobDir: string;
+  
+  readonly sessionId: string | null;
+  
+  readonly todoId: string | null;
+  readonly claimedAtMs: number;
+  readonly presentedAtMs: null | number;
+  
+  readonly endedAtMs: null | number;
+  
+  readonly presentAttempts: number;
+}
+
 
 
 
@@ -71,24 +115,94 @@ const markerValueSchema = {
   parse: parseWorkerMarker,
 };
 
+const INBOX_STATES: readonly string[] = [
+  "claimed",
+  "presented",
+  "replied",
+  "failed",
+  "cancelled",
+];
+
+
+function parseInboxCheckpoint(value: unknown): InboxJobCheckpoint {
+  if (typeof value !== "object" || value === null) {
+    throw new Error("inbox checkpoint must be an object");
+  }
+  const c = value as Record<string, unknown>;
+  if (typeof c.jobId !== "string" || c.jobId.length === 0) {
+    throw new Error("inbox checkpoint.jobId must be a non-empty string");
+  }
+  if (
+    typeof c.state !== "string" ||
+    !INBOX_STATES.includes(c.state)
+  ) {
+    throw new Error("inbox checkpoint.state must be a known state");
+  }
+  if (typeof c.jobDir !== "string" || c.jobDir.length === 0) {
+    throw new Error("inbox checkpoint.jobDir must be a non-empty string");
+  }
+  if (c.sessionId !== null && typeof c.sessionId !== "string") {
+    throw new Error("inbox checkpoint.sessionId must be string or null");
+  }
+  if (c.todoId !== null && typeof c.todoId !== "string") {
+    throw new Error("inbox checkpoint.todoId must be string or null");
+  }
+  if (typeof c.claimedAtMs !== "number") {
+    throw new Error("inbox checkpoint.claimedAtMs must be a number");
+  }
+  if (
+    c.presentedAtMs !== null &&
+    typeof c.presentedAtMs !== "number"
+  ) {
+    throw new Error("inbox checkpoint.presentedAtMs must be number or null");
+  }
+  if (c.endedAtMs !== null && typeof c.endedAtMs !== "number") {
+    throw new Error("inbox checkpoint.endedAtMs must be number or null");
+  }
+  if (typeof c.presentAttempts !== "number") {
+    throw new Error("inbox checkpoint.presentAttempts must be a number");
+  }
+  return value as InboxJobCheckpoint;
+}
+
+const inboxValueSchema = {
+  parse: parseInboxCheckpoint,
+};
+
 
 export function markerDomainSpec(): unknown {
   return {
     name: MARKER_DOMAIN_NAME,
-    version: 1,
+    version: DOMAIN_VERSION,
     tables: {
       [MARKER_TABLE_NAME]: {
         valueSchema: markerValueSchema,
+      },
+      [INBOX_TABLE_NAME]: {
+        valueSchema: inboxValueSchema,
       },
     },
   };
 }
 
 
+export interface InboxCheckpointStore {
+  
+  record(entry: InboxJobCheckpoint): Promise<void>;
+  get(jobId: string): Promise<InboxJobCheckpoint | undefined>;
+  
+  list(): Promise<readonly InboxJobCheckpoint[]>;
+}
+
+
 export interface StorageDomainDurability extends DurabilityPort {
+  
+  readonly inbox: InboxCheckpointStore;
   
   dispose(): Promise<void>;
 }
+
+
 
 
 
@@ -101,17 +215,55 @@ export function createStorageDomainDurability(
   let domainPromise: Promise<DomainLike> | null = null;
   let disposed = false;
 
-  function ensureTable(): Promise<KvTableLike<DurableWorkerMarker>> {
+  function ensureDomain(): Promise<DomainLike> {
     if (disposed) {
       return Promise.reject(new Error("marker store disposed"));
     }
     if (domainPromise === null) {
       domainPromise = storageDomain.open(markerDomainSpec());
     }
-    return domainPromise.then((domain) => domain.table(MARKER_TABLE_NAME));
+    return domainPromise;
   }
 
+  function ensureTable(): Promise<KvTableLike<DurableWorkerMarker>> {
+    return ensureDomain().then((domain) => domain.table(MARKER_TABLE_NAME));
+  }
+
+  function ensureInboxTable(): Promise<KvTableLike<InboxJobCheckpoint>> {
+    
+    
+    
+    
+    return ensureDomain().then(
+      (domain) =>
+        domain.table(INBOX_TABLE_NAME) as unknown as KvTableLike<InboxJobCheckpoint>,
+    );
+  }
+
+  const inbox: InboxCheckpointStore = {
+    async record(entry: InboxJobCheckpoint): Promise<void> {
+      const table = await ensureInboxTable();
+      await table.put(entry.jobId, entry);
+    },
+
+    async get(jobId: string): Promise<InboxJobCheckpoint | undefined> {
+      const table = await ensureInboxTable();
+      return table.get(jobId);
+    },
+
+    async list(): Promise<readonly InboxJobCheckpoint[]> {
+      const table = await ensureInboxTable();
+      const out: InboxJobCheckpoint[] = [];
+      for (const [, entry] of table.entries()) {
+        out.push(entry);
+      }
+      return out;
+    },
+  };
+
   return {
+    inbox,
+
     async writeWorkerMarker(marker: DurableWorkerMarker): Promise<void> {
       const table = await ensureTable();
       await table.put(marker.workerId, marker);

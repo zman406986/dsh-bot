@@ -238,6 +238,19 @@ export const localeDictionary: LocaleDictionary = {
     
     
     
+    "settings.card.field.inboxEnabled.label": "Enable the file inbox",
+    "settings.card.field.inboxEnabled.hint":
+      "Saved as the dispatcher's setting: it applies to new chats. When on, the dispatcher also picks up jobs from the inbox directory below.",
+    "settings.card.field.inboxDir.label": "Inbox directory",
+    "settings.card.field.inboxDir.hint":
+      "The folder the external system writes queue jobs into. Leave empty to keep the inbox off.",
+    "settings.card.field.inboxRescanIntervalMs.label":
+      "Inbox rescan interval (ms)",
+    "settings.card.field.inboxRescanIntervalMs.hint":
+      "How often the inbox directory is re-scanned as a safety net. Minimum 1000; leave empty to use the default.",
+    
+    
+    
     
     
     
@@ -428,6 +441,17 @@ export const localeDictionary: LocaleDictionary = {
     "settings.card.field.wakeCoalesceWindowMs.label": "唤醒合并窗口（毫秒）",
     "settings.card.field.wakeCoalesceWindowMs.hint":
       "调度器空闲时，把窗口内先后到达的多个后台完成合并为一次唤醒；你的消息始终优先。0 表示立即唤醒（默认）。",
+    
+    
+    "settings.card.field.inboxEnabled.label": "启用文件收件箱",
+    "settings.card.field.inboxEnabled.hint":
+      "保存为调度器的设置：对新会话生效。开启后，调度器还会从下方目录接收任务。",
+    "settings.card.field.inboxDir.label": "收件箱目录",
+    "settings.card.field.inboxDir.hint":
+      "外部系统写入队列任务的文件夹。留空则保持收件箱关闭。",
+    "settings.card.field.inboxRescanIntervalMs.label": "收件箱重扫间隔（毫秒）",
+    "settings.card.field.inboxRescanIntervalMs.hint":
+      "作为兜底，重新扫描收件箱目录的间隔。最小 1000；留空以使用默认值。",
     
     
     

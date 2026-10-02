@@ -1,5 +1,10 @@
 import z from "@deepseek-ai/schemastery";
-import { createMultitask, type Multitask } from "./core/multitask.js";
+import { join, resolve } from "node:path";
+import {
+  createMultitask,
+  type InboxJobResolution,
+  type Multitask,
+} from "./core/multitask.js";
 import { projectRosterSnapshot } from "./core/roster-snapshot.js";
 import {
   assemblePeerWakeTurn,
@@ -19,15 +24,25 @@ import {
   createStorageDomainDurability,
   installMultitaskSettingsSection,
   isWildcardAccessTarget,
+  readInboxJobDiskState,
   registerDispatcherResolveCommand,
   registerDispatcherStartCommand,
   registerDispatcherSteerCommand,
   registerDispatcherStopCommand,
   registerDispatcherTools,
   resolveExecSessionId,
+  resolveInboxJobText,
   RESTART_DEGRADED_NOTICE,
-  type DispatchApprovalFn,
   secretStoredAccessNotice,
+  startInboxWatcher,
+  writeInboxCancelled,
+  writeInboxFailed,
+  writeInboxReply,
+  type DispatchApprovalFn,
+  type InboxJobCheckpoint,
+  type InboxJobDiskState,
+  type InboxJobState,
+  type InboxQueueEntry,
   type AccessPromptPump,
   type AdapterContext,
   type CordisDshHost,
@@ -36,7 +51,7 @@ import {
 } from "./adapter/index.js";
 import { registerWorkerAccessTool, createPendingAskSettleWaiter } from "./adapter/worker-access-tool.js";
 import type { WorkerActivityEntry } from "./adapter/cordis-dsh-host.js";
-import { clampActivity } from "./core/report-clamp.js";
+import { clampActivity, clampReport } from "./core/report-clamp.js";
 import { createWorkerAgentDef } from "./worker/agent-def.js";
 
 
@@ -69,6 +84,24 @@ export const Config = z.object({
 
 
   wakeCoalesceWindowMs: z.number().min(0).default(0),
+  
+
+
+
+
+
+
+
+
+
+  inboxEnabled: z.boolean().default(false),
+  
+  inboxDir: z.string().default(""),
+  
+
+
+
+  inboxRescanIntervalMs: z.number().min(1000).default(5000),
 });
 
 export const name = "multitask-dispatcher";
@@ -106,6 +139,12 @@ export interface PluginConfig {
   accessRequestTimeoutMs?: number;
   
   wakeCoalesceWindowMs?: number;
+  
+  inboxEnabled?: boolean;
+  
+  inboxDir?: string;
+  
+  inboxRescanIntervalMs?: number;
 }
 
 
@@ -173,6 +212,9 @@ export const WAKE_DIGEST_ACTIVITY_COUNT = 3;
 
 
 export const WAKE_ACTIVITY_DIGEST_HEADING = "## Recent worker activity";
+
+
+export const INBOX_JOBS_HEADING = "## Inbox jobs";
 
 
 
@@ -281,10 +323,18 @@ export function composeWakeText(
     (request) => suppressPromptedAccessAsk?.(request.requestId) !== true,
   );
 
+  
+  
+  
+  
+  
+  const externalJobs = drained.wake.externalJobs ?? [];
+
   if (
     notices.length === 0 &&
     accessRequests.length === 0 &&
-    (drained.wake.accessNotices ?? []).length === 0
+    (drained.wake.accessNotices ?? []).length === 0 &&
+    externalJobs.length === 0
   ) {
     return null;
   }
@@ -294,7 +344,20 @@ export function composeWakeText(
     requests: accessRequests,
     resolved: drained.wake.accessNotices ?? [],
   });
-  const body = `${reminder}\n\n${wake}`;
+  const inboxSection =
+    externalJobs.length > 0
+      ? [
+          INBOX_JOBS_HEADING,
+          "",
+          ...externalJobs.map(
+            (job) =>
+              `### Inbox job ${job.jobId}\n${clampReport(job.promptText)}`,
+          ),
+        ].join("\n")
+      : "";
+  const body = inboxSection.length > 0
+    ? `${reminder}\n\n${wake}\n\n${inboxSection}`
+    : `${reminder}\n\n${wake}`;
   
   
   
@@ -348,6 +411,124 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   const markers: StorageDomainDurability = createStorageDomainDurability(
     ctx.storageDomain,
   );
+
+  
+  
+  
+  
+  const inboxEnabled = config.inboxEnabled === true;
+  const inboxRoot =
+    typeof config.inboxDir === "string" && config.inboxDir.trim().length > 0
+      ? resolve(config.inboxDir.trim())
+      : "";
+  
+  const inboxRescanIntervalMs =
+    typeof config.inboxRescanIntervalMs === "number" &&
+    Number.isFinite(config.inboxRescanIntervalMs)
+      ? Math.max(1000, config.inboxRescanIntervalMs)
+      : 5000;
+
+  
+
+
+
+
+
+  const inboxError = (error: unknown, context: string): void => {
+    try {
+      console.warn(`[multitask-dispatcher] inbox ${context}:`, error);
+    } catch {
+      
+    }
+  };
+
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  const writeInboxResolution = (resolution: InboxJobResolution): void => {
+    void (async () => {
+      const checkpoint: InboxJobCheckpoint | undefined = await markers.inbox
+        .get(resolution.jobId)
+        .catch(() => undefined);
+      const startedAtMs =
+        checkpoint?.presentedAtMs ?? checkpoint?.claimedAtMs ?? null;
+      const dir =
+        resolution.jobDir.length > 0
+          ? resolution.jobDir
+          : join(inboxRoot, resolution.jobId);
+      const write = async (): Promise<void> => {
+        const nowMs = Date.now();
+        if (resolution.kind === "replied") {
+          await writeInboxReply(
+            dir,
+            resolution.jobId,
+            resolution.replyText,
+            startedAtMs,
+            nowMs,
+          );
+        } else if (resolution.kind === "failed") {
+          await writeInboxFailed(
+            dir,
+            resolution.jobId,
+            resolution.error,
+            startedAtMs,
+            nowMs,
+          );
+        } else {
+          await writeInboxCancelled(
+            dir,
+            resolution.jobId,
+            resolution.reason,
+            startedAtMs,
+            nowMs,
+          );
+        }
+      };
+      try {
+        await write();
+      } catch (first) {
+        try {
+          await write();
+        } catch (second) {
+          inboxError(
+            [first, second],
+            `reply write ${resolution.jobId} (${resolution.kind}); the boot rescan will retry`,
+          );
+          return;
+        }
+      }
+      await markers.inbox
+        .record({
+          jobId: resolution.jobId,
+          state: resolution.kind,
+          jobDir: dir,
+          sessionId: resolution.sessionId,
+          todoId: resolution.todoId,
+          claimedAtMs: checkpoint?.claimedAtMs ?? startedAtMs ?? Date.now(),
+          presentedAtMs: checkpoint?.presentedAtMs ?? startedAtMs,
+          endedAtMs: Date.now(),
+          presentAttempts: checkpoint?.presentAttempts ?? 1,
+        })
+        .catch((error) =>
+          inboxError(error, `checkpoint terminal ${resolution.jobId}`),
+        );
+    })().catch((error) => inboxError(error, `resolution ${resolution.jobId}`));
+  };
+
   
 
 
@@ -431,6 +612,9 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       if (rebuildsInFlight.has(sessionId)) return;
       publishRosterSnapshot(sessionId);
     },
+    
+    
+    onInboxJobResolved: writeInboxResolution,
   });
   multitaskRef = multitask;
 
@@ -738,6 +922,16 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       
       multitask.redriveUndelivered(sessionId);
+      
+      
+      
+      
+      
+      if (inboxEnabled && inboxRoot.length > 0) {
+        await rescanInboxCheckpoints().catch((error) =>
+          inboxError(error, "boot rescan"),
+        );
+      }
     } finally {
       
       
@@ -778,6 +972,190 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       rosterChannel.clearSession(sessionId);
     },
   });
+
+  
+
+  
+
+
+
+
+
+
+
+
+  const presentInboxJob = async (
+    jobId: string,
+    jobDir: string,
+    promptText: string,
+  ): Promise<void> => {
+    const sessionId = lifecycle.dispatcherSessionIds()[0];
+    if (sessionId === undefined) return;
+    const checkpoint: InboxJobCheckpoint | undefined = await markers.inbox
+      .get(jobId)
+      .catch(() => undefined);
+    if (
+      checkpoint !== undefined &&
+      checkpoint.sessionId !== null &&
+      lifecycle.isDispatcherSession(checkpoint.sessionId)
+    ) {
+      
+      
+      
+      
+      const ownerTodo = multitask
+        .listTodos(checkpoint.sessionId)
+        .find(
+          (todo) =>
+            todo.external?.kind === "inbox" && todo.external.jobId === jobId,
+        );
+      if (ownerTodo !== undefined) return;
+    }
+    const result = multitask.enqueueExternalJob({
+      sessionId,
+      jobId,
+      jobDir,
+      promptText,
+    });
+    const nowMs = Date.now();
+    await markers.inbox
+      .record({
+        jobId,
+        state: "presented",
+        jobDir,
+        sessionId,
+        todoId: result.ok ? result.todoId : (checkpoint?.todoId ?? null),
+        claimedAtMs: checkpoint?.claimedAtMs ?? nowMs,
+        presentedAtMs: checkpoint?.presentedAtMs ?? nowMs,
+        endedAtMs: null,
+        presentAttempts: (checkpoint?.presentAttempts ?? 0) + 1,
+      })
+      .catch((error) => inboxError(error, `checkpoint presented ${jobId}`));
+  };
+
+  
+
+
+
+
+  const onInboxJobClaimed = async (entry: InboxQueueEntry): Promise<void> => {
+    await markers.inbox
+      .record({
+        jobId: entry.jobId,
+        state: "claimed",
+        jobDir: entry.dir,
+        sessionId: null,
+        todoId: null,
+        claimedAtMs: Date.now(),
+        presentedAtMs: null,
+        endedAtMs: null,
+        presentAttempts: 0,
+      })
+      .catch((error) => inboxError(error, `checkpoint claimed ${entry.jobId}`));
+    await presentInboxJob(entry.jobId, entry.dir, entry.text).catch((error) =>
+      inboxError(error, `present ${entry.jobId}`),
+    );
+  };
+
+  
+
+
+
+
+
+
+
+
+  const rescanInboxCheckpoints = async (): Promise<void> => {
+    let checkpoints: readonly InboxJobCheckpoint[];
+    try {
+      checkpoints = await markers.inbox.list();
+    } catch (error) {
+      inboxError(error, "boot rescan list");
+      return;
+    }
+    for (const checkpoint of checkpoints) {
+      
+      
+      if (
+        checkpoint === null ||
+        typeof checkpoint !== "object" ||
+        typeof (checkpoint as InboxJobCheckpoint).jobId !== "string" ||
+        typeof (checkpoint as InboxJobCheckpoint).jobDir !== "string" ||
+        typeof (checkpoint as InboxJobCheckpoint).state !== "string"
+      ) {
+        continue;
+      }
+      if (
+        checkpoint.state === "replied" ||
+        checkpoint.state === "failed" ||
+        checkpoint.state === "cancelled"
+      ) {
+        continue;
+      }
+      const dir =
+        checkpoint.jobDir.length > 0
+          ? checkpoint.jobDir
+          : join(inboxRoot, checkpoint.jobId);
+      const disk: InboxJobDiskState | null = await readInboxJobDiskState(
+        dir,
+      ).catch(() => null);
+      const diskOutcome: InboxJobState | null = disk?.replyPresent
+        ? "replied"
+        : disk !== null &&
+            (disk.status === "replied" ||
+              disk.status === "failed" ||
+              disk.status === "cancelled")
+          ? disk.status
+          : null;
+      if (diskOutcome !== null) {
+        await markers.inbox
+          .record({
+            ...checkpoint,
+            state: diskOutcome,
+            endedAtMs: checkpoint.endedAtMs ?? Date.now(),
+          })
+          .catch((error) =>
+            inboxError(error, `checkpoint adopt ${checkpoint.jobId}`),
+          );
+        continue;
+      }
+      const text = await resolveInboxJobText(inboxRoot, dir, checkpoint.jobId);
+      if (text === null) {
+        inboxError(
+          new Error(
+            `no resolvable prompt for job ${checkpoint.jobId}; keeping ${checkpoint.state}`,
+          ),
+          "boot rescan",
+        );
+        continue;
+      }
+      await presentInboxJob(checkpoint.jobId, dir, text).catch((error) =>
+        inboxError(error, `boot re-present ${checkpoint.jobId}`),
+      );
+    }
+  };
+
+  
+  
+  
+  
+  if (inboxEnabled && inboxRoot.length > 0) {
+    const inboxWatcher = startInboxWatcher({
+      root: inboxRoot,
+      rescanIntervalMs: inboxRescanIntervalMs,
+      onJob: (entry) => {
+        void onInboxJobClaimed(entry);
+      },
+      onError: (error, context) => inboxError(error, context),
+    });
+    ctx.effect(
+      () => () => {
+        inboxWatcher.stop();
+      },
+      "multitask-dispatcher: inbox watcher",
+    );
+  }
 
   
   

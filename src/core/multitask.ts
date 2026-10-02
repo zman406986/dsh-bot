@@ -48,6 +48,7 @@ import {
   reconcileTodos,
   type CreateTodoInput,
   type ReconcileReport,
+  type TodoExternalOrigin,
   type TodoItem,
   type TodoLedger,
 } from "./todo-reconciler.js";
@@ -63,6 +64,58 @@ export interface DrainedWake {
   readonly wake: WakeEvent;
   readonly reconcile: ReconcileReport;
 }
+
+
+
+
+
+
+
+export type InboxJobResolution =
+  | {
+      
+      readonly kind: "replied";
+      readonly todoId: string;
+      readonly sessionId: string;
+      readonly jobId: string;
+      readonly jobDir: string;
+      
+      readonly replyText: string;
+    }
+  | {
+      
+      readonly kind: "failed";
+      readonly todoId: string;
+      readonly sessionId: string;
+      readonly jobId: string;
+      readonly jobDir: string;
+      readonly error: string;
+    }
+  | {
+      
+      readonly kind: "cancelled";
+      readonly todoId: string;
+      readonly sessionId: string;
+      readonly jobId: string;
+      readonly jobDir: string;
+      readonly reason: string;
+    };
+
+
+export interface EnqueueExternalJobInput {
+  readonly sessionId: string;
+  readonly jobId: string;
+  readonly jobDir: string;
+  
+  readonly promptText: string;
+  
+  readonly title?: string;
+}
+
+
+export type EnqueueExternalJobResult =
+  | { readonly ok: true; readonly todoId: string }
+  | { readonly ok: false; readonly reason: "duplicate-job" };
 
 
 
@@ -149,6 +202,17 @@ export interface MultitaskOptions {
 
 
   readonly isLiveDispatcherSession?: (sessionId: string) => boolean;
+  
+
+
+
+
+
+
+
+
+
+  readonly onInboxJobResolved?: (resolution: InboxJobResolution) => void;
 }
 
 
@@ -205,12 +269,25 @@ export interface Multitask {
 
   createTodo(input: CreateTodoInput): TodoItem;
   
+
+
+
+
+
+
+
+
+
+  enqueueExternalJob(input: EnqueueExternalJobInput): EnqueueExternalJobResult;
+  
   listTodos(sessionId: string): TodoItem[];
   
 
 
 
-  markDelivered(todoId: string): boolean;
+
+
+  markDelivered(todoId: string, replyText?: string): boolean;
   
 
 
@@ -452,6 +529,29 @@ export function createMultitask(
 
 
 
+
+  function fireInboxHook(resolution: InboxJobResolution): void {
+    const hook = options?.onInboxJobResolved;
+    if (hook === undefined) return;
+    try {
+      hook(resolution);
+    } catch {
+      
+    }
+  }
+
+  
+  function todoExternalOf(
+    todoId: string | null,
+  ): TodoExternalOrigin | undefined {
+    if (todoId === null) return undefined;
+    return todoLedger.get(todoId)?.external ?? undefined;
+  }
+
+  
+
+
+
   function liveStreamKeyId(
     parentSessionId: string,
     streamKey: string,
@@ -483,9 +583,22 @@ export function createMultitask(
   
   function cancelLinkedTodo(record: WorkerRecord): void {
     if (record.todoId === null) return;
+    
+    
+    const todo = todoLedger.get(record.todoId);
     todoLedger.markCancelled(record.todoId);
     
     todoLedger.prune(record.todoId);
+    if (todo?.external?.kind === "inbox") {
+      fireInboxHook({
+        kind: "cancelled",
+        todoId: todo.id,
+        sessionId: todo.sessionId,
+        jobId: todo.external.jobId,
+        jobDir: todo.external.jobDir,
+        reason: "worker-aborted",
+      });
+    }
   }
 
   
@@ -555,10 +668,35 @@ export function createMultitask(
     if (event.status === "aborted") {
       cancelLinkedTodo(record);
       void durability?.deleteWorkerMarker(record.workerId);
-    } else if (durability !== undefined) {
+    } else {
       
       
-      void Promise.resolve(durability.writeWorkerMarker(toDurableMarker(record)));
+      
+      
+      if (event.status === "error") {
+        const external = todoExternalOf(record.todoId);
+        if (external?.kind === "inbox") {
+          fireInboxHook({
+            kind: "failed",
+            todoId: record.todoId ?? "",
+            sessionId: record.parentSessionId,
+            jobId: external.jobId,
+            jobDir: external.jobDir,
+            error: event.report,
+          });
+        }
+      }
+      if (durability !== undefined) {
+        
+        
+        
+        
+        void Promise.resolve(
+          durability.writeWorkerMarker(
+            toDurableMarker(record, todoExternalOf(record.todoId)),
+          ),
+        );
+      }
     }
     
     
@@ -682,8 +820,13 @@ export function createMultitask(
         
         
         
+        
         if (durability !== undefined) {
-          await Promise.resolve(durability.writeWorkerMarker(toDurableMarker(record)));
+          await Promise.resolve(
+            durability.writeWorkerMarker(
+              toDurableMarker(record, todoExternalOf(record.todoId)),
+            ),
+          );
         }
         notifyRosterChanged(request.parentSessionId);
         return { ok: true, workerId };
@@ -818,11 +961,50 @@ export function createMultitask(
       return todoLedger.create(input);
     },
 
+    enqueueExternalJob(
+      input: EnqueueExternalJobInput,
+    ): EnqueueExternalJobResult {
+      
+      
+      
+      
+      
+      const existing = todoLedger
+        .list(input.sessionId)
+        .find(
+          (todo) =>
+            todo.external?.kind === "inbox" &&
+            todo.external.jobId === input.jobId,
+        );
+      if (existing !== undefined) {
+        return { ok: false, reason: "duplicate-job" };
+      }
+      const todo = todoLedger.create({
+        sessionId: input.sessionId,
+        title: input.title ?? `Inbox job ${input.jobId}`,
+        status: "pending",
+        external: { kind: "inbox", jobId: input.jobId, jobDir: input.jobDir },
+      });
+      
+      
+      
+      wakeBus.enqueueExternalJob({
+        sessionId: input.sessionId,
+        job: {
+          jobId: input.jobId,
+          promptText: input.promptText,
+          jobDir: input.jobDir,
+        },
+      });
+      notifyRosterChanged(input.sessionId);
+      return { ok: true, todoId: todo.id };
+    },
+
     listTodos(sessionId: string): TodoItem[] {
       return todoLedger.list(sessionId);
     },
 
-    markDelivered(todoId: string): boolean {
+    markDelivered(todoId: string, replyText?: string): boolean {
       const ok = todoLedger.markDelivered(todoId);
       if (!ok) return false;
       
@@ -834,6 +1016,19 @@ export function createMultitask(
         if (workerId != null) {
           void durability.deleteWorkerMarker(workerId);
         }
+      }
+      
+      
+      
+      if (todo?.external?.kind === "inbox") {
+        fireInboxHook({
+          kind: "replied",
+          todoId: todo.id,
+          sessionId: todo.sessionId,
+          jobId: todo.external.jobId,
+          jobDir: todo.external.jobDir,
+          replyText: replyText ?? "",
+        });
       }
       return true;
     },
@@ -912,7 +1107,9 @@ export function createMultitask(
         record.redriveAttempts = todo.redriveAttempts;
         if (durability !== undefined) {
           void Promise.resolve(
-            durability.writeWorkerMarker(toDurableMarker(record)),
+            durability.writeWorkerMarker(
+              toDurableMarker(record, todoExternalOf(record.todoId)),
+            ),
           );
         }
       }
@@ -1010,6 +1207,9 @@ export function createMultitask(
             
             
             redriveAttempts: marker.redriveAttempts ?? 0,
+            
+            
+            ...(marker.external ? { external: marker.external } : {}),
             nowMs: marker.updatedAtMs,
           });
           todoLedger.linkWorker(
@@ -1137,6 +1337,7 @@ export type {
   SpawnResult,
   SteerResult,
   StopResult,
+  TodoExternalOrigin,
   TodoItem,
   TodoLedger,
   WorkerRecord,
