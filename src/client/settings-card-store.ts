@@ -249,6 +249,11 @@ export const SETTINGS_CARD_FIELDS: readonly SettingsCardFieldSpec[] = [
     "settings.card.field.inboxEnabled.label",
     "settings.card.field.inboxEnabled.hint",
   ),
+  booleanFieldSpec(
+    "racoonsEnabled",
+    "settings.card.field.racoonsEnabled.label",
+    "settings.card.field.racoonsEnabled.hint",
+  ),
   stringFieldSpec(
     "inboxDir",
     "settings.card.field.inboxDir.label",
