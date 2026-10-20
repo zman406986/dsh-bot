@@ -51,6 +51,7 @@ import {
 } from "./adapter/index.js";
 import { registerWorkerAccessTool, createPendingAskSettleWaiter } from "./adapter/worker-access-tool.js";
 import type { WorkerActivityEntry } from "./adapter/cordis-dsh-host.js";
+import { registerRacoons } from "./adapter/racoons.js";
 import { clampActivity, clampReport } from "./core/report-clamp.js";
 import { createWorkerAgentDef } from "./worker/agent-def.js";
 
@@ -96,6 +97,12 @@ export const Config = z.object({
 
   inboxEnabled: z.boolean().default(false),
   
+
+
+
+
+  racoonsEnabled: z.boolean().default(false),
+  
   inboxDir: z.string().default(""),
   
 
@@ -136,6 +143,8 @@ export const inject: string[] = [
 
 export interface PluginConfig {
   enabled: boolean;
+  
+  racoonsEnabled?: boolean;
   accessRequestTimeoutMs?: number;
   
   wakeCoalesceWindowMs?: number;
@@ -1154,6 +1163,16 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
         inboxWatcher.stop();
       },
       "multitask-dispatcher: inbox watcher",
+    );
+  }
+
+  if (config.racoonsEnabled === true) {
+    ctx.effect(
+      () => registerRacoons(ctx, {
+        enabled: true,
+        shouldHandle: (sessionId) => lifecycle.isDispatcherSession(sessionId),
+      }),
+      "multitask-dispatcher: racoons",
     );
   }
 
