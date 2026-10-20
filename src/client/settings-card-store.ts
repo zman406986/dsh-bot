@@ -33,16 +33,12 @@
 
 
 
-
-
-
-
-
-
-
-
-
-import type { ClientSettingsScopeLike } from "./context.js";
+import { CLIENT_MODULE_ID } from "./wrapper.js";
+import type {
+  ConfigFormSnapshotLike,
+  ConfigPageFormLike,
+  SettingsPathOpLike,
+} from "./context.js";
 import { LOCALE_NAMESPACE } from "./overlay.js";
 
 
@@ -50,9 +46,7 @@ import { LOCALE_NAMESPACE } from "./overlay.js";
 
 
 
-export const SETTINGS_PLUGIN_ITEM_SLOT = "settings.plugin.item";
-
-
+export const PLUGINS_ROW_CONFIG_SLOT = "plugins.row.config";
 
 
 
@@ -75,8 +69,8 @@ export interface SettingsCardRegistrationOptions {
 
 export function settingsCardRegistration(): SettingsCardRegistrationOptions {
   return {
-    name: SETTINGS_PLUGIN_ITEM_SLOT,
-    key: LOCALE_NAMESPACE,
+    name: PLUGINS_ROW_CONFIG_SLOT,
+    key: `${CLIENT_MODULE_ID}#${LOCALE_NAMESPACE}`,
     locale: LOCALE_NAMESPACE,
   };
 }
@@ -265,6 +259,11 @@ export const SETTINGS_CARD_FIELDS: readonly SettingsCardFieldSpec[] = [
     "settings.card.field.inboxRescanIntervalMs.label",
     "settings.card.field.inboxRescanIntervalMs.hint",
   ),
+  booleanFieldSpec(
+    "microcompactEnabled",
+    "settings.card.field.microcompactEnabled.label",
+    "settings.card.field.microcompactEnabled.hint",
+  ),
 ];
 
 
@@ -439,6 +438,7 @@ export interface SettingsCardBox {
 
 
 
+
 export interface SettingsCardStore {
   
   getBox(): SettingsCardBox;
@@ -448,8 +448,7 @@ export interface SettingsCardStore {
 
 
 
-
-  attach(scope: ClientSettingsScopeLike): void;
+  attach(form: ConfigPageFormLike | undefined): void;
   
   attachUnavailable(): void;
   
@@ -461,6 +460,9 @@ export interface SettingsCardStore {
   
   discard(): void;
   
+
+
+
   save(): Promise<void>;
 }
 
@@ -468,8 +470,7 @@ const IDLE_VIEW: SettingsCardView = UNAVAILABLE_VIEW;
 
 
 export function createSettingsCardStore(): SettingsCardStore {
-  let scope: ClientSettingsScopeLike | null = null;
-  let disposeScope: (() => void) | undefined;
+  let form: ConfigPageFormLike | null = null;
   const staged = new Map<string, string>();
   let view: SettingsCardView = IDLE_VIEW;
   let saving = false;
@@ -493,13 +494,12 @@ export function createSettingsCardStore(): SettingsCardStore {
   }
 
   function read(): void {
-    if (scope === null) return;
-    const snapshot = scope.getSnapshot();
-    const next = describeSettingsCard(snapshot, staged);
+    if (form === null) return;
+    const next = describeSettingsCard(form.state, staged);
     
     
     view =
-      next.available && typeof scope.set !== "function"
+      next.available && typeof form.mutate !== "function"
         ? { ...next, writable: false }
         : next;
     publish();
@@ -515,25 +515,22 @@ export function createSettingsCardStore(): SettingsCardStore {
         listeners.delete(listener);
       };
     },
-    attach(next: ClientSettingsScopeLike) {
-      if (scope !== null) {
-        disposeScope?.();
-        disposeScope = undefined;
+    attach(next: ConfigPageFormLike | undefined) {
+      form = next ?? null;
+      if (form === null) {
+        view = UNAVAILABLE_VIEW;
+        publish();
+        return;
       }
-      scope = next;
-      disposeScope = next.subscribe(read);
       read();
     },
     attachUnavailable() {
-      scope = null;
-      disposeScope = undefined;
+      form = null;
       view = UNAVAILABLE_VIEW;
       publish();
     },
     detach() {
-      disposeScope?.();
-      disposeScope = undefined;
-      scope = null;
+      form = null;
       staged.clear();
       saving = false;
       failed = false;
@@ -556,7 +553,7 @@ export function createSettingsCardStore(): SettingsCardStore {
       read();
     },
     save(): Promise<void> {
-      const bound = scope;
+      const bound = form;
       if (saving || bound === null || !view.writable) return Promise.resolve();
       const plan = planSettingsCardWrites(staged);
       
@@ -564,33 +561,38 @@ export function createSettingsCardStore(): SettingsCardStore {
       if (plan.kind === "invalid") return Promise.resolve();
       if (plan.writes.length === 0) return Promise.resolve();
       const writes = plan.writes;
+      const revision = bound.state.revision;
+      const ops: SettingsPathOpLike[] = writes.map((write) =>
+        write.kind === "set"
+          ? { op: "set", path: [write.field], value: write.value }
+          : { op: "unset", path: [write.field] },
+      );
 
       saving = true;
       failed = false;
       publish();
       return (async () => {
         try {
-          for (const write of writes) {
-            if (write.kind === "set") {
-              await bound.set?.(write.field, write.value);
-            } else {
-              await bound.unset?.(write.field);
-            }
+          
+          
+          const accepted = await bound.mutate(ops, revision);
+          if (!accepted) {
+            failed = true;
+            return;
           }
           
           
           
           
-          
-          const landed = bound.getSnapshot();
-          const section = asRecord(landed.value);
+          const landed = form === null ? null : form.state;
+          const section = asRecord(landed?.value);
           const mismatch = writes.some((write) => {
             if (write.kind === "set") {
               return section === null
                 ? false
                 : section[write.field] !== write.value;
             }
-            return carries(landed.user, write.field);
+            return carries(landed?.user, write.field);
           });
           if (mismatch) {
             failed = true;

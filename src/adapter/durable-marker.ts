@@ -1,4 +1,6 @@
 import type {
+  CompactionBoundary,
+  CompactionBoundaryStore,
   DurableWorkerMarker,
   DurabilityPort,
 } from "../core/durability.js";
@@ -28,6 +30,20 @@ export const MARKER_DOMAIN_NAME = "multitask_dispatcher";
 export const MARKER_TABLE_NAME = "worker_markers";
 
 export const INBOX_TABLE_NAME = "inbox_jobs";
+
+
+
+
+
+export const COMPACTION_BOUNDARY_TABLE_NAME = "compaction_boundaries";
+
+
+
+
+
+
+
+
 
 
 
@@ -170,6 +186,62 @@ const inboxValueSchema = {
 };
 
 
+
+
+
+
+function parseCompactionBoundary(value: unknown): CompactionBoundary {
+  if (typeof value !== "object" || value === null) {
+    throw new Error("compaction boundary must be an object");
+  }
+  const b = value as Record<string, unknown>;
+  if (typeof b.sessionId !== "string" || b.sessionId.length === 0) {
+    throw new Error("compaction boundary.sessionId must be a non-empty string");
+  }
+  if (typeof b.passSeq !== "number" || !Number.isInteger(b.passSeq) || b.passSeq < 0) {
+    throw new Error("compaction boundary.passSeq must be a non-negative integer");
+  }
+  if (b.status !== "applied") {
+    throw new Error("compaction boundary.status must be 'applied'");
+  }
+  if (b.layer !== "microcompact") {
+    throw new Error("compaction boundary.layer must be 'microcompact'");
+  }
+  if (b.trigger !== "ratio") {
+    throw new Error("compaction boundary.trigger must be 'ratio'");
+  }
+  for (const field of ["ratio", "keepNewest", "usedTokens", "windowTokens"]) {
+    if (typeof b[field] !== "number") {
+      throw new Error(`compaction boundary.${field} must be a number`);
+    }
+  }
+  for (const field of [
+    "thresholdTokens",
+    "boundarySeq",
+    "clearedCount",
+    "clearedChars",
+    "clearedBytes",
+    "freedTokens",
+    "updatedAtMs",
+  ]) {
+    if (typeof b[field] !== "number") {
+      throw new Error(`compaction boundary.${field} must be a number`);
+    }
+  }
+  for (const field of ["clearedSeqs", "replacementSeqs"]) {
+    const list = b[field];
+    if (!Array.isArray(list) || !list.every((seq) => typeof seq === "number")) {
+      throw new Error(`compaction boundary.${field} must be a number array`);
+    }
+  }
+  return value as CompactionBoundary;
+}
+
+const compactionBoundaryValueSchema = {
+  parse: parseCompactionBoundary,
+};
+
+
 export function markerDomainSpec(): unknown {
   return {
     name: MARKER_DOMAIN_NAME,
@@ -180,6 +252,9 @@ export function markerDomainSpec(): unknown {
       },
       [INBOX_TABLE_NAME]: {
         valueSchema: inboxValueSchema,
+      },
+      [COMPACTION_BOUNDARY_TABLE_NAME]: {
+        valueSchema: compactionBoundaryValueSchema,
       },
     },
   };
@@ -195,12 +270,15 @@ export interface InboxCheckpointStore {
 }
 
 
-export interface StorageDomainDurability extends DurabilityPort {
+export interface StorageDomainDurability
+  extends DurabilityPort,
+    CompactionBoundaryStore {
   
   readonly inbox: InboxCheckpointStore;
   
   dispose(): Promise<void>;
 }
+
 
 
 
@@ -237,6 +315,16 @@ export function createStorageDomainDurability(
     return ensureDomain().then(
       (domain) =>
         domain.table(INBOX_TABLE_NAME) as unknown as KvTableLike<InboxJobCheckpoint>,
+    );
+  }
+
+  function ensureBoundaryTable(): Promise<KvTableLike<CompactionBoundary>> {
+    
+    return ensureDomain().then(
+      (domain) =>
+        domain.table(
+          COMPACTION_BOUNDARY_TABLE_NAME,
+        ) as unknown as KvTableLike<CompactionBoundary>,
     );
   }
 
@@ -285,6 +373,23 @@ export function createStorageDomainDurability(
     async deleteWorkerMarker(workerId: string): Promise<void> {
       const table = await ensureTable();
       await table.delete(workerId);
+    },
+
+    
+    
+    
+    async writeCompactionBoundary(
+      boundary: CompactionBoundary,
+    ): Promise<void> {
+      const table = await ensureBoundaryTable();
+      await table.put(boundary.sessionId, boundary);
+    },
+
+    async readCompactionBoundary(
+      sessionId: string,
+    ): Promise<CompactionBoundary | undefined> {
+      const table = await ensureBoundaryTable();
+      return table.get(sessionId);
     },
 
     async dispose(): Promise<void> {

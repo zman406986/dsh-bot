@@ -53,26 +53,7 @@
 
 
 
-
-
-
-
-
-
-
-import type {
-  ClientSettingsScopeLike,
-  ClientSettingsScopeSnapshotLike,
-} from "./context.js";
 import type { ShellMirror } from "./shell-store.js";
-
-
-
-
-
-
-
-export const ONBOARDING_SETTINGS_KEY = "onboarding";
 
 
 
@@ -85,23 +66,6 @@ export function isOnboardingSeenRecord(value: unknown): boolean {
     return false;
   }
   return (value as { seen?: unknown }).seen === true;
-}
-
-
-
-
-
-
-
-export function onboardingSeenFromDocument(document: unknown): unknown {
-  if (
-    typeof document !== "object" ||
-    document === null ||
-    Array.isArray(document)
-  ) {
-    return undefined;
-  }
-  return (document as Record<string, unknown>)[ONBOARDING_SETTINGS_KEY];
 }
 
 
@@ -219,17 +183,16 @@ export interface OnboardingStore {
 
 
 
-  applyDocument(document: unknown): void;
+  applySeenValue(value: unknown): void;
   
 
 
 
 
 
-
   applySnapshot(
-    status: ClientSettingsScopeSnapshotLike["status"],
-    document: unknown,
+    status: "loading" | "ready" | "unavailable",
+    value: unknown,
   ): void;
   
   advance(): void;
@@ -278,13 +241,12 @@ export function createOnboardingStore(): OnboardingStore {
         listeners.delete(listener);
       };
     },
-    applyDocument(document) {
-      const next = onboardingSeenFromDocument(document);
-      if (Object.is(next, seenValue)) return; 
-      seenValue = next;
+    applySeenValue(value: unknown) {
+      if (Object.is(value, seenValue)) return; 
+      seenValue = value;
       publish(true);
     },
-    applySnapshot(status, document) {
+    applySnapshot(status, value) {
       if (status === "unavailable") {
         
         
@@ -295,7 +257,7 @@ export function createOnboardingStore(): OnboardingStore {
         publish(seenChanged || bufferingChanged);
         return;
       }
-      if (status === "loading" || document === undefined) {
+      if (status === "loading" || value === undefined) {
         
         
         
@@ -308,9 +270,8 @@ export function createOnboardingStore(): OnboardingStore {
       
       
       
-      const next = onboardingSeenFromDocument(document);
-      const seenChanged = !Object.is(next, seenValue);
-      seenValue = next;
+      const seenChanged = !Object.is(value, seenValue);
+      seenValue = value;
       const bufferingChanged = buffering;
       buffering = false;
       publish(seenChanged || bufferingChanged);
@@ -405,30 +366,4 @@ export function describeOnboardingPane(
     stepTotal: ONBOARDING_BEATS.length,
     activeDot: index,
   };
-}
-
-
-
-
-
-
-
-
-
-
-
-
-export function writeOnboardingSeenRecord(
-  scope: Pick<ClientSettingsScopeLike, "set"> | null | undefined,
-  onFailed: () => void,
-): void {
-  if (scope === null || scope === undefined) {
-    onFailed();
-    return;
-  }
-  if (typeof scope.set !== "function") {
-    onFailed();
-    return;
-  }
-  scope.set(ONBOARDING_SETTINGS_KEY, { seen: true }).catch(() => onFailed());
 }

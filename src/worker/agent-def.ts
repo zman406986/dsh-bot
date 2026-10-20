@@ -1,8 +1,24 @@
+import { REPLY_TO_DISPATCHER_TOOL } from "../core/tools.js";
 import { buildWorkerSystemPrompt } from "./prompt.js";
 import {
   buildWorkerToolFilter,
   type WorkerToolFilter,
 } from "./tool-barrier.js";
+
+
+
+
+
+
+
+
+
+
+
+
+export const WORKER_LOCAL_TOOL_NAMES = [REPLY_TO_DISPATCHER_TOOL] as const;
+
+
 
 
 
@@ -23,9 +39,9 @@ export interface WorkerAgentDef {
 
 
 
+
   resolveToolFilter(knownGlobalToolNames: ReadonlySet<string>): WorkerToolFilter;
   
-
 
 
 

@@ -15,6 +15,7 @@ import {
   workerSpawnMaxDepth,
   type WorkerAgentDef,
 } from "../worker/agent-def.js";
+import { applyWorkerComposition } from "../worker/preset.js";
 import { blocksToText, textBlocks, type ContentBlock } from "./content-blocks.js";
 import type { StorageDomainLike } from "./durable-marker.js";
 import { wakeUserMessage } from "./wake-copy.js";
@@ -45,45 +46,53 @@ export interface AgentLike {
 
 
 
-
-
-
   readonly ctx?: {
     readonly tools?: ToolsLike;
+    readonly systemPrompt?: SystemPromptLike;
   };
 }
 
-export interface ContinuableStartLike {
-  readonly childId: unknown;
-  readonly messageId?: unknown;
+
+export interface SystemPromptLike {
+  section(section: {
+    readonly name: string;
+    readonly order: number;
+    readonly text: string;
+    readonly interpolate?: boolean;
+  }): () => void;
+  getSectionOrder(name: string): number;
 }
 
-export interface ContinuableStartSpecLike {
+export interface ActivationLike {
+  readonly childId: unknown;
+  readonly messageId?: unknown;
+  readonly result?: Promise<unknown>;
+  
+  dispose(): Promise<void>;
+}
+
+export interface ActivationSpecLike {
   readonly provider: string;
   readonly label: string;
+  readonly childId?: unknown;
   readonly request: {
     readonly prompt: ContentBlock[];
     readonly parent: AgentLike;
-    readonly signal: AbortSignal;
     
-
 
 
 
 
 
     readonly maxDepth?: number;
-    readonly toolFilter?: unknown;
-    
-
-
-
-
-
-
-    readonly persona?: string;
   };
+  
+
+
+
   readonly signal: AbortSignal;
+  
+  readonly delivery: "parent" | "caller";
 }
 
 export interface JobSnapshotLike {
@@ -93,9 +102,8 @@ export interface JobSnapshotLike {
   readonly status: string;
   readonly startedAt: number;
   readonly finishedAt?: number;
-  readonly ownerSession?: unknown;
+  readonly owner?: unknown;
   readonly detail?: string;
-  readonly reported?: boolean;
 }
 
 
@@ -184,7 +192,7 @@ export interface AdapterContext {
 
   approval?: HostApprovalServiceLike;
   subagents: {
-    startContinuable(spec: ContinuableStartSpecLike): Promise<ContinuableStartLike>;
+    startActivation(spec: ActivationSpecLike): Promise<ActivationLike>;
     interrupt(targetSessionId: unknown, authority: unknown): void;
     sendMessage(
       sender: AgentLike,
@@ -197,7 +205,8 @@ export interface AdapterContext {
     get(id: unknown): AgentLike | undefined;
   };
   jobs: {
-    list(caller?: unknown): readonly JobSnapshotLike[];
+    
+    list(callerSessionId?: unknown): readonly JobSnapshotLike[];
   };
   storageDomain: StorageDomainLike;
   
@@ -215,8 +224,13 @@ export interface CordisDshHostOptions {
 
 
   composeWakeText?: (sessionId: string) => string | null;
-}
+  
 
+
+
+
+  workerLocalTools?: (workerSessionId: unknown) => readonly unknown[];
+}
 
 
 
@@ -240,7 +254,7 @@ export interface CordisDshHost extends DshHost {
 
   parentAgentOf(sessionId: string): AgentLike | undefined;
   
-  listLiveJobs(): readonly JobSnapshotLike[];
+  listLiveJobs(callerSessionId?: string): readonly JobSnapshotLike[];
   
   readonly markers: DurabilityPort | undefined;
   
@@ -496,6 +510,16 @@ export function createCordisDshHost(
   const workerAgentDef = options?.workerAgentDef;
   const markers = options?.markers;
   const composeWakeText = options?.composeWakeText;
+  const workerLocalTools = options?.workerLocalTools;
+
+  
+
+
+
+  function buildWorkerLocalTools(workerSessionId: unknown): readonly unknown[] {
+    if (workerLocalTools === undefined) return [];
+    return workerLocalTools(workerSessionId);
+  }
 
   
 
@@ -507,6 +531,20 @@ export function createCordisDshHost(
   const parents = new Map<string, AgentLike>();
   const workers = new Map<string, WorkerEntry>();
   const spawnControllers = new Map<string, AbortController>();
+  
+
+
+
+
+  const workerActivations = new Map<string, ActivationLike>();
+  
+
+
+
+
+
+
+  const pendingSpawns = new Map<string, number>();
   const settledCallbacks: Array<(event: SettledEvent) => void> = [];
   const stepBoundaryCallbacks: Array<(workerId: string) => void | Promise<void>> = [];
   const accessRequestCallbacks: Array<(event: AccessRequestEvent) => void> = [];
@@ -545,8 +583,7 @@ export function createCordisDshHost(
     return workers.has(agentSessionId) ? agentSessionId : undefined;
   }
 
-  const offSubagentEnd = ctx.on("subagent/end", (info: never) => {
-    const end = info as {
+  const offSubagentEnd = ctx.on("subagent/end", (info: never) => {    const end = info as {
       id: unknown;
       stopReason: string;
       lastAssistantMessage?: ContentBlock[];
@@ -603,6 +640,39 @@ export function createCordisDshHost(
     }
   });
 
+  
+
+
+
+
+
+
+
+
+  const offAgentCreated = ctx.on("agent/created", (payload: never) => {
+    if (workerAgentDef === undefined) return;
+    const record = payload as {
+      agent?: {
+        session?: { header?: { parentSession?: unknown }; id?: unknown };
+        ctx?: unknown;
+      };
+    };
+    const child = record.agent;
+    if (child === undefined) return;
+    const parentSessionId = String(child.session?.header?.parentSession ?? "");
+    if (parentSessionId === "") return;
+    if ((pendingSpawns.get(parentSessionId) ?? 0) === 0) return;
+    if (typeof child.ctx !== "object" || child.ctx === null) return;
+    applyWorkerComposition(
+      child.ctx as Parameters<typeof applyWorkerComposition>[0],
+      workerAgentDef,
+      child,
+      
+      
+      buildWorkerLocalTools(child.session?.id),
+    );
+  });
+
   const host: CordisDshHost = {
     bindParent(agent: AgentLike, sessionId: string): void {
       parents.set(sessionId, agent);
@@ -628,9 +698,9 @@ export function createCordisDshHost(
       return markers;
     },
 
-    listLiveJobs(): readonly JobSnapshotLike[] {
+    listLiveJobs(callerSessionId?: string): readonly JobSnapshotLike[] {
       try {
-        return ctx.jobs.list() ?? [];
+        return ctx.jobs.list(callerSessionId) ?? [];
       } catch {
         return [];
       }
@@ -742,13 +812,6 @@ export function createCordisDshHost(
       
       
       
-      const persona = workerAgentDef?.persona;
-      
-      const toolFilter =
-        workerAgentDef === undefined
-          ? undefined
-          : workerAgentDef.resolveToolFilter(listGlobalToolNames(ctx));
-      
       
       
       
@@ -767,33 +830,40 @@ export function createCordisDshHost(
         parentDelegationDepth,
         workerAgentDef?.maxDepth ?? WORKER_MAX_DEPTH,
       );
-      const request: ContinuableStartSpecLike["request"] = {
+      const request: ActivationSpecLike["request"] = {
         prompt: textBlocks(prompt),
         parent,
-        signal: controller.signal,
         
         maxDepth,
       };
-      if (persona !== undefined && persona.length > 0) {
-        (request as { persona?: string }).persona = persona;
+      
+      
+      pendingSpawns.set(
+        opts.parentSessionId,
+        (pendingSpawns.get(opts.parentSessionId) ?? 0) + 1,
+      );
+      let activation: ActivationLike;
+      try {
+        activation = await ctx.subagents.startActivation({
+          provider: SPAWN_PROVIDER,
+          label: opts.title,
+          request,
+          signal: controller.signal,
+          delivery: "parent",
+        });
+      } finally {
+        const remaining = (pendingSpawns.get(opts.parentSessionId) ?? 1) - 1;
+        if (remaining <= 0) pendingSpawns.delete(opts.parentSessionId);
+        else pendingSpawns.set(opts.parentSessionId, remaining);
       }
       
-      if (toolFilter !== undefined && toolFilter.deny.length > 0) {
-        (request as { toolFilter?: unknown }).toolFilter = { deny: toolFilter.deny };
-      }
-      const started = await ctx.subagents.startContinuable({
-        provider: SPAWN_PROVIDER,
-        label: opts.title,
-        request,
-        signal: controller.signal,
-      });
-      
-      const workerId = String(started.childId);
+      const workerId = String(activation.childId);
       workers.set(workerId, {
         parentSessionId: opts.parentSessionId,
         agentSessionId: workerId,
       });
       spawnControllers.set(workerId, controller);
+      workerActivations.set(workerId, activation);
       return workerId;
     },
 
@@ -867,10 +937,17 @@ export function createCordisDshHost(
     dispose(): void {
       offSubagentEnd();
       offSessionEvent();
+      offAgentCreated();
+      pendingSpawns.clear();
+      
+      
       for (const controller of spawnControllers.values()) {
         controller.abort();
       }
       spawnControllers.clear();
+      const activations = [...workerActivations.values()];
+      workerActivations.clear();
+      void Promise.allSettled(activations.map((a) => a.dispose()));
       workers.clear();
       activityRing.clearAll();
       settledWorkerIds.clear();

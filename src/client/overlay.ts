@@ -27,15 +27,7 @@
 
 
 
-
-
-
-
 export const SHELL_OVERLAY_SLOT = "shell.overlay";
-
-
-
-
 
 
 
@@ -43,22 +35,6 @@ export const SHELL_OVERLAY_SLOT = "shell.overlay";
 
 export const ROSTER_ENTRY_ID = "multitask-dispatcher-roster";
 
-
-
-
-
-
-
-export const LAUNCHER_ENTRY_ID = "multitask-dispatcher-launcher";
-
-
-
-
-
-
-
-
-export const LAUNCHER_OVERLAY_ORDER = -10;
 
 
 
@@ -88,25 +64,6 @@ export function rosterOverlayRegistration(): SlotRegistrationOptions {
     name: SHELL_OVERLAY_SLOT,
     id: ROSTER_ENTRY_ID,
     order: ROSTER_OVERLAY_ORDER,
-    locale: LOCALE_NAMESPACE,
-  };
-}
-
-
-
-
-
-
-
-
-
-
-
-export function launcherOverlayRegistration(): SlotRegistrationOptions {
-  return {
-    name: SHELL_OVERLAY_SLOT,
-    id: LAUNCHER_ENTRY_ID,
-    order: LAUNCHER_OVERLAY_ORDER,
     locale: LOCALE_NAMESPACE,
   };
 }
@@ -248,6 +205,10 @@ export const localeDictionary: LocaleDictionary = {
       "Inbox rescan interval (ms)",
     "settings.card.field.inboxRescanIntervalMs.hint":
       "How often the inbox directory is re-scanned as a safety net. Minimum 1000; leave empty to use the default.",
+    "settings.card.field.microcompactEnabled.label":
+      "Microcompact old tool results",
+    "settings.card.field.microcompactEnabled.hint":
+      "When on, older tool output is emptied once a chat fills past a fixed share of the model window, keeping the newest few. This rewrites history, so the provider's prompt cache restarts from the oldest cleared entry.",
     
     
     
@@ -341,44 +302,8 @@ export const localeDictionary: LocaleDictionary = {
     
     
     
-    
-    
-    
-    
-    
-    
-    
-    
-    "launcher.capsule.aria":
-      "{dispatchers} dispatchers, {workers} workers running",
-    "launcher.window.close": "Close the dispatcher window",
-    
-    
-    "launcher.window.maximize": "Maximize the dispatcher window",
-    "launcher.window.restore": "Restore the dispatcher window",
-    "launcher.window.failed":
-      "The dispatcher window hit an error and its content stopped rendering. Close it here and reopen it from the Dispatchers button.",
-    
-    
-    
-    
-    
-    
-    "shell.add.label": "Add dispatcher session",
-    "shell.add.empty":
-      "No session is available to activate. Create the chat in dsh first, then add it here.",
-    "shell.row.delete": "Delete dispatcher session",
-    "shell.row.delete-confirm": "Confirm delete",
-    "shell.row.delete-title":
-      "Deactivates the dispatcher in this chat — the chat itself is not deleted. Run /dispatcher-start there to activate it again.",
-    
-    
-    
-    
-    "shell.row.close": "Close dispatcher",
-    "shell.row.close-confirm": "Confirm close",
-    "shell.row.close-title":
-      "Deactivates the dispatcher in this chat — the chat itself stays. Run /dispatcher-start there to activate it again.",
+    "indicator.dispatcher": "Dispatcher session",
+    "indicator.worker": "Worker session",
   },
   zh: {
     "roster.title": "工作者",
@@ -452,6 +377,9 @@ export const localeDictionary: LocaleDictionary = {
     "settings.card.field.inboxRescanIntervalMs.label": "收件箱重扫间隔（毫秒）",
     "settings.card.field.inboxRescanIntervalMs.hint":
       "作为兜底，重新扫描收件箱目录的间隔。最小 1000；留空以使用默认值。",
+    "settings.card.field.microcompactEnabled.label": "微压缩旧工具结果",
+    "settings.card.field.microcompactEnabled.hint":
+      "开启后，当会话占用超过模型窗口的固定比例时，清空较早的工具输出，只保留最新的若干条。这会改写历史，因此从最早被清空的位置起，提供方的提示缓存会重新开始。",
     
     
     
@@ -527,38 +455,8 @@ export const localeDictionary: LocaleDictionary = {
     "shell.approval.submitted": "答复已提交——待调度器确认后此卡片会更新。",
     "shell.dispatch.gating": "审批门",
     
-    
-    
-    
-    
-    
-    
-    
-    "launcher.capsule.aria":
-      "{dispatchers} 个调度会话，{workers} 个工作者进行中",
-    "launcher.window.close": "关闭调度窗口",
-    
-    
-    "launcher.window.maximize": "最大化调度窗口",
-    "launcher.window.restore": "还原调度窗口",
-    "launcher.window.failed":
-      "调度窗口遇到错误，内容已停止渲染。请在此关闭它，再通过“调度台”按钮重新打开。",
-    
-    
-    
-    
-    "shell.add.label": "添加调度会话",
-    "shell.add.empty": "没有可激活的会话。请先在 dsh 中创建聊天，再在这里添加。",
-    "shell.row.delete": "删除调度会话",
-    "shell.row.delete-confirm": "确认删除",
-    "shell.row.delete-title":
-      "停用该聊天中的调度器——聊天本身不会被删除。在该聊天中运行 /dispatcher-start 可重新激活。",
-    
-    
-    "shell.row.close": "关闭调度会话",
-    "shell.row.close-confirm": "确认关闭",
-    "shell.row.close-title":
-      "停用该聊天中的调度器——聊天本身保留。在该聊天中运行 /dispatcher-start 可重新激活。",
+    "indicator.dispatcher": "调度会话",
+    "indicator.worker": "工作者会话",
   },
 };
 

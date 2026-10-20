@@ -23,6 +23,14 @@ import {
   TOOL_DESCRIPTIONS,
 } from "./policy/prompts.js";
 import {
+  isWorkerReplyStatus,
+  workerReplySenderLabel,
+  type PeerEnvelope,
+  type PeerSendAck,
+  type WorkerReplyOrigin,
+  type WorkerReplyStatus,
+} from "./peer-types.js";
+import {
   formatCheckSummary,
   formatPeerSendAck,
   formatPeerSendRefusal,
@@ -242,6 +250,318 @@ export const SEND_PEER_TEXT_MAX_CHARS = 8000;
 
 
 export const PEER_DIRECT_CONVERSATION_ID = "direct";
+
+
+
+
+
+
+
+
+
+
+
+
+export const REPLY_TO_DISPATCHER_TOOL = "reply_to_dispatcher";
+
+
+
+
+
+
+
+
+
+
+export const WORKER_REPLY_TEXT_MAX_CHARS = SEND_PEER_TEXT_MAX_CHARS;
+
+
+export const WORKER_REPLY_STATUSES: readonly WorkerReplyStatus[] = [
+  "progress",
+  "blocked",
+  "note",
+];
+
+
+
+
+
+
+export const WORKER_REPLY_RATE_LIMIT = 8;
+export const WORKER_REPLY_RATE_WINDOW_MS = 60_000;
+
+
+export const REPLY_TO_DISPATCHER_TOOL_DESCRIPTION = [
+  "Report something to the dispatcher that spawned you without ending your turn.",
+  "Use it when the parent should know about a finding, a changed assumption, or a blocker before you finish.",
+  "It reaches only your parent dispatcher — never the user and never another worker.",
+  "It does not finish the task: keep working, and still end with your final answer.",
+  "text is capped at 8000 characters; status is one of progress, blocked, note.",
+].join(" ");
+
+
+export interface WorkerToolDef {
+  readonly name: string;
+  readonly description: string;
+  readonly parameters: ToolParameterNode;
+  readonly execute: (
+    args: Record<string, unknown>,
+    exec?: unknown,
+  ) => Promise<unknown>;
+}
+
+
+export interface WorkerReplyToolResult {
+  readonly ok: boolean;
+  readonly summary: string;
+  readonly message_id?: string;
+  readonly status?: WorkerReplyStatus;
+}
+
+export interface WorkerReplyToolDeps {
+  
+
+
+
+
+  readonly multitask: Pick<Multitask, "getWorker" | "sendPeer">;
+  
+
+
+
+
+  readonly resolveWorkerId: (exec: unknown) => string | null;
+  
+  readonly newMessageId?: () => string;
+  readonly now?: () => number;
+}
+
+
+
+
+
+
+
+
+export function createWorkerReplyTool(
+  deps: WorkerReplyToolDeps,
+): WorkerToolDef {
+  const now = deps.now ?? (() => Date.now());
+  const newMessageId =
+    deps.newMessageId ?? (() => `worker-reply-${crypto.randomUUID()}`);
+  
+  const acceptedAt = new Map<string, number[]>();
+
+  function refuse(summary: string): WorkerReplyToolResult {
+    return { ok: false, summary };
+  }
+
+  return {
+    name: REPLY_TO_DISPATCHER_TOOL,
+    description: REPLY_TO_DISPATCHER_TOOL_DESCRIPTION,
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        text: {
+          type: "string",
+          required: true,
+          description:
+            "The update itself. Short and concrete: what changed, what you found, or what blocks you.",
+        },
+        status: {
+          type: "string",
+          required: false,
+          enum: [...WORKER_REPLY_STATUSES],
+          description:
+            "Optional status word: progress, blocked, or note. It is metadata, not a completion signal.",
+        },
+      },
+    },
+
+    async execute(
+      args: Record<string, unknown>,
+      exec?: unknown,
+    ): Promise<WorkerReplyToolResult> {
+      const workerId = deps.resolveWorkerId(exec);
+      if (workerId === null) {
+        return refuse(
+          "reply_to_dispatcher is only available to workers; no reply was sent.",
+        );
+      }
+      const record = deps.multitask.getWorker(workerId);
+      if (record === undefined) {
+        return refuse(
+          "reply_to_dispatcher is only available to workers; no reply was sent.",
+        );
+      }
+
+      const textRaw = args.text;
+      if (typeof textRaw !== "string") {
+        return refuse("text is required and must be a non-empty string.");
+      }
+      const text = textRaw.trim();
+      if (text.length === 0) {
+        return refuse("text is required and must be a non-empty string.");
+      }
+      if (text.length > WORKER_REPLY_TEXT_MAX_CHARS) {
+        return refuse(
+          `text is ${text.length} characters; a mid-task reply is capped at ` +
+            `${WORKER_REPLY_TEXT_MAX_CHARS} — shorten it and try again.`,
+        );
+      }
+
+      const statusRaw = args.status;
+      let status: WorkerReplyStatus | undefined;
+      if (statusRaw !== undefined && statusRaw !== null) {
+        if (!isWorkerReplyStatus(statusRaw)) {
+          return refuse(
+            `status must be one of ${WORKER_REPLY_STATUSES.join(", ")} when provided.`,
+          );
+        }
+        status = statusRaw;
+      }
+
+      const at = now();
+      const recent = (acceptedAt.get(workerId) ?? []).filter(
+        (accepted) => at - accepted < WORKER_REPLY_RATE_WINDOW_MS,
+      );
+      if (recent.length >= WORKER_REPLY_RATE_LIMIT) {
+        acceptedAt.set(workerId, recent);
+        return refuse(
+          `rate limit reached: at most ${WORKER_REPLY_RATE_LIMIT} replies per ` +
+            `${WORKER_REPLY_RATE_WINDOW_MS / 1000} seconds. Nothing was sent; ` +
+            `batch your next update.`,
+        );
+      }
+
+      const origin: WorkerReplyOrigin = {
+        kind: "worker-reply",
+        workerId,
+        ...(status !== undefined ? { status } : {}),
+      };
+      const envelope: PeerEnvelope = {
+        messageId: newMessageId(),
+        fromAgentId: workerId,
+        fromName: workerReplySenderLabel(record.title, status),
+        to: { kind: "agent", agentId: record.parentSessionId },
+        conversationId: PEER_DIRECT_CONVERSATION_ID,
+        text,
+        
+        
+        priority: false,
+        createdAtMs: at,
+        origin,
+      };
+
+      const ack: PeerSendAck = deps.multitask.sendPeer(
+        record.parentSessionId,
+        envelope,
+      );
+      if (!ack.ok) {
+        return refuse(
+          `the reply was not delivered (${ack.reason}): ${ack.detail}`,
+        );
+      }
+
+      recent.push(at);
+      acceptedAt.set(workerId, recent);
+      return {
+        ok: true,
+        message_id: ack.messageId,
+        ...(status !== undefined ? { status } : {}),
+        summary:
+          "Reply sent to your dispatcher. Keep working — this did not end your turn; " +
+          "your final answer is still required.",
+      };
+    },
+  };
+}
+
+
+
+
+
+
+
+export interface RegisterableWorkerTool {
+  readonly name: string;
+  readonly description: string;
+  readonly parameters: unknown;
+  readonly output: {
+    readonly schema: unknown;
+    readonly render: (
+      args: unknown,
+      value: unknown,
+    ) => Array<{ readonly type: string; readonly text?: string }>;
+  };
+  readonly execute: (args: unknown, exec?: unknown) => Promise<unknown>;
+}
+
+
+export function toRegisterableWorkerTool(
+  def: WorkerToolDef,
+): RegisterableWorkerTool {
+  return {
+    name: def.name,
+    description: def.description,
+    
+    
+    parameters: toToolParametersSchema(def.parameters),
+    output: {
+      schema: { type: "object" },
+      render: (_args, value) => {
+        const record = value as { summary?: unknown } | null | undefined;
+        return [
+          {
+            type: "text",
+            text:
+              record != null && typeof record.summary === "string"
+                ? record.summary
+                : "",
+          },
+        ];
+      },
+    },
+    execute(args: unknown, exec?: unknown): Promise<unknown> {
+      const record =
+        args !== null && typeof args === "object"
+          ? (args as Record<string, unknown>)
+          : {};
+      return def.execute(record, exec);
+    },
+  };
+}
+
+
+export interface WorkerToolSurface {
+  register(definition: unknown): () => void;
+}
+
+
+
+
+
+
+export function createWorkerLocalToolDefs(
+  deps: WorkerReplyToolDeps,
+): readonly RegisterableWorkerTool[] {
+  return [toRegisterableWorkerTool(createWorkerReplyTool(deps))];
+}
+
+
+
+
+
+
+
+
+export function registerWorkerLocalTools(
+  surface: WorkerToolSurface,
+  deps: WorkerReplyToolDeps,
+): Array<() => void> {
+  return [surface.register(toRegisterableWorkerTool(createWorkerReplyTool(deps)))];
+}
 
 
 

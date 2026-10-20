@@ -91,26 +91,6 @@ export const DISPATCHER_RESOLVE_LINE = "/dispatcher-resolve";
 
 
 
-export const DISPATCHER_START_LINE = "/dispatcher-start";
-
-
-
-
-
-
-
-
-
-
-export const DISPATCHER_STOP_LINE = "/dispatcher-stop";
-
-
-
-
-
-
-
-
 export function steerCommandPrefill(workerId: string): string {
   return `${DISPATCHER_STEER_LINE} ${workerId} `;
 }

@@ -14,6 +14,38 @@
 export type PeerTarget = { readonly kind: "agent"; readonly agentId: string };
 
 
+
+
+
+
+
+export type WorkerReplyStatus = "progress" | "blocked" | "note";
+
+
+export function isWorkerReplyStatus(
+  value: unknown,
+): value is WorkerReplyStatus {
+  return value === "progress" || value === "blocked" || value === "note";
+}
+
+
+
+
+
+
+
+
+
+
+
+
+export interface WorkerReplyOrigin {
+  readonly kind: "worker-reply";
+  readonly workerId: string;
+  readonly status?: WorkerReplyStatus;
+}
+
+
 export interface PeerEnvelope {
   
   readonly messageId: string;
@@ -37,6 +69,13 @@ export interface PeerEnvelope {
 
   readonly priority: boolean;
   readonly createdAtMs: number;
+  
+
+
+
+
+
+  readonly origin?: WorkerReplyOrigin;
 }
 
 
@@ -78,6 +117,33 @@ export interface PeerNotice {
   readonly text: string;
   readonly priority: boolean;
   readonly createdAtMs: number;
+  
+  readonly origin?: WorkerReplyOrigin;
+}
+
+
+
+
+
+export function isWorkerReply(notice: PeerNotice): boolean {
+  return notice.origin?.kind === "worker-reply";
+}
+
+
+
+
+
+
+
+
+export function workerReplySenderLabel(
+  workerTitle: string,
+  status: WorkerReplyStatus | undefined,
+): string {
+  const title = workerTitle.length > 0 ? workerTitle : "worker";
+  return status === undefined
+    ? `worker reply — ${title}`
+    : `worker reply (${status}) — ${title}`;
 }
 
 
@@ -108,6 +174,7 @@ export function toPeerNotice(
     text: envelope.text,
     priority,
     createdAtMs: envelope.createdAtMs,
+    ...(envelope.origin !== undefined ? { origin: envelope.origin } : {}),
   };
 }
 
@@ -127,7 +194,18 @@ export function samePeerPayload(
     a.text === b.text &&
     a.priority === b.priority &&
     targetsEqual(a.to, b.to) &&
-    imageRefsEqual(a.imageRefs, b.imageRefs)
+    imageRefsEqual(a.imageRefs, b.imageRefs) &&
+    originsEqual(a.origin, b.origin)
+  );
+}
+
+function originsEqual(
+  a: WorkerReplyOrigin | undefined,
+  b: WorkerReplyOrigin | undefined,
+): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  return (
+    a.kind === b.kind && a.workerId === b.workerId && a.status === b.status
   );
 }
 

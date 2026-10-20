@@ -51,61 +51,15 @@
 
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 import { createElement } from "react";
 import type { JSX } from "react";
-import type {
-  ClientContext,
-  ClientSettingsScopeLike,
-} from "./context.js";
+import type { ClientContext } from "./context.js";
 import {
   LOCALE_NAMESPACE,
-  SHELL_OVERLAY_SLOT,
-  launcherOverlayRegistration,
   localeDictionary,
 } from "./overlay.js";
-import { createDispatcherShell, type ShellHosts } from "./shell.js";
 import {
   bindCommandTransport,
-  DISPATCHER_START_LINE,
-  DISPATCHER_STOP_LINE,
   submitAccessResolve,
   tryPrefillSteer,
   type SteerPrefillOutcome,
@@ -118,7 +72,7 @@ import {
   toolviewRegistration,
 } from "./toolviews.js";
 import {
-  SETTINGS_PLUGIN_ITEM_SLOT,
+  PLUGINS_ROW_CONFIG_SLOT,
   createSettingsCardStore,
   settingsCardRegistration,
   type SettingsCardStore,
@@ -129,6 +83,7 @@ import {
   shellSeatHostsPanel,
   shellSeatPanelState,
 } from "./shell-mount.js";
+import type { ShellHosts } from "./shell.js";
 import {
   createDispatcherShellStore,
   type DispatcherShellStore,
@@ -161,43 +116,14 @@ import {
 } from "./conversation.js";
 import {
   createOnboardingStore,
-  writeOnboardingSeenRecord,
   type OnboardingStore,
 } from "./onboarding.js";
 import { createOnboardingPane } from "./onboarding-pane.js";
-import { createFloatingWindowStore } from "./floating-window-store.js";
 import {
-  createLauncherChip,
-  disposeWindowLayer,
-} from "./floating-window.js";
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+  createSessionKindGlyph,
+  workerGlyphRegistration,
+  dispatcherGlyphRegistration,
+} from "./session-kind.js";
 
 
 
@@ -216,11 +142,9 @@ export const inject: readonly string[] = [
   "locale",
   "sessions",
   "remote",
-  
-  
-  
-  "remote.commands",
   "conversation",
+  "remote.commands",
+  "configForms",
 ];
 
 
@@ -235,8 +159,6 @@ export function apply(ctx: ClientContext): void {
     createSettingsCardStore(),
   );
 }
-
-
 
 
 
@@ -277,9 +199,6 @@ export interface ClientModuleComposition {
 
 
 
-
-
-
 export function applyClientModule(
   ctx: ClientContext,
   store: RosterStore,
@@ -299,129 +218,20 @@ export function applyClientModule(
   
   
   
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
   const approvalFeed = createApprovalRelayFeed();
   
 
 
 
 
-
-
-
-
-
   const mirrorsFeed = createShellMirrorFeed();
   
-
-
-
-
-
   const mounts: ShellPageMount[] = [];
-  
-
-
-
-
-  let seenScope: ClientSettingsScopeLike | null = null;
-  ctx.effect(() => {
-    let disposeWatch: (() => void) | undefined;
-    if (typeof ctx.inject !== "function") {
-      store.set({ kind: "channel-missing" });
-      card.attachUnavailable();
-      return () => {};
-    }
-    ctx.inject(["settingsScope"], (child) => {
-      const binder = child.settingsScope;
-      if (binder === undefined || typeof binder.bind !== "function") {
-        store.set({ kind: "channel-missing" });
-        card.attachUnavailable();
-        return;
-      }
-      const scope = binder.bind({ namespace: LOCALE_NAMESPACE });
-      seenScope = scope;
-      card.attach(scope);
-      const readSnapshot = () => {
-        const snapshot = scope.getSnapshot();
-        if (snapshot.status === "unavailable") {
-          
-          
-          store.set({ kind: "channel-missing" });
-          
-          
-          onboarding.applySnapshot("unavailable", undefined);
-          return;
-        }
-        
-        
-        
-        
-        
-        
-        
-        onboarding.applySnapshot(snapshot.status, snapshot.value);
-        
-        
-        
-        if (snapshot.value === undefined) return;
-        store.applyChannelValue(snapshot.value);
-        approvalFeed.applyChannelValue(snapshot.value);
-        
-        
-        
-        mirrorsFeed.applyChannelValue(snapshot.value);
-      };
-      disposeWatch = scope.subscribe(readSnapshot);
-      
-      
-      
-      readSnapshot();
-    });
-    return () => {
-      if (disposeWatch !== undefined) disposeWatch();
-      seenScope = null;
-      card.detach();
-    };
-  }, "multitask-dispatcher: roster settings watch");
 
   
   
   
   
-  
-  
-  
-  
-  
-  const writeOnboardingSeen = (): void => {
-    writeOnboardingSeenRecord(seenScope, () => onboarding.markSaveFailed());
-  };
 
   
   
@@ -467,9 +277,7 @@ export function applyClientModule(
   
   
   
-  
-  
-  ctx.slots.inject(SETTINGS_PLUGIN_ITEM_SLOT, () => {
+  ctx.slots.inject(PLUGINS_ROW_CONFIG_SLOT, () => {
     const t = ctx.locale.bind(LOCALE_NAMESPACE);
     return ctx.slots.register(
       settingsCardRegistration(),
@@ -495,56 +303,31 @@ export function applyClientModule(
   
   
   
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  const floatingWindow = createFloatingWindowStore();
-  ctx.effect(
-    () => () => disposeWindowLayer(),
-    "multitask-dispatcher: floating window layer",
+  ctx.slots.inject(
+    workerGlyphRegistration().name,
+    () => {
+      const t = ctx.locale.bind(LOCALE_NAMESPACE);
+      return ctx.slots.register(
+        workerGlyphRegistration(),
+        createSessionKindGlyph("worker", t),
+      );
+    },
   );
-  ctx.slots.inject(SHELL_OVERLAY_SLOT, () => {
-    const t = ctx.locale.bind(LOCALE_NAMESPACE);
-    const mount = mountShellPage(ctx, {
-      store: onboarding,
-      onSeen: writeOnboardingSeen,
-      approvalsFeed: approvalFeed,
-      mirrorsFeed: mirrorsFeed,
-    });
-    mounts.push(mount);
-    return ctx.slots.register(
-      launcherOverlayRegistration(),
-      createLauncherChip(
-        t,
-        floatingWindow,
-        mount.store,
-        createElement(createDispatcherShell(t, mount.store, mount.hosts)),
-      ),
-    );
-  });
 
+  ctx.slots.inject(
+    dispatcherGlyphRegistration().name,
+    () => {
+      const t = ctx.locale.bind(LOCALE_NAMESPACE);
+      return ctx.slots.register(
+        dispatcherGlyphRegistration(),
+        createSessionKindGlyph("dispatcher", t),
+      );
+    },
+  );
+
+  
+  
+  
   
   
   
@@ -572,7 +355,6 @@ export function applyClientModule(
 
   return { approvalsFeed: approvalFeed, mirrorsFeed, mounts };
 }
-
 
 
 
@@ -826,31 +608,6 @@ export function mountShellPage(
       ? createElement(seatPanel)
       : null;
 
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  const reportCommandFailure = (
-    line: string,
-    sessionId: string,
-    outcome: unknown,
-  ): void => {
-    const kind =
-      typeof outcome === "object" && outcome !== null
-        ? (outcome as { readonly kind?: unknown }).kind
-        : undefined;
-    if (kind === "executed") return;
-    console.warn(
-      `[multitask-dispatcher] "${line}" in session ${sessionId} did not reach the host command channel`,
-      outcome,
-    );
-  };
-
   const hosts: ShellHosts = {
     
     
@@ -876,65 +633,6 @@ export function mountShellPage(
     
     
     onboarding: onboardingPane,
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    onAddDispatcherSession: (sessionId) => {
-      void sendTransport
-        .sendCommand(sessionId, DISPATCHER_START_LINE)
-        .then((result) =>
-          reportCommandFailure(DISPATCHER_START_LINE, sessionId, result),
-        )
-        .catch((error: unknown) =>
-          reportCommandFailure(DISPATCHER_START_LINE, sessionId, error),
-        );
-    },
-    onDeleteDispatcherSession: (sessionId) => {
-      void sendTransport
-        .sendCommand(sessionId, DISPATCHER_STOP_LINE)
-        .then((result) =>
-          reportCommandFailure(DISPATCHER_STOP_LINE, sessionId, result),
-        )
-        .catch((error: unknown) =>
-          reportCommandFailure(DISPATCHER_STOP_LINE, sessionId, error),
-        );
-    },
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    onCloseDispatcherSession: (sessionId) => {
-      void sendTransport
-        .sendCommand(sessionId, DISPATCHER_STOP_LINE)
-        .then((result) =>
-          reportCommandFailure(DISPATCHER_STOP_LINE, sessionId, result),
-        )
-        .catch((error: unknown) =>
-          reportCommandFailure(DISPATCHER_STOP_LINE, sessionId, error),
-        );
-    },
   };
 
   return { store, seat, conversation, approvals: approvalsStore, hosts };

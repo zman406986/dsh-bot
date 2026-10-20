@@ -7,7 +7,7 @@
 
 import type { AccessNotice, AccessRequestNotice } from "../access-types.js";
 import { peerTargetLabel, type PeerNotice } from "../peer-types.js";
-import { formatWakeReportBody } from "../report-clamp.js";
+import { clampActivity, formatWakeReportBody, TOOL_RESULT_SUMMARY_MAX_ROWS } from "../report-clamp.js";
 import type { TodoItem } from "../todo-reconciler.js";
 import type { TerminalWorkerStatus } from "../types.js";
 import type { SettledWorkerNotice } from "../wake-bus.js";
@@ -19,6 +19,8 @@ import {
   buildStandingRulesBlock,
   buildWakeInstructionsBlock,
   EMPTY_LEDGER_LINE,
+  PEER_ROSTER_INTRO,
+  PEER_ROSTER_SECTION_HEADING,
   PEER_WAKE_SECTION_HEADINGS,
 } from "./prompts.js";
 
@@ -57,17 +59,295 @@ export function formatLedgerLine(todo: TodoItem): string {
 
 
 
-export function assembleTurnReminder(todos: readonly TodoItem[]): string {
+
+
+
+
+
+
+
+export function assembleTurnReminder(
+  todos: readonly TodoItem[],
+  peers?: PeerRosterSnapshot | null,
+): string {
   const ledgerLines =
     todos.length === 0
       ? [`- ${EMPTY_LEDGER_LINE}`]
       : todos.map(formatLedgerLine);
-  return [
+  const sections: string[] = [
     "## Ledger",
     ...ledgerLines,
     "",
     buildStandingRulesBlock(),
-  ].join("\n");
+  ];
+  const roster = renderPeerRoster(peers);
+  if (roster !== null) {
+    sections.push("");
+    sections.push(roster);
+  }
+  return sections.join("\n");
+}
+
+
+
+
+
+
+
+
+export type PeerLiveness = "working" | "waiting" | "approval" | "idle";
+
+
+export const PEER_LIVENESS_STATES: readonly PeerLiveness[] = [
+  "working",
+  "waiting",
+  "approval",
+  "idle",
+];
+
+const PEER_LIVENESS_SET: ReadonlySet<string> = new Set(PEER_LIVENESS_STATES);
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export interface PeerLivenessFacts {
+  readonly busy: boolean;
+  readonly pendingApproval: boolean;
+  readonly queuedWake: boolean;
+}
+
+
+
+
+
+
+export function derivePeerLiveness(facts: PeerLivenessFacts): PeerLiveness {
+  if (facts.pendingApproval) return "approval";
+  if (facts.busy) return "working";
+  if (facts.queuedWake) return "waiting";
+  return "idle";
+}
+
+
+
+
+
+
+
+
+
+
+
+
+export interface PeerRosterEntry {
+  readonly sessionId: string;
+  readonly label?: string | null;
+  readonly title?: string | null;
+  readonly liveness?: string | null;
+  readonly activity?: string | null;
+  readonly currentTool?: string | null;
+  readonly currentTarget?: string | null;
+}
+
+
+
+
+
+
+
+
+export interface PeerRosterSnapshot {
+  readonly peers: readonly PeerRosterEntry[];
+  readonly selfSessionId?: string | null;
+}
+
+
+
+
+
+
+
+export const PEER_ROSTER_MAX_ROWS = TOOL_RESULT_SUMMARY_MAX_ROWS;
+
+
+function oneLineText(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const text = value.replace(/\s+/g, " ").trim();
+  return text.length === 0 ? null : text;
+}
+
+
+function peerDisplayName(entry: PeerRosterEntry): string | null {
+  return oneLineText(entry.label) ?? oneLineText(entry.title);
+}
+
+
+function normalizePeerLiveness(
+  value: string | null | undefined,
+): PeerLiveness | "unknown" {
+  return typeof value === "string" && PEER_LIVENESS_SET.has(value)
+    ? (value as PeerLiveness)
+    : "unknown";
+}
+
+
+
+
+
+
+function peerActivityPhrase(entry: PeerRosterEntry): string | null {
+  const activity = oneLineText(entry.activity);
+  if (activity !== null) return clampActivity(activity);
+  const tool = oneLineText(entry.currentTool);
+  if (tool === null) return null;
+  const target = oneLineText(entry.currentTarget);
+  return clampActivity(
+    target === null ? `using ${tool}` : `using ${tool} on ${target}`,
+  );
+}
+
+
+
+
+
+
+export interface PeerRosterCandidate {
+  readonly sessionId: string;
+  readonly label?: string | null;
+  readonly title?: string | null;
+  readonly busy?: boolean;
+  readonly pendingApproval?: boolean;
+  readonly queuedWake?: boolean;
+  readonly activity?: string | null;
+  readonly currentTool?: string | null;
+  readonly currentTarget?: string | null;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+export function buildPeerRosterSnapshot(
+  selfSessionId: string | null,
+  candidates: readonly PeerRosterCandidate[],
+): PeerRosterSnapshot {
+  const peers: PeerRosterEntry[] = candidates.map((candidate) => ({
+    sessionId: candidate.sessionId,
+    label: candidate.label ?? null,
+    title: candidate.title ?? null,
+    liveness: derivePeerLiveness({
+      busy: candidate.busy === true,
+      pendingApproval: candidate.pendingApproval === true,
+      queuedWake: candidate.queuedWake === true,
+    }),
+    activity: candidate.activity ?? null,
+    currentTool: candidate.currentTool ?? null,
+    currentTarget: candidate.currentTarget ?? null,
+  }));
+  return { peers, selfSessionId };
+}
+
+
+
+
+
+
+
+
+export function appendPeerRosterTail(
+  text: string,
+  snapshot?: PeerRosterSnapshot | null,
+): string {
+  const roster = renderPeerRoster(snapshot);
+  return roster === null ? text : `${text}\n\n${roster}`;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export function renderPeerRoster(
+  snapshot: PeerRosterSnapshot | null | undefined,
+): string | null {
+  if (snapshot === null || snapshot === undefined) return null;
+  const peers = snapshot.peers;
+  if (!Array.isArray(peers)) return null;
+  const selfSessionId =
+    typeof snapshot.selfSessionId === "string"
+      ? snapshot.selfSessionId
+      : null;
+
+  const seen = new Set<string>();
+  const entries: PeerRosterEntry[] = [];
+  for (const peer of peers) {
+    if (typeof peer !== "object" || peer === null) continue;
+    const sessionId = oneLineText(peer.sessionId);
+    if (sessionId === null || sessionId === selfSessionId) continue;
+    if (seen.has(sessionId)) continue;
+    seen.add(sessionId);
+    entries.push({ ...peer, sessionId });
+  }
+  if (entries.length === 0) return null;
+
+  entries.sort((a, b) =>
+    a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0,
+  );
+
+  const shown = entries.slice(0, PEER_ROSTER_MAX_ROWS);
+  const lines: string[] = [
+    PEER_ROSTER_SECTION_HEADING,
+    "",
+    PEER_ROSTER_INTRO,
+    "",
+    ...shown.map((entry) => {
+      const name = peerDisplayName(entry);
+      const who =
+        name === null || name === entry.sessionId
+          ? entry.sessionId
+          : `${name} (${entry.sessionId})`;
+      const status = normalizePeerLiveness(entry.liveness);
+      const activity = peerActivityPhrase(entry);
+      return activity === null
+        ? `- ${who} — ${status}`
+        : `- ${who} — ${status} · ${activity}`;
+    }),
+  ];
+  if (entries.length > PEER_ROSTER_MAX_ROWS) {
+    lines.push(
+      `- … and ${entries.length - PEER_ROSTER_MAX_ROWS} more (${entries.length} total; ${PEER_ROSTER_MAX_ROWS} shown).`,
+    );
+  }
+  return lines.join("\n");
 }
 
 

@@ -26,13 +26,22 @@ export const PLUGIN_NAME = "multitask-dispatcher";
 
 
 
+
+
+
+export const WAKE_SOURCE_KIND = `plugin:${PLUGIN_NAME}`;
+
+
+
+
+
+
 export interface WakeUserMessage {
   readonly id: string;
   readonly role: "user";
   readonly content: ContentBlock[];
   readonly source: {
-    readonly kind: "plugin";
-    readonly plugin: string;
+    readonly kind: string;
   };
 }
 
@@ -46,8 +55,7 @@ export function wakeUserMessage(text: string = WAKE_CUE): WakeUserMessage {
     role: "user",
     content: textBlocks(text),
     source: {
-      kind: "plugin",
-      plugin: PLUGIN_NAME,
+      kind: WAKE_SOURCE_KIND,
     },
   };
 }

@@ -342,6 +342,16 @@ export interface InboxWatcherHandle {
 
 
 
+
+
+
+
+  readonly ready: Promise<void>;
+  
+
+
+
+
   scanOnce(): Promise<InboxScanReport | null>;
 }
 
@@ -375,6 +385,15 @@ export function startInboxWatcher(
   let cancelWatchDebounce: (() => void) | null = null;
   let cancelRescan: (() => void) | null = null;
   let fsWatcher: FSWatcher | null = null;
+  let readySettled = false;
+  let settleReady!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    settleReady = () => {
+      if (readySettled) return;
+      readySettled = true;
+      resolve();
+    };
+  });
 
   const fail = (error: unknown, context: string): void => {
     try {
@@ -443,28 +462,54 @@ export function startInboxWatcher(
     }, Math.max(1000, options.rescanIntervalMs));
   }
 
+  
+  function closeFsWatcher(): void {
+    if (fsWatcher === null) return;
+    const watcher = fsWatcher;
+    fsWatcher = null;
+    try {
+      watcher.close();
+    } catch {
+      
+    }
+  }
+
   void (async () => {
     try {
       await mkdir(root, { recursive: true });
     } catch (error) {
       fail(error, "ensure dir");
     }
-    if (stopped) return;
+    if (stopped) {
+      settleReady();
+      return;
+    }
     try {
       fsWatcher = watchFs(root, { persistent: false }, () => scheduleScan());
       fsWatcher.on("error", (error: Error) => {
         fail(error, "fs.watch");
         
-        fsWatcher = null;
+        
+        
+        closeFsWatcher();
       });
     } catch (error) {
       fail(error, "start fs.watch");
     }
     
-    void scanOnce().then(() => armRescan());
+    
+    
+    await scanOnce();
+    if (stopped) {
+      settleReady();
+      return;
+    }
+    armRescan();
+    settleReady();
   })();
 
   return {
+    ready,
     stop(): void {
       if (stopped) return;
       stopped = true;
@@ -472,12 +517,10 @@ export function startInboxWatcher(
       cancelWatchDebounce = null;
       cancelRescan?.();
       cancelRescan = null;
-      if (fsWatcher !== null) {
-        
-        
-        fsWatcher.close();
-        fsWatcher = null;
-      }
+      
+      
+      closeFsWatcher();
+      settleReady();
     },
     scanOnce,
   };

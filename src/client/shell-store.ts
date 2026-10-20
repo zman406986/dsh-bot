@@ -184,65 +184,6 @@ export function describeWaiting(
 }
 
 
-
-
-
-
-
-
-
-
-function mirrorSnapshotStale(
-  mirror: ShellMirror,
-  nowMs: number | undefined,
-): boolean {
-  return (
-    nowMs !== undefined &&
-    mirror.kind === "snapshot" &&
-    nowMs - mirror.snapshot.publishedAtMs > ROSTER_STALE_WINDOW_MS
-  );
-}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-export interface CapsuleCounts {
-  readonly dispatchers: number;
-  readonly workers: number;
-}
-
-export function describeCapsuleCounts(
-  mirrors: ReadonlyMap<string, ShellMirror>,
-  nowMs?: number,
-): CapsuleCounts {
-  let dispatchers = 0;
-  let workers = 0;
-  for (const mirror of mirrors.values()) {
-    if (mirror.kind !== "snapshot" || mirrorSnapshotStale(mirror, nowMs)) {
-      continue;
-    }
-    dispatchers += 1;
-    workers += describePresence(mirror.snapshot).working;
-  }
-  return { dispatchers, workers };
-}
-
-
 export interface ShellRowView extends ShellSessionRow {
   readonly selected: boolean;
   
@@ -297,9 +238,10 @@ function view(
   selected: boolean,
 ): ShellRowView {
   const mirror = state.mirrors.get(row.sessionId);
-  
-  
-  const stale = mirror !== undefined && mirrorSnapshotStale(mirror, nowMs);
+  const stale =
+    nowMs !== undefined &&
+    mirror?.kind === "snapshot" &&
+    nowMs - mirror.snapshot.publishedAtMs > ROSTER_STALE_WINDOW_MS;
   return {
     ...row,
     selected,
@@ -363,101 +305,6 @@ export function describeShellPanes(state: ShellState): ShellPaneView {
   return {
     main: { kind: "conversation", sessionId },
     right: { kind: "hosted-roster", sessionId },
-  };
-}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-export type ShellAddPickerView =
-  | {
-      
-      readonly kind: "ready";
-      readonly candidates: readonly ShellSessionRow[];
-    }
-  | {
-      
-      readonly kind: "empty";
-    };
-
-export function describeAddPicker(state: ShellState): ShellAddPickerView {
-  const candidates: ShellSessionRow[] = [];
-  for (const id of state.order) {
-    const row = state.rows.get(id);
-    if (row !== undefined && row.dispatcher === false) {
-      candidates.push(row);
-    }
-  }
-  return candidates.length === 0
-    ? { kind: "empty" }
-    : { kind: "ready", candidates };
-}
-
-
-
-
-
-
-
-
-
-
-
-export const SHELL_DELETE_CONFIRM_MS = 4_000;
-
-export interface ShellDeleteArmState {
-  
-  readonly armedSessionId: string | null;
-  
-  readonly armedAtMs: number;
-}
-
-
-export const SHELL_DELETE_IDLE: ShellDeleteArmState = {
-  armedSessionId: null,
-  armedAtMs: 0,
-};
-
-
-export type ShellDeletePressAction = "arm" | "confirm";
-
-export function shellDeletePress(
-  state: ShellDeleteArmState,
-  sessionId: string,
-  nowMs: number,
-  windowMs: number = SHELL_DELETE_CONFIRM_MS,
-): {
-  readonly state: ShellDeleteArmState;
-  readonly action: ShellDeletePressAction;
-} {
-  const elapsed = nowMs - state.armedAtMs;
-  if (
-    state.armedSessionId === sessionId &&
-    elapsed >= 0 &&
-    elapsed <= windowMs
-  ) {
-    
-    
-    return { state: SHELL_DELETE_IDLE, action: "confirm" };
-  }
-  return {
-    state: { armedSessionId: sessionId, armedAtMs: nowMs },
-    action: "arm",
   };
 }
 

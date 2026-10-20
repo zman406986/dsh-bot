@@ -2,10 +2,11 @@ import type { Multitask } from "../core/multitask.js";
 import {
   assembleSessionPolicy,
   assembleTurnReminder,
+  buildPeerRosterSnapshot,
 } from "../core/policy/assembler.js";
 import { textBlocks } from "./content-blocks.js";
 import type { AdapterContext, AgentLike, CordisDshHost } from "./cordis-dsh-host.js";
-import { PLUGIN_NAME, wakeUserMessage } from "./wake-copy.js";
+import { WAKE_SOURCE_KIND, wakeUserMessage } from "./wake-copy.js";
 
 
 
@@ -25,8 +26,7 @@ export interface PluginContextMessage {
   readonly role: "user";
   readonly content: ReturnType<typeof textBlocks>;
   readonly source: {
-    readonly kind: "plugin";
-    readonly plugin: string;
+    readonly kind: string;
   };
 }
 
@@ -39,8 +39,9 @@ function pluginContextMessage(text: string): PluginContextMessage {
     role: "user",
     content: textBlocks(text),
     source: {
-      kind: "plugin",
-      plugin: PLUGIN_NAME,
+      
+      
+      kind: WAKE_SOURCE_KIND,
     },
   };
 }
@@ -230,6 +231,27 @@ export function bindDispatcherLifecycle(
     onDeactivated?.(sessionId);
   }
 
+  
+
+
+
+
+
+
+
+
+  function peerRosterFor(selfSessionId: string) {
+    const candidates = [...sessions.keys()]
+      .filter((sessionId: string) => sessionId !== selfSessionId)
+      .map((sessionId: string) => ({
+        sessionId,
+        busy: multitask.wakeBus.isBusy(sessionId),
+        pendingApproval: multitask.listPendingAccess(sessionId).length > 0,
+        queuedWake: multitask.wakeBus.peek(sessionId) !== undefined,
+      }));
+    return buildPeerRosterSnapshot(selfSessionId, candidates);
+  }
+
   disposers.push(
     ctx.on("agent/disposed", (payload: never) => {
       const { agent } = payload as { agent: AgentLike };
@@ -258,10 +280,16 @@ export function bindDispatcherLifecycle(
         if (status === "running") {
           multitask.wakeBus.noteTurnStarted(agentSessionId);
           
+          
+          
+          
           if (policyEnabled) {
             tryInject(
               boundAgent,
-              assembleTurnReminder(multitask.listTodos(agentSessionId)),
+              assembleTurnReminder(
+                multitask.listTodos(agentSessionId),
+                peerRosterFor(agentSessionId),
+              ),
             );
           }
         }

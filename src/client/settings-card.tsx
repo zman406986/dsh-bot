@@ -34,7 +34,6 @@
 
 
 
-
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { JSX } from "react";
 import {
@@ -53,6 +52,7 @@ import {
   type SettingsCardFieldBox,
   type SettingsCardStore,
 } from "./settings-card-store.js";
+import type { PluginConfigViewPropsLike } from "./context.js";
 import type { TranslateFn } from "./overlay.js";
 
 
@@ -229,20 +229,32 @@ function FieldControl(props: {
 
 
 
+
+
+
+
 export function createPluginSettingsCard(
   t: TranslateFn,
   store: SettingsCardStore,
-): () => JSX.Element | null {
-  return () => {
+): (props: PluginConfigViewPropsLike) => JSX.Element | null {
+  return (props) => {
     const box = useSyncExternalStore(store.subscribe, store.getBox);
     const [open, setOpen] = useState(false);
     const { view } = box;
+    const form = props.form;
 
+    useEffect(() => {
+      store.attach(form);
+    }, [store, form?.state]);
+
+    if (props.view === "summary") {
+      return <>{t(SETTINGS_CARD_DESCRIPTION_KEY)}</>;
+    }
     if (!view.available) return null;
 
     const disabled = !view.writable || box.saving;
     return (
-      <li className={CARD_CLASS} data-open={open ? "true" : "false"}>
+      <section className={CARD_CLASS} data-open={open ? "true" : "false"}>
         <style>{SETTINGS_CARD_CSS}</style>
         <button
           type="button"
@@ -308,7 +320,7 @@ export function createPluginSettingsCard(
             </div>
           </div>
         ) : null}
-      </li>
+      </section>
     );
   };
 }

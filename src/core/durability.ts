@@ -41,6 +41,108 @@ export interface DurableWorkerMarker {
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export interface CompactionBoundary {
+  
+  readonly sessionId: string;
+  
+  readonly passSeq: number;
+  
+
+
+
+
+  readonly status: "applied";
+  
+  readonly layer: "microcompact";
+  
+  readonly trigger: "ratio";
+  
+  readonly ratio: number;
+  
+  readonly keepNewest: number;
+  
+  readonly usedTokens: number;
+  
+  readonly windowTokens: number;
+  
+  readonly thresholdTokens: number;
+  
+  readonly clearedSeqs: readonly number[];
+  
+
+
+
+  readonly replacementSeqs: readonly number[];
+  
+
+
+
+
+  readonly boundarySeq: number;
+  
+  readonly clearedCount: number;
+  
+  readonly clearedChars: number;
+  
+  readonly clearedBytes: number;
+  
+  readonly freedTokens: number;
+  
+  readonly updatedAtMs: number;
+}
+
+
+
+
+
+
+export interface CompactionBoundaryStore {
+  
+  writeCompactionBoundary(boundary: CompactionBoundary): void | Promise<void>;
+  
+
+
+
+
+  readCompactionBoundary(
+    sessionId: string,
+  ):
+    | CompactionBoundary
+    | undefined
+    | Promise<CompactionBoundary | undefined>;
+}
+
+
+
+
+
+
+
+
+
+
+
+
 export interface DurabilityPort {
   
   writeWorkerMarker(marker: DurableWorkerMarker): void | Promise<void>;
@@ -114,15 +216,23 @@ export function toDurableMarker(
 
 
 
-export interface InMemoryDurability extends DurabilityPort {
+export interface InMemoryDurability
+  extends DurabilityPort,
+    CompactionBoundaryStore {
   
   readonly markers: Map<string, DurableWorkerMarker>;
+  
+  readonly boundaries: Map<string, CompactionBoundary>;
 }
 
 export function createInMemoryDurability(): InMemoryDurability {
   const markers = new Map<string, DurableWorkerMarker>();
+  
+  
+  const boundaries = new Map<string, CompactionBoundary>();
   return {
     markers,
+    boundaries,
     writeWorkerMarker(marker: DurableWorkerMarker): void {
       markers.set(marker.workerId, { ...marker });
     },
@@ -135,6 +245,14 @@ export function createInMemoryDurability(): InMemoryDurability {
     },
     deleteWorkerMarker(workerId: string): void {
       markers.delete(workerId);
+    },
+    writeCompactionBoundary(boundary: CompactionBoundary): void {
+      boundaries.set(boundary.sessionId, { ...boundary });
+    },
+    readCompactionBoundary(
+      sessionId: string,
+    ): CompactionBoundary | undefined {
+      return boundaries.get(sessionId);
     },
   };
 }

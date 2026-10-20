@@ -5,7 +5,6 @@ import {
   type InboxJobResolution,
   type Multitask,
 } from "./core/multitask.js";
-import { projectRosterSnapshot } from "./core/roster-snapshot.js";
 import {
   assemblePeerWakeTurn,
   assembleTurnReminder,
@@ -20,9 +19,7 @@ import {
   createAccessPromptPump,
   createCordisDshHost,
   createDispatchApprovalSeam,
-  createSettingsRosterChannel,
   createStorageDomainDurability,
-  installMultitaskSettingsSection,
   isWildcardAccessTarget,
   readInboxJobDiskState,
   registerDispatcherResolveCommand,
@@ -30,6 +27,8 @@ import {
   registerDispatcherSteerCommand,
   registerDispatcherStopCommand,
   registerDispatcherTools,
+  registerSessionKindProjection,
+  registerMicrocompact,
   resolveExecSessionId,
   resolveInboxJobText,
   RESTART_DEGRADED_NOTICE,
@@ -46,13 +45,17 @@ import {
   type AccessPromptPump,
   type AdapterContext,
   type CordisDshHost,
-  type SettingsInjectContext,
+  type SessionProjectionChildLike,
   type StorageDomainDurability,
+  type TokenMeterLike,
 } from "./adapter/index.js";
 import { registerWorkerAccessTool, createPendingAskSettleWaiter } from "./adapter/worker-access-tool.js";
 import type { WorkerActivityEntry } from "./adapter/cordis-dsh-host.js";
 import { clampActivity, clampReport } from "./core/report-clamp.js";
+import { createWorkerLocalToolDefs } from "./core/tools.js";
 import { createWorkerAgentDef } from "./worker/agent-def.js";
+
+
 
 
 
@@ -70,20 +73,12 @@ export const Config = z.object({
 
 
 
-  enabled: z.boolean().default(true),
+  enabled: z.boolean().default(true).volatile(),
   
 
 
 
-  accessRequestTimeoutMs: z.number().default(120_000),
-  
-
-
-
-
-
-
-  wakeCoalesceWindowMs: z.number().min(0).default(0),
+  accessRequestTimeoutMs: z.number().default(120_000).volatile(),
   
 
 
@@ -91,17 +86,39 @@ export const Config = z.object({
 
 
 
-
-
-
-  inboxEnabled: z.boolean().default(false),
-  
-  inboxDir: z.string().default(""),
+  wakeCoalesceWindowMs: z.number().min(0).default(0).volatile(),
   
 
 
 
-  inboxRescanIntervalMs: z.number().min(1000).default(5000),
+
+
+
+
+
+
+
+  inboxEnabled: z.boolean().default(false).volatile(),
+  
+  inboxDir: z.string().default("").volatile(),
+  
+
+
+
+  inboxRescanIntervalMs: z.number().min(1000).default(5000).volatile(),
+  
+
+
+
+
+
+
+
+
+
+
+
+  microcompactEnabled: z.boolean().default(false).volatile(),
 });
 
 export const name = "multitask-dispatcher";
@@ -135,16 +152,23 @@ export const inject: string[] = [
 ];
 
 export interface PluginConfig {
-  enabled: boolean;
-  accessRequestTimeoutMs?: number;
   
-  wakeCoalesceWindowMs?: number;
+
+
+
+
+  enabled: { get(): boolean };
+  accessRequestTimeoutMs?: { get(): number | undefined };
   
-  inboxEnabled?: boolean;
+  wakeCoalesceWindowMs?: { get(): number | undefined };
   
-  inboxDir?: string;
+  inboxEnabled?: { get(): boolean | undefined };
   
-  inboxRescanIntervalMs?: number;
+  inboxDir?: { get(): string | undefined };
+  
+  inboxRescanIntervalMs?: { get(): number | undefined };
+  
+  microcompactEnabled?: { get(): boolean | undefined };
 }
 
 
@@ -156,11 +180,26 @@ export interface PluginConfig {
 
 
 
+type CordisContext = AdapterContext & {
+  effect: (execute: () => unknown, label?: string) => unknown;
+  
 
-type CordisContext = AdapterContext &
-  SettingsInjectContext & {
-    effect: (execute: () => unknown, label?: string) => unknown;
-  };
+
+
+
+
+  inject?: (
+    services: readonly string[],
+    callback: (child: SessionProjectionChildLike) => void,
+  ) => unknown;
+  
+
+
+
+
+
+  get?: (name: string) => unknown;
+};
 
 
 
@@ -384,29 +423,28 @@ export function composeWakeText(
 
 
 
+
+
 export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
-  const enabled: boolean = Boolean(config.enabled);
-
-  
-  
-  
-  
-  
-  
-  
-  
-  const rosterChannel = createSettingsRosterChannel();
-  installMultitaskSettingsSection(ctx, Config, config, {
-    onScope: (scope) => rosterChannel.attach(scope),
-  });
+  const enabled: boolean = Boolean(config.enabled.get());
 
   if (!enabled) {
     
     
     return;
   }
+
+  
+  
+  
+  
+  
+  
+  
+  
+  registerSessionKindProjection(ctx);
 
   const markers: StorageDomainDurability = createStorageDomainDurability(
     ctx.storageDomain,
@@ -416,16 +454,17 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
   
-  const inboxEnabled = config.inboxEnabled === true;
+  const inboxEnabled = config.inboxEnabled?.get() === true;
+  const rawInboxDir = config.inboxDir?.get();
   const inboxRoot =
-    typeof config.inboxDir === "string" && config.inboxDir.trim().length > 0
-      ? resolve(config.inboxDir.trim())
+    typeof rawInboxDir === "string" && rawInboxDir.trim().length > 0
+      ? resolve(rawInboxDir.trim())
       : "";
   
+  const rawRescan = config.inboxRescanIntervalMs?.get();
   const inboxRescanIntervalMs =
-    typeof config.inboxRescanIntervalMs === "number" &&
-    Number.isFinite(config.inboxRescanIntervalMs)
-      ? Math.max(1000, config.inboxRescanIntervalMs)
+    typeof rawRescan === "number" && Number.isFinite(rawRescan)
+      ? Math.max(1000, rawRescan)
       : 5000;
 
   
@@ -530,24 +569,6 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   };
 
   
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-  const rebuildsInFlight = new Map<string, number>();
-  
   let multitaskRef: Multitask | null = null;
   const host: CordisDshHost = createCordisDshHost(ctx, {
     markers,
@@ -568,17 +589,31 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
         (workerId, n) => host.recentActivities(workerId, n),
       );
     },
+    
+    
+    
+    workerLocalTools: () => {
+      if (multitaskRef === null) return [];
+      return createWorkerLocalToolDefs({
+        multitask: multitaskRef,
+        
+        
+        
+        resolveWorkerId: (exec) => {
+          const sessionId = resolveExecSessionId(exec);
+          if (sessionId === null) return null;
+          return host.owns(sessionId) ? sessionId : null;
+        },
+      });
+    },
   });
-  const accessTimeoutMs =
-    typeof config.accessRequestTimeoutMs === "number"
-      ? config.accessRequestTimeoutMs
-      : undefined;
+  const accessTimeoutMs = config.accessRequestTimeoutMs?.get();
   
   
+  const rawWakeCoalesce = config.wakeCoalesceWindowMs?.get();
   const wakeCoalesceWindowMs =
-    typeof config.wakeCoalesceWindowMs === "number" &&
-    Number.isFinite(config.wakeCoalesceWindowMs)
-      ? Math.max(0, config.wakeCoalesceWindowMs)
+    typeof rawWakeCoalesce === "number" && Number.isFinite(rawWakeCoalesce)
+      ? Math.max(0, rawWakeCoalesce)
       : 0;
   const multitask: Multitask = createMultitask(host, {
     durability: markers,
@@ -599,21 +634,6 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       lifecycle.isDispatcherSession(sessionId),
     
     
-    
-    
-    
-    
-    
-    
-    
-    
-    onRosterChanged: (sessionId) => {
-      if (!lifecycle.isDispatcherSession(sessionId)) return;
-      if (rebuildsInFlight.has(sessionId)) return;
-      publishRosterSnapshot(sessionId);
-    },
-    
-    
     onInboxJobResolved: writeInboxResolution,
   });
   multitaskRef = multitask;
@@ -624,29 +644,6 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
   host.onWorkerToolCall((workerId) => multitask.noteToolCall(workerId));
-
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  const publishRosterSnapshot = (sessionId: string): void => {
-    rosterChannel.publish(
-      projectRosterSnapshot(sessionId, multitask.listWorkers(sessionId), Date.now(), {
-        pendingAccess: multitask.listPendingAccess(sessionId),
-        todos: multitask.listTodos(sessionId),
-        recentResultOf: (workerId) => host.recentResult(workerId),
-      }),
-    );
-  };
 
   
   
@@ -866,25 +863,39 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
   
-  
   const rebuildAndNotice = async (sessionId: string): Promise<void> => {
     
     
     const activation = lifecycle.activationGeneration(sessionId);
-    
-    
-    if (activation !== null) rebuildsInFlight.set(sessionId, activation);
     let notice: string | null = null;
     try {
-      try {
-        notice = assembleRestartNotice(
-          await multitask.rebuildFromDurability(sessionId),
-        );
-      } catch {
-        
-        
-        notice = RESTART_DEGRADED_NOTICE;
-      }
+      notice = assembleRestartNotice(
+        await multitask.rebuildFromDurability(sessionId),
+      );
+    } catch {
+      
+      
+      notice = RESTART_DEGRADED_NOTICE;
+    }
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    if (
+      activation === null ||
+      lifecycle.activationGeneration(sessionId) !== activation
+    ) {
+      return;
+    }
+    
+    pumpFor(sessionId).sync();
+    if (notice !== null) {
       
       
       
@@ -892,55 +903,24 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       
       
-      
-      
-      
-      if (
-        activation === null ||
-        lifecycle.activationGeneration(sessionId) !== activation
-      ) {
-        return;
-      }
-      publishRosterSnapshot(sessionId);
-      
-      
-      pumpFor(sessionId).sync();
-      if (notice !== null) {
-        
-        
-        
-        
-        
-        
-        
-        lifecycle.wakeNotice(sessionId, notice);
-      }
-      
-      
-      
-      
-      
-      
-      multitask.redriveUndelivered(sessionId);
-      
-      
-      
-      
-      
-      if (inboxEnabled && inboxRoot.length > 0) {
-        await rescanInboxCheckpoints().catch((error) =>
-          inboxError(error, "boot rescan"),
-        );
-      }
-    } finally {
-      
-      
-      if (
-        activation !== null &&
-        rebuildsInFlight.get(sessionId) === activation
-      ) {
-        rebuildsInFlight.delete(sessionId);
-      }
+      lifecycle.wakeNotice(sessionId, notice);
+    }
+    
+    
+    
+    
+    
+    
+    multitask.redriveUndelivered(sessionId);
+    
+    
+    
+    
+    
+    if (inboxEnabled && inboxRoot.length > 0) {
+      await rescanInboxCheckpoints().catch((error) =>
+        inboxError(error, "boot rescan"),
+      );
     }
   };
 
@@ -948,8 +928,6 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     policyEnabled: enabled,
     onActivated: (sessionId) => {
       activateToolSurface(sessionId);
-      
-      
       
       
       void rebuildAndNotice(sessionId);
@@ -966,12 +944,59 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       
       accessPumps.get(sessionId)?.reset();
-      
-      
-      
-      rosterChannel.clearSession(sessionId);
     },
   });
+
+  
+  
+  
+  
+  
+  
+  
+  const microcompactEnabled = config.microcompactEnabled?.get() === true;
+  if (microcompactEnabled) {
+    ctx.effect(
+      function* () {
+        yield registerMicrocompact(
+          ctx,
+          {
+            enabled: true,
+            shouldHandle: (sessionId) =>
+              lifecycle.isDispatcherSession(sessionId),
+            onOutcome: (outcome) => {
+              
+              
+              
+              if (!outcome.compacted) return;
+              const boundary = outcome.boundary;
+              try {
+                console.info(
+                  `[multitask-dispatcher] microcompact ${boundary?.sessionId ?? "?"} #${boundary?.passSeq ?? "?"}: cleared ${outcome.clearedCount} tool results, ${boundary?.clearedBytes ?? 0} bytes, freed ${outcome.freedTokens} tokens`,
+                );
+              } catch {
+                
+              }
+            },
+          },
+          markers,
+          () => {
+            
+            
+            
+            try {
+              return (ctx.get?.("tokenMeter") ?? undefined) as
+                | TokenMeterLike
+                | undefined;
+            } catch {
+              return undefined;
+            }
+          },
+        );
+      },
+      "multitask-dispatcher: microcompact",
+    );
+  }
 
   
 
@@ -1270,10 +1295,6 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       for (const pump of accessPumps.values()) {
         pump.reset();
       }
-      
-      
-      
-      rosterChannel.clearAllSessions();
       host.dispose();
       void markers.dispose();
     },
