@@ -3,6 +3,7 @@ import type {
   CompactionBoundaryStore,
   DurableDispatcherMark,
   DurableWorkerMarker,
+  DurableWorkerSession,
   DurabilityPort,
 } from "../core/durability.js";
 
@@ -48,6 +49,24 @@ export const COMPACTION_BOUNDARY_TABLE_NAME = "compaction_boundaries";
 
 
 export const DISPATCHER_SESSION_TABLE_NAME = "dispatcher_sessions";
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export const WORKER_SESSION_TABLE_NAME = "worker_sessions";
+
+
+
 
 
 
@@ -259,6 +278,9 @@ const compactionBoundaryValueSchema = {
 
 
 
+
+
+
 function parseDispatcherMark(value: unknown): DurableDispatcherMark {
   if (typeof value !== "object" || value === null) {
     throw new Error("dispatcher mark must be an object");
@@ -267,11 +289,41 @@ function parseDispatcherMark(value: unknown): DurableDispatcherMark {
   if (typeof m.sessionId !== "string" || m.sessionId.length === 0) {
     throw new Error("dispatcher mark.sessionId must be a non-empty string");
   }
+  if (
+    m.parentSessionId !== undefined &&
+    typeof m.parentSessionId !== "string"
+  ) {
+    throw new Error("dispatcher mark.parentSessionId must be a string");
+  }
   return value as DurableDispatcherMark;
 }
 
 const dispatcherMarkValueSchema = {
   parse: parseDispatcherMark,
+};
+
+
+
+
+
+
+
+function parseWorkerSession(value: unknown): DurableWorkerSession {
+  if (typeof value !== "object" || value === null) {
+    throw new Error("worker session must be an object");
+  }
+  const s = value as Record<string, unknown>;
+  if (typeof s.sessionId !== "string" || s.sessionId.length === 0) {
+    throw new Error("worker session.sessionId must be a non-empty string");
+  }
+  if (typeof s.parentSessionId !== "string" || s.parentSessionId.length === 0) {
+    throw new Error("worker session.parentSessionId must be a non-empty string");
+  }
+  return value as DurableWorkerSession;
+}
+
+const workerSessionValueSchema = {
+  parse: parseWorkerSession,
 };
 
 
@@ -291,6 +343,9 @@ export function markerDomainSpec(): unknown {
       },
       [DISPATCHER_SESSION_TABLE_NAME]: {
         valueSchema: dispatcherMarkValueSchema,
+      },
+      [WORKER_SESSION_TABLE_NAME]: {
+        valueSchema: workerSessionValueSchema,
       },
     },
   };
@@ -314,6 +369,7 @@ export interface StorageDomainDurability
   
   dispose(): Promise<void>;
 }
+
 
 
 
@@ -372,6 +428,16 @@ export function createStorageDomainDurability(
         domain.table(
           DISPATCHER_SESSION_TABLE_NAME,
         ) as unknown as KvTableLike<DurableDispatcherMark>,
+    );
+  }
+
+  function ensureWorkerSessionTable(): Promise<KvTableLike<DurableWorkerSession>> {
+    
+    return ensureDomain().then(
+      (domain) =>
+        domain.table(
+          WORKER_SESSION_TABLE_NAME,
+        ) as unknown as KvTableLike<DurableWorkerSession>,
     );
   }
 
@@ -451,6 +517,49 @@ export function createStorageDomainDurability(
     ): Promise<DurableDispatcherMark | undefined> {
       const table = await ensureDispatcherTable();
       return table.get(sessionId);
+    },
+
+    
+    
+    
+    async listDispatcherMarks(): Promise<readonly DurableDispatcherMark[]> {
+      const table = await ensureDispatcherTable();
+      const out: DurableDispatcherMark[] = [];
+      for (const [, mark] of table.entries()) {
+        out.push(mark);
+      }
+      return out;
+    },
+
+    
+    
+    
+    async writeWorkerSession(session: DurableWorkerSession): Promise<void> {
+      const table = await ensureWorkerSessionTable();
+      await table.put(session.sessionId, session);
+    },
+
+    async readWorkerSession(
+      workerId: string,
+    ): Promise<DurableWorkerSession | undefined> {
+      const table = await ensureWorkerSessionTable();
+      return table.get(workerId);
+    },
+
+    async deleteWorkerSession(workerId: string): Promise<void> {
+      const table = await ensureWorkerSessionTable();
+      await table.delete(workerId);
+    },
+
+    
+    
+    async listWorkerSessions(): Promise<readonly DurableWorkerSession[]> {
+      const table = await ensureWorkerSessionTable();
+      const out: DurableWorkerSession[] = [];
+      for (const [, session] of table.entries()) {
+        out.push(session);
+      }
+      return out;
     },
 
     async dispose(): Promise<void> {

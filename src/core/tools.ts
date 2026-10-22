@@ -45,6 +45,8 @@ import {
   formatMessageAgentRateLimited,
   formatMessageAgentRefusal,
   formatMessageAgentSteerNote,
+  formatMessageAgentDormantSteerNote,
+  formatDormantSteerNote,
   formatPeerSendAck,
   formatSpawnAck,
   formatSpawnDispatcherNote,
@@ -933,7 +935,15 @@ export function createDispatcherTools(
         };
       }
       const title = multitask.getWorker(workerId)?.title ?? workerId;
-      return { ok: true, note: formatSteerNote(title) };
+      return {
+        ok: true,
+        
+        
+        note:
+          result.dormant === true
+            ? formatDormantSteerNote(title)
+            : formatSteerNote(title),
+      };
     },
   };
 
@@ -1150,6 +1160,30 @@ export function createDispatcherTools(
       }
 
       
+
+
+
+
+
+
+
+
+      const durableParent =
+        workerRecord === undefined
+          ? multitask.durableWorkerParent(target)
+          : undefined;
+      if (durableParent !== undefined && durableParent !== senderSessionId) {
+        return {
+          ok: false,
+          reason: "unknown-target",
+          detail: formatMessageAgentRefusal({
+            reason: "unknown-target",
+            target,
+          }),
+        };
+      }
+
+      
       
       
       const at = nowMs();
@@ -1166,7 +1200,8 @@ export function createDispatcherTools(
 
       const messageId = `agent-${crypto.randomUUID()}`;
 
-      if (workerRecord !== undefined) {
+      if (workerRecord !== undefined || durableParent !== undefined) {
+        
         
         const result = await multitask.steerWorker(target, text);
         if (!result.ok) {
@@ -1189,7 +1224,13 @@ export function createDispatcherTools(
           target,
           delivered_as: "steer",
           message_id: messageId,
-          note: formatMessageAgentSteerNote(workerRecord.title),
+          
+          
+          
+          note:
+            result.dormant === true
+              ? formatMessageAgentDormantSteerNote(workerRecord?.title ?? target)
+              : formatMessageAgentSteerNote(workerRecord?.title ?? target),
         };
       }
 

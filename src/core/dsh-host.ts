@@ -44,6 +44,35 @@ export interface DshHost {
 
   sendMessage(workerId: string, message: string): Promise<void>;
   
+
+
+
+
+
+
+
+
+
+
+
+
+
+  wakeDormantWorker?(workerId: string, message: string): Promise<void>;
+  
+
+
+
+
+
+  rememberWorkerWake?(workerId: string, parentSessionId: string): void;
+  
+
+
+
+
+
+  forgetWorkerWake?(workerId: string): void;
+  
   onWorkerSettled(cb: (event: SettledEvent) => void): void;
   
 

@@ -631,6 +631,13 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     onDispatcherSpawned: (agent, sessionId) => {
       lifecycle.activateSpawnedDispatcher(agent, sessionId);
     },
+    
+    
+    
+    
+    onWorkerReattached: (workerId, parentSessionId) => {
+      multitaskRef?.reclaimWorker(workerId, parentSessionId);
+    },
   });
   const accessTimeoutMs = config.accessRequestTimeoutMs?.get();
   
@@ -657,6 +664,25 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     
     isLiveDispatcherSession: (sessionId) =>
       lifecycle.isDispatcherSession(sessionId),
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    isDurablyMarkedDispatcher: (sessionId) =>
+      host.isDurablyMarkedDispatcher(sessionId),
+    
+    
+    
+    
+    
+    
+    findDurableWorker: (workerId) => host.workerSessionMark(workerId),
     
     
     
@@ -969,6 +995,21 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     }
     
     pumpFor(sessionId).sync();
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    void host.refreshDispatcherMarks();
+    
+    
+    
+    
+    void host.refreshWorkerSessionMarks();
     if (notice !== null) {
       
       

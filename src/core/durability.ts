@@ -127,6 +127,41 @@ export interface CompactionBoundary {
 
 export interface DurableDispatcherMark {
   readonly sessionId: string;
+  
+
+
+
+
+
+
+
+
+
+  readonly parentSessionId?: string;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export interface DurableWorkerSession {
+  readonly sessionId: string;
+  
+
+
+
+
+
+  readonly parentSessionId: string;
 }
 
 
@@ -190,6 +225,41 @@ export interface DurabilityPort {
     | DurableDispatcherMark
     | undefined
     | Promise<DurableDispatcherMark | undefined>;
+  
+
+
+
+
+
+
+  listDispatcherMarks?():
+    | readonly DurableDispatcherMark[]
+    | Promise<readonly DurableDispatcherMark[]>;
+  
+
+
+
+
+
+
+
+
+
+  writeWorkerSession?(session: DurableWorkerSession): void | Promise<void>;
+  
+  readWorkerSession?(
+    workerId: string,
+  ): DurableWorkerSession | undefined | Promise<DurableWorkerSession | undefined>;
+  
+  deleteWorkerSession?(workerId: string): void | Promise<void>;
+  
+
+
+
+
+  listWorkerSessions?():
+    | readonly DurableWorkerSession[]
+    | Promise<readonly DurableWorkerSession[]>;
 }
 
 
@@ -263,6 +333,8 @@ export interface InMemoryDurability
   readonly boundaries: Map<string, CompactionBoundary>;
   
   readonly dispatcherMarks: Map<string, DurableDispatcherMark>;
+  
+  readonly workerSessions: Map<string, DurableWorkerSession>;
 }
 
 export function createInMemoryDurability(): InMemoryDurability {
@@ -272,10 +344,13 @@ export function createInMemoryDurability(): InMemoryDurability {
   const boundaries = new Map<string, CompactionBoundary>();
   
   const dispatcherMarks = new Map<string, DurableDispatcherMark>();
+  
+  const workerSessions = new Map<string, DurableWorkerSession>();
   return {
     markers,
     boundaries,
     dispatcherMarks,
+    workerSessions,
     writeWorkerMarker(marker: DurableWorkerMarker): void {
       markers.set(marker.workerId, { ...marker });
     },
@@ -302,6 +377,21 @@ export function createInMemoryDurability(): InMemoryDurability {
     },
     readDispatcherMark(sessionId: string): DurableDispatcherMark | undefined {
       return dispatcherMarks.get(sessionId);
+    },
+    listDispatcherMarks(): readonly DurableDispatcherMark[] {
+      return [...dispatcherMarks.values()];
+    },
+    writeWorkerSession(session: DurableWorkerSession): void {
+      workerSessions.set(session.sessionId, { ...session });
+    },
+    readWorkerSession(workerId: string): DurableWorkerSession | undefined {
+      return workerSessions.get(workerId);
+    },
+    deleteWorkerSession(workerId: string): void {
+      workerSessions.delete(workerId);
+    },
+    listWorkerSessions(): readonly DurableWorkerSession[] {
+      return [...workerSessions.values()];
     },
   };
 }

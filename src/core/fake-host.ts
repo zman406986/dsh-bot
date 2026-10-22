@@ -61,6 +61,19 @@ export class FakeDshHost implements DshHost {
 
   readonly wakeOrigins: WakeOriginCall[] = [];
   readonly interruptDispatcherCalls: string[] = [];
+  
+
+
+
+
+
+  readonly dormantWakeCalls: SendMessageCall[] = [];
+  
+
+
+
+
+  readonly workerWakes = new Map<string, string>();
 
   #settledCallbacks: Array<(event: SettledEvent) => void> = [];
   #stepBoundaryCallbacks: Array<(workerId: string) => void | Promise<void>> = [];
@@ -101,6 +114,21 @@ export class FakeDshHost implements DshHost {
 
   async sendMessage(workerId: string, message: string): Promise<void> {
     this.sendMessageCalls.push({ workerId, message });
+  }
+
+  
+  async wakeDormantWorker(workerId: string, message: string): Promise<void> {
+    this.dormantWakeCalls.push({ workerId, message });
+  }
+
+  
+  rememberWorkerWake(workerId: string, parentSessionId: string): void {
+    this.workerWakes.set(workerId, parentSessionId);
+  }
+
+  
+  forgetWorkerWake(workerId: string): void {
+    this.workerWakes.delete(workerId);
   }
 
   onWorkerSettled(cb: (event: SettledEvent) => void): void {

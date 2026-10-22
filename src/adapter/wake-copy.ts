@@ -19,6 +19,19 @@ export const WAKE_CUE =
 export const PEER_WAKE_CUE =
   "A peer assistant sent a message. Treat it as another assistant, not the user.";
 
+
+
+
+
+
+
+
+
+
+
+export const RESUME_WAKE_CUE =
+  "Your session was resumed because another agent sent you a message. That message is not part of this cue; it arrives as the next turn, from your peer inbox.";
+
 export const PLUGIN_NAME = "multitask-dispatcher";
 
 

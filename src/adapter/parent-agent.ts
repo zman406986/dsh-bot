@@ -7,6 +7,7 @@ import {
 import { textBlocks } from "./content-blocks.js";
 import type { AdapterContext, AgentLike, CordisDshHost } from "./cordis-dsh-host.js";
 import { WAKE_SOURCE_KIND, wakeUserMessage } from "./wake-copy.js";
+import type { DispatcherOrigin } from "../core/policy/prompts.js";
 
 
 
@@ -121,6 +122,8 @@ export interface BindDispatcherLifecycleResult {
 
   activate(agent: AgentLike): ActivationOutcome;
   
+
+
 
 
 
@@ -364,7 +367,17 @@ export function bindDispatcherLifecycle(
 
 
 
-  function bindActivation(agent: AgentLike, sessionId: string): void {
+
+
+
+
+
+
+  function bindActivation(
+    agent: AgentLike,
+    sessionId: string,
+    origin: DispatcherOrigin,
+  ): void {
     
     
     sessions.set(sessionId, agent);
@@ -375,7 +388,7 @@ export function bindDispatcherLifecycle(
     host.bindParent(agent, sessionId);
     
     if (policyEnabled) {
-      tryInject(agent, assembleSessionPolicy(true));
+      tryInject(agent, assembleSessionPolicy(true, origin));
     }
     onActivated?.(sessionId);
   }
@@ -395,7 +408,7 @@ export function bindDispatcherLifecycle(
       if (sessions.has(sessionId)) {
         return { ok: false, reason: "already-active-here" };
       }
-      bindActivation(agent, sessionId);
+      bindActivation(agent, sessionId, "user");
       return { ok: true };
     },
 
@@ -418,7 +431,7 @@ export function bindDispatcherLifecycle(
       if (sessions.has(sessionId)) {
         return { ok: false, reason: "already-active-here" };
       }
-      bindActivation(agent, sessionId);
+      bindActivation(agent, sessionId, "spawned");
       return { ok: true };
     },
 

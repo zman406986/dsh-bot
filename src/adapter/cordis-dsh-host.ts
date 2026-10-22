@@ -25,7 +25,7 @@ import {
 import { applyWorkerComposition } from "../worker/preset.js";
 import { blocksToText, textBlocks, type ContentBlock } from "./content-blocks.js";
 import type { StorageDomainLike } from "./durable-marker.js";
-import { wakeUserMessage } from "./wake-copy.js";
+import { RESUME_WAKE_CUE, wakeUserMessage } from "./wake-copy.js";
 
 export type { WorkerAgentDef };
 
@@ -266,6 +266,18 @@ export interface CordisDshHostOptions {
 
 
   onDispatcherSpawned?: (agent: AgentLike, sessionId: string) => void;
+  
+
+
+
+
+
+
+
+
+
+
+  onWorkerReattached?: (workerId: string, parentSessionId: string) => void;
 }
 
 
@@ -309,6 +321,48 @@ export interface CordisDshHost extends DshHost {
   listLiveJobs(callerSessionId?: string): readonly JobSnapshotLike[];
   
   readonly markers: DurabilityPort | undefined;
+  
+
+
+
+
+
+
+
+
+
+
+  isDurablyMarkedDispatcher(sessionId: string): boolean;
+  
+
+
+
+
+
+
+
+  refreshDispatcherMarks(): Promise<void>;
+  
+
+
+
+
+
+
+
+
+
+  workerSessionMark(
+    workerId: string,
+  ): { readonly parentSessionId: string } | undefined;
+  
+
+
+
+
+
+
+  refreshWorkerSessionMarks(): Promise<void>;
   
   workerIdOf(agentSessionId: string): string | undefined;
   
@@ -657,6 +711,28 @@ export function createCordisDshHost(
   const composeWakeText = options?.composeWakeText;
   const workerLocalTools = options?.workerLocalTools;
   const onDispatcherSpawned = options?.onDispatcherSpawned;
+  const onWorkerReattachedRaw = options?.onWorkerReattached;
+
+  
+
+
+
+
+  function onWorkerReattached(workerId: string, parentSessionId: string): void {
+    if (onWorkerReattachedRaw === undefined) return;
+    try {
+      onWorkerReattachedRaw(workerId, parentSessionId);
+    } catch (error) {
+      try {
+        console.warn(
+          `[multitask-dispatcher] worker ${workerId} could not be re-adopted by the core:`,
+          error,
+        );
+      } catch {
+        
+      }
+    }
+  }
 
   
 
@@ -715,6 +791,49 @@ export function createCordisDshHost(
 
   const reservedDispatcherIds = new Set<string>();
   const dispatcherActivated = new Set<string>();
+  
+
+
+
+
+
+
+
+
+  const dispatcherMarks = new Map<string, string | undefined>();
+  
+
+
+
+
+
+  const resumeRequested = new Set<string>();
+  
+
+
+
+
+
+
+
+
+  const pendingWakeTurns = new Map<string, AgentMessageWakeOrigin | undefined>();
+  
+
+
+
+
+
+
+  const workerSessions = new Map<string, string>();
+  
+
+
+
+
+
+
+  const parkedWorkerWakes = new Map<string, string>();
   const settledCallbacks: Array<(event: SettledEvent) => void> = [];
   const stepBoundaryCallbacks: Array<(workerId: string) => void | Promise<void>> = [];
   const accessRequestCallbacks: Array<(event: AccessRequestEvent) => void> = [];
@@ -763,9 +882,21 @@ export function createCordisDshHost(
   function openWakeTurn(
     sessionId: string,
     origin?: AgentMessageWakeOrigin,
+    liveAgent?: AgentLike,
   ): void {
-    const agent = ctx.agents.get(sessionId);
+    const agent = liveAgent ?? ctx.agents.get(sessionId);
     if (agent === undefined) {
+      
+      
+      
+      
+      
+      
+      if (dispatcherMarks.has(sessionId)) {
+        pendingWakeTurns.set(sessionId, origin);
+        resumeDormantDispatcher(sessionId);
+        return;
+      }
       if (!wakeMissingLogged) {
         wakeMissingLogged = true;
         
@@ -783,8 +914,172 @@ export function createCordisDshHost(
     agent.followup(wakeUserMessage(text ?? undefined, origin));
   }
 
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  function resumeDormantDispatcher(sessionId: string): void {
+    if (resumeRequested.has(sessionId)) return;
+    const parentSessionId = dispatcherMarks.get(sessionId);
+    if (parentSessionId === undefined) {
+      
+      
+      return;
+    }
+    const sender = parents.get(parentSessionId);
+    if (sender === undefined) {
+      
+      
+      return;
+    }
+    resumeRequested.add(sessionId);
+    const controller = new AbortController();
+    void Promise.resolve()
+      .then(() =>
+        ctx.subagents.sendMessage(
+          sender,
+          sessionId,
+          textBlocks(RESUME_WAKE_CUE),
+          { signal: controller.signal },
+        ),
+      )
+      .catch((error) => {
+        
+        resumeRequested.delete(sessionId);
+        try {
+          console.warn(
+            `[multitask-dispatcher] dispatcher ${sessionId} could not be resumed on send:`,
+            error,
+          );
+        } catch {
+          
+        }
+      });
+  }
+
   function ownsSession(agentSessionId: string): string | undefined {
     return workers.has(agentSessionId) ? agentSessionId : undefined;
+  }
+
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  function requestDormantWorkerWake(workerId: string, message: string): void {
+    parkedWorkerWakes.set(workerId, message);
+    if (resumeRequested.has(workerId)) return;
+    const parentSessionId = workerSessions.get(workerId);
+    if (parentSessionId === undefined) return;
+    const sender = parents.get(parentSessionId);
+    if (sender === undefined) {
+      
+      
+      return;
+    }
+    resumeRequested.add(workerId);
+    const controller = new AbortController();
+    void Promise.resolve()
+      .then(() =>
+        ctx.subagents.sendMessage(
+          sender,
+          workerId,
+          textBlocks(RESUME_WAKE_CUE),
+          { signal: controller.signal },
+        ),
+      )
+      .catch((error) => {
+        
+        
+        resumeRequested.delete(workerId);
+        try {
+          console.warn(
+            `[multitask-dispatcher] worker ${workerId} could not be resumed on send:`,
+            error,
+          );
+        } catch {
+          
+        }
+      });
+  }
+
+  
+
+
+
+
+
+  function deliverParkedWorkerWake(workerId: string): void {
+    resumeRequested.delete(workerId);
+    const text = parkedWorkerWakes.get(workerId);
+    if (text === undefined) return;
+    parkedWorkerWakes.delete(workerId);
+    const entry = workers.get(workerId);
+    const parentSessionId = entry?.parentSessionId ?? workerSessions.get(workerId);
+    const sender =
+      parentSessionId !== undefined ? parents.get(parentSessionId) : undefined;
+    if (sender === undefined) {
+      
+      
+      
+      try {
+        console.warn(
+          `[multitask-dispatcher] worker ${workerId} was resumed but its spawner is not bound; the parked correction was dropped`,
+        );
+      } catch {
+        
+      }
+      return;
+    }
+    const controller = new AbortController();
+    void Promise.resolve()
+      .then(() =>
+        ctx.subagents.sendMessage(sender, workerId, textBlocks(text), {
+          signal: controller.signal,
+        }),
+      )
+      .catch((error) => {
+        try {
+          console.warn(
+            `[multitask-dispatcher] correction for resumed worker ${workerId} could not be delivered:`,
+            error,
+          );
+        } catch {
+          
+        }
+      });
   }
 
   const offSubagentEnd = ctx.on("subagent/end", (info: never) => {    const end = info as {
@@ -872,8 +1167,18 @@ export function createCordisDshHost(
     childAgent: AgentLike,
     sessionId: string,
   ): void {
-    if (onDispatcherSpawned === undefined) return;
-    if (dispatcherActivated.has(sessionId)) return;
+    if (onDispatcherSpawned === undefined) {
+      flushPendingWakeTurn(sessionId, childAgent);
+      return;
+    }
+    if (dispatcherActivated.has(sessionId)) {
+      
+      
+      
+      
+      flushPendingWakeTurn(sessionId, childAgent);
+      return;
+    }
     dispatcherActivated.add(sessionId);
     try {
       onDispatcherSpawned(childAgent, sessionId);
@@ -887,6 +1192,33 @@ export function createCordisDshHost(
         
       }
     }
+    
+    
+    
+    
+    
+    flushPendingWakeTurn(sessionId, childAgent);
+  }
+
+  
+
+
+
+
+
+
+
+
+
+  function flushPendingWakeTurn(
+    sessionId: string,
+    childAgent: AgentLike,
+  ): void {
+    resumeRequested.delete(sessionId);
+    if (!pendingWakeTurns.has(sessionId)) return;
+    const origin = pendingWakeTurns.get(sessionId);
+    pendingWakeTurns.delete(sessionId);
+    openWakeTurn(sessionId, origin, childAgent);
   }
 
   
@@ -902,11 +1234,23 @@ export function createCordisDshHost(
 
 
 
-  async function writeDispatcherMark(sessionId: string): Promise<void> {
+  async function writeDispatcherMark(
+    sessionId: string,
+    parentSessionId?: string,
+  ): Promise<void> {
+    
+    
+    
+    
+    dispatcherMarks.set(sessionId, parentSessionId);
     const store = markers;
     if (store === undefined || store.writeDispatcherMark === undefined) return;
     try {
-      await store.writeDispatcherMark({ sessionId });
+      await store.writeDispatcherMark(
+        parentSessionId !== undefined
+          ? { sessionId, parentSessionId }
+          : { sessionId },
+      );
     } catch (error) {
       try {
         console.warn(
@@ -993,6 +1337,108 @@ export function createCordisDshHost(
 
 
 
+  function reattachMarkedWorker(childAgent: AgentLike, workerId: string): boolean {
+    
+    
+    
+    
+    
+    if (workers.has(workerId)) {
+      deliverParkedWorkerWake(workerId);
+      return false;
+    }
+    const adopt = (parentSessionId: string): boolean => {
+      if (workers.has(workerId)) {
+        
+        
+        
+        deliverParkedWorkerWake(workerId);
+        return false;
+      }
+      workers.set(workerId, { parentSessionId, agentSessionId: workerId });
+      if (
+        workerAgentDef !== undefined &&
+        typeof childAgent.ctx === "object" &&
+        childAgent.ctx !== null
+      ) {
+        try {
+          applyWorkerComposition(
+            childAgent.ctx as Parameters<typeof applyWorkerComposition>[0],
+            workerAgentDef,
+            childAgent,
+            buildWorkerLocalTools(workerId),
+          );
+        } catch (error) {
+          
+          
+          
+          
+          
+          try {
+            console.warn(
+              `[multitask-dispatcher] resumed worker ${workerId} could not be composed; it keeps its inherited surface:`,
+              error,
+            );
+          } catch {
+            
+          }
+        }
+      }
+      
+      
+      onWorkerReattached?.(workerId, parentSessionId);
+      deliverParkedWorkerWake(workerId);
+      return true;
+    };
+    const mirrored = workerSessions.get(workerId);
+    if (mirrored !== undefined) {
+      return adopt(mirrored);
+    }
+    const store = markers;
+    if (store === undefined || store.readWorkerSession === undefined) {
+      return false;
+    }
+    void Promise.resolve()
+      .then(() => store.readWorkerSession?.(workerId))
+      .then((row) => {
+        if (row === undefined) return;
+        workerSessions.set(row.sessionId, row.parentSessionId);
+        adopt(row.parentSessionId);
+      })
+      .catch((error) => {
+        
+        try {
+          console.warn(
+            `[multitask-dispatcher] worker session row for ${workerId} could not be read:`,
+            error,
+          );
+        } catch {
+          
+        }
+      });
+    return false;
+  }
+
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -1022,6 +1468,23 @@ export function createCordisDshHost(
       
       activateSpawnedDispatcher(child as AgentLike, childSessionId);
       return;
+    }
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    if (childSessionId !== "") {
+      const adopted = reattachMarkedWorker(child as AgentLike, childSessionId);
+      
+      
+      
+      
+      if (adopted) return;
     }
     if (workerAgentDef === undefined) return;
     if ((pendingSpawns.get(parentSessionId) ?? 0) === 0) return;
@@ -1059,6 +1522,91 @@ export function createCordisDshHost(
 
     get markers(): DurabilityPort | undefined {
       return markers;
+    },
+
+    isDurablyMarkedDispatcher(sessionId: string): boolean {
+      return dispatcherMarks.has(sessionId);
+    },
+
+    async refreshDispatcherMarks(): Promise<void> {
+      const store = markers;
+      if (store === undefined || store.listDispatcherMarks === undefined) {
+        return;
+      }
+      try {
+        const marks = await store.listDispatcherMarks();
+        for (const mark of marks) {
+          
+          
+          if (!dispatcherMarks.has(mark.sessionId)) {
+            dispatcherMarks.set(mark.sessionId, mark.parentSessionId);
+          }
+        }
+      } catch (error) {
+        
+        
+        try {
+          console.warn(
+            "[multitask-dispatcher] dispatcher marks could not be read:",
+            error,
+          );
+        } catch {
+          
+        }
+      }
+    },
+
+    workerSessionMark(
+      workerId: string,
+    ): { readonly parentSessionId: string } | undefined {
+      const parentSessionId = workerSessions.get(workerId);
+      return parentSessionId === undefined ? undefined : { parentSessionId };
+    },
+
+    async refreshWorkerSessionMarks(): Promise<void> {
+      const store = markers;
+      if (store === undefined || store.listWorkerSessions === undefined) {
+        return;
+      }
+      try {
+        const rows = await store.listWorkerSessions();
+        for (const row of rows) {
+          
+          
+          
+          
+          
+          if (!workerSessions.has(row.sessionId)) {
+            workerSessions.set(row.sessionId, row.parentSessionId);
+          }
+        }
+      } catch (error) {
+        try {
+          console.warn(
+            "[multitask-dispatcher] worker session rows could not be read:",
+            error,
+          );
+        } catch {
+          
+        }
+      }
+    },
+
+    rememberWorkerWake(workerId: string, parentSessionId: string): void {
+      workerSessions.set(workerId, parentSessionId);
+    },
+
+    forgetWorkerWake(workerId: string): void {
+      workerSessions.delete(workerId);
+      
+      
+      
+      parkedWorkerWakes.delete(workerId);
+      resumeRequested.delete(workerId);
+    },
+
+    async wakeDormantWorker(workerId: string, message: string): Promise<void> {
+      requestDormantWorkerWake(workerId, message);
     },
 
     listLiveJobs(callerSessionId?: string): readonly JobSnapshotLike[] {
@@ -1381,7 +1929,7 @@ export function createCordisDshHost(
         
         
         
-        await writeDispatcherMark(dispatcherId);
+        await writeDispatcherMark(dispatcherId, opts.parentSessionId);
         
         
         
@@ -1462,6 +2010,11 @@ export function createCordisDshHost(
       pendingSpawns.clear();
       reservedDispatcherIds.clear();
       dispatcherActivated.clear();
+      dispatcherMarks.clear();
+      resumeRequested.clear();
+      pendingWakeTurns.clear();
+      workerSessions.clear();
+      parkedWorkerWakes.clear();
       
       
       for (const controller of spawnControllers.values()) {

@@ -155,7 +155,18 @@ export type SpawnResult =
 
 
 export type SteerResult =
-  | { readonly ok: true }
+  | {
+      readonly ok: true;
+      
+
+
+
+
+
+
+
+      readonly dormant?: true;
+    }
   | {
       readonly ok: false;
       readonly reason: "unknown-worker" | "not-running";

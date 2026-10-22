@@ -226,6 +226,17 @@ export function formatMessageAgentSteerNote(title: string): string {
 
 
 
+export function formatMessageAgentDormantSteerNote(title: string): string {
+  return `Message accepted for dormant worker "${title}". Its session is being resumed; the message is delivered as its next turn. If you message this worker again before it comes back, only the latest message applies.`;
+}
+
+
+
+
+
+
+
+
 
 
 
@@ -469,6 +480,15 @@ export function formatSpawnAck(input: {
 
 export function formatSteerNote(title: string): string {
   return `Correction parked for "${title}". It will fold in at the next step boundary and continue from where it is — no restart. If you send another correction before delivery, only the latest applies.`;
+}
+
+
+
+
+
+
+export function formatDormantSteerNote(title: string): string {
+  return `Correction accepted for dormant worker "${title}". Its session is being resumed; the correction is delivered as its next turn. If you send another correction before it comes back, only the latest applies.`;
 }
 
 

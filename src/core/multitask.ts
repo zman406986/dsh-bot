@@ -233,6 +233,38 @@ export interface MultitaskOptions {
 
 
 
+
+
+
+  readonly isDurablyMarkedDispatcher?: (sessionId: string) => boolean;
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  readonly findDurableWorker?: (
+    workerId: string,
+  ) => { readonly parentSessionId: string } | undefined;
+  
+
+
+
+
+
+
+
+
+
   readonly onInboxJobResolved?: (resolution: InboxJobResolution) => void;
   
   readonly awaits?: MultitaskAwaitOptions;
@@ -275,7 +307,28 @@ export interface Multitask {
 
 
 
+
+
+
+
+
+
+
   steerWorker(workerId: string, message: string): Promise<SteerResult>;
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  reclaimWorker(workerId: string, parentSessionId: string): boolean;
   
 
 
@@ -293,6 +346,15 @@ export interface Multitask {
 
   listWorkers(parentSessionId: string): WorkerSummary[];
   getWorker(workerId: string): WorkerRecord | undefined;
+  
+
+
+
+
+
+
+
+  durableWorkerParent(workerId: string): string | undefined;
   
 
 
@@ -387,6 +449,9 @@ export interface Multitask {
 
   dispose(): void;
   
+
+
+
 
 
 
@@ -491,6 +556,8 @@ export function createMultitask(
 ): Multitask {
   const durability = options?.durability;
   const isLiveDispatcherSession = options?.isLiveDispatcherSession;
+  const isDurablyMarkedDispatcher = options?.isDurablyMarkedDispatcher;
+  const findDurableWorker = options?.findDurableWorker;
   const workers = new Map<string, WorkerRecord>();
   
 
@@ -524,6 +591,15 @@ export function createMultitask(
 
 
   const unknownStateHolds = new Map<string, UnknownStateWorker>();
+  
+
+
+
+
+
+
+
+  const adoptedAwaitingMarker = new Map<string, string>();
   const steerQueue: SteerQueue = createSteerQueue();
   const todoLedger: TodoLedger = createTodoLedger();
   const peerInbox: PeerInbox = createPeerInbox(options?.peer);
@@ -630,6 +706,35 @@ export function createMultitask(
     } catch {
       
     }
+  }
+
+  
+
+
+
+
+
+
+  function forgetWorkerWake(workerId: string): void {
+    adoptedAwaitingMarker.delete(workerId);
+    try {
+      host.forgetWorkerWake?.(workerId);
+    } catch {
+      
+    }
+    if (durability === undefined) return;
+    void Promise.resolve(durability.deleteWorkerSession?.(workerId)).catch(
+      (error) => {
+        try {
+          console.warn(
+            `[multitask-dispatcher] worker session row for ${workerId} could not be dropped:`,
+            error,
+          );
+        } catch {
+          
+        }
+      },
+    );
   }
 
   
@@ -805,6 +910,11 @@ export function createMultitask(
         );
       }
     }
+    
+    
+    
+    
+    forgetWorkerWake(record.workerId);
     
     
     
@@ -1028,6 +1138,46 @@ export function createMultitask(
               toDurableMarker(record, todoExternalOf(record.todoId)),
             ),
           );
+          
+          
+          
+          
+          
+          
+          
+          
+          
+          
+          
+          
+          
+          if (!isTerminalStatus(record.status)) {
+            try {
+              host.rememberWorkerWake?.(workerId, request.parentSessionId);
+            } catch {
+              
+            }
+            try {
+              await Promise.resolve(
+                durability.writeWorkerSession?.({
+                  sessionId: workerId,
+                  parentSessionId: request.parentSessionId,
+                }),
+              );
+            } catch (error) {
+              
+              
+              
+              try {
+                console.warn(
+                  `[multitask-dispatcher] worker session row for ${workerId} could not be written:`,
+                  error,
+                );
+              } catch {
+                
+              }
+            }
+          }
         }
         notifyRosterChanged(request.parentSessionId);
         return { ok: true, workerId };
@@ -1073,6 +1223,10 @@ export function createMultitask(
       void durability?.deleteWorkerMarker(workerId);
       
       
+      
+      forgetWorkerWake(workerId);
+      
+      
       await host.interruptWorker(workerId);
       return { ok: true };
     },
@@ -1080,6 +1234,24 @@ export function createMultitask(
     async steerWorker(workerId: string, message: string): Promise<SteerResult> {
       const record = workers.get(workerId);
       if (record === undefined) {
+        
+        
+        
+        
+        
+        
+        
+        const durable = findDurableWorker?.(workerId);
+        if (durable !== undefined) {
+          const wake = host.wakeDormantWorker;
+          if (wake !== undefined) {
+            
+            
+            
+            await wake.call(host, workerId, wrapParentCorrection(message));
+            return { ok: true, dormant: true };
+          }
+        }
         return {
           ok: false,
           reason: "unknown-worker",
@@ -1122,6 +1294,53 @@ export function createMultitask(
       }
     },
 
+    reclaimWorker(workerId: string, parentSessionId: string): boolean {
+      
+      
+      
+      
+      const hold = unknownStateHolds.get(workerId);
+      if (hold === undefined) {
+        
+        
+        
+        
+        
+        if (!workers.has(workerId)) {
+          adoptedAwaitingMarker.set(workerId, parentSessionId);
+        }
+        return false;
+      }
+      if (hold.parentSessionId !== parentSessionId) return false;
+      adoptedAwaitingMarker.delete(workerId);
+      unknownStateHolds.delete(workerId);
+      workers.set(workerId, {
+        workerId,
+        parentSessionId,
+        streamKey: hold.streamKey,
+        title: hold.title,
+        
+        
+        
+        status: "spawned",
+        
+        
+        startedAtMs: Date.now(),
+        toolCallCount: 0,
+        transcriptRef: hold.transcriptRef,
+        todoId: hold.todoId,
+        redriveAttempts: 0,
+      });
+      
+      
+      liveByStreamKey.set(
+        liveStreamKeyId(parentSessionId, hold.streamKey),
+        workerId,
+      );
+      notifyRosterChanged(parentSessionId);
+      return true;
+    },
+
     noteSteerReceived(workerId: string): void {
       transition(workerId, { type: "steer-received" });
     },
@@ -1156,6 +1375,10 @@ export function createMultitask(
 
     getWorker(workerId: string): WorkerRecord | undefined {
       return workers.get(workerId);
+    },
+
+    durableWorkerParent(workerId: string): string | undefined {
+      return findDurableWorker?.(workerId)?.parentSessionId;
     },
 
     createTodo(input: CreateTodoInput): TodoItem {
@@ -1352,6 +1575,33 @@ export function createMultitask(
       for (const marker of markers) {
         
         if (workers.has(marker.workerId)) continue;
+        
+        
+        
+        
+        
+        if (adoptedAwaitingMarker.has(marker.workerId)) {
+          adoptedAwaitingMarker.delete(marker.workerId);
+          const recovered: WorkerRecord = {
+            workerId: marker.workerId,
+            parentSessionId: marker.parentSessionId,
+            streamKey: marker.streamKey,
+            title: marker.title,
+            status: "spawned",
+            startedAtMs: Date.now(),
+            toolCallCount: 0,
+            transcriptRef: marker.transcriptRef,
+            todoId: marker.todoId,
+            redriveAttempts: marker.redriveAttempts ?? 0,
+          };
+          workers.set(recovered.workerId, recovered);
+          liveByStreamKey.set(
+            liveStreamKeyId(marker.parentSessionId, marker.streamKey),
+            recovered.workerId,
+          );
+          restored.push(recovered);
+          continue;
+        }
         if (!isTerminalStatus(marker.status)) {
           
           
@@ -1447,6 +1697,28 @@ export function createMultitask(
       
       if (durability !== undefined) {
         await Promise.resolve(durability.deleteWorkerMarker(workerId));
+        
+        
+        
+        
+        try {
+          await Promise.resolve(durability.deleteWorkerSession?.(workerId));
+        } catch (error) {
+          try {
+            console.warn(
+              `[multitask-dispatcher] worker session row for ${workerId} could not be dropped:`,
+              error,
+            );
+          } catch {
+            
+          }
+        }
+      }
+      
+      try {
+        host.forgetWorkerWake?.(workerId);
+      } catch {
+        
       }
       return true;
     },
@@ -1482,12 +1754,24 @@ export function createMultitask(
         };
       }
       if (isLiveDispatcherSession !== undefined && !isLiveDispatcherSession(sessionId)) {
-        return {
-          ok: false,
-          messageId: envelope.messageId,
-          reason: "unknown-target",
-          detail: `no live dispatcher session "${sessionId}" — the message was not delivered`,
-        };
+        
+        
+        
+        
+        
+        
+        
+        const durablyMarked =
+          isDurablyMarkedDispatcher !== undefined &&
+          isDurablyMarkedDispatcher(sessionId);
+        if (!durablyMarked) {
+          return {
+            ok: false,
+            messageId: envelope.messageId,
+            reason: "unknown-target",
+            detail: `no live dispatcher session "${sessionId}" — the message was not delivered`,
+          };
+        }
       }
       const result = peerInbox.send(sessionId, envelope);
       if (!result.ack.ok || !result.appended) {
