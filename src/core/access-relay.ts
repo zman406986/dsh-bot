@@ -183,6 +183,13 @@ export interface AccessRelay {
   
   clear(workerId: string): void;
   listPending(parentSessionId?: string): readonly AccessTicket[];
+  
+
+
+
+
+
+  dispose(): void;
 }
 
 interface LiveTicket {
@@ -244,6 +251,13 @@ export function createAccessRelay(options: AccessRelayOptions): AccessRelay {
 
   
   const byWorker = new Map<string, LiveTicket>();
+  
+
+
+
+
+
+  let closed = false;
 
   async function deliverDecision(
     workerId: string,
@@ -265,6 +279,10 @@ export function createAccessRelay(options: AccessRelayOptions): AccessRelay {
     workerId: string,
     decision: AccessDecision,
   ): boolean {
+    
+    
+    
+    if (closed) return false;
     const live = byWorker.get(workerId);
     if (live === undefined) return false;
     byWorker.delete(workerId);
@@ -289,6 +307,9 @@ export function createAccessRelay(options: AccessRelayOptions): AccessRelay {
 
   return {
     noteRequest(event: AccessRequestEvent, parentSessionId: string): void {
+      
+      
+      if (closed) return;
       
       if (byWorker.has(event.workerId)) return;
       if (!isWorkerLive(event.workerId)) return;
@@ -358,6 +379,19 @@ export function createAccessRelay(options: AccessRelayOptions): AccessRelay {
       const all = [...byWorker.values()].map((live) => live.ticket);
       if (parentSessionId === undefined) return all;
       return all.filter((t) => t.parentSessionId === parentSessionId);
+    },
+
+    dispose(): void {
+      
+      
+      
+      
+      
+      closed = true;
+      for (const live of byWorker.values()) {
+        live.cancelTimeout();
+      }
+      byWorker.clear();
     },
   };
 }

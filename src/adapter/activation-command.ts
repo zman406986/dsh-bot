@@ -41,9 +41,11 @@ export const DISPATCHER_START_DESCRIPTION =
 
 
 
+
+
 export const ACTIVATION_PRESENCE_HINT =
-  "The Workers panel shows live progress; results arrive in this chat as " +
-  "they finish.";
+  "The dispatcher reports progress as it works; results arrive in this chat " +
+  "as they finish.";
 
 
 export const DISPATCHER_START_SUCCESS =

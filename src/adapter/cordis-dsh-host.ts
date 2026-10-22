@@ -902,6 +902,96 @@ export function createCordisDshHost(
 
 
 
+  async function writeDispatcherMark(sessionId: string): Promise<void> {
+    const store = markers;
+    if (store === undefined || store.writeDispatcherMark === undefined) return;
+    try {
+      await store.writeDispatcherMark({ sessionId });
+    } catch (error) {
+      try {
+        console.warn(
+          `[multitask-dispatcher] dispatcher mark for ${sessionId} could not be written:`,
+          error,
+        );
+      } catch {
+        
+      }
+    }
+  }
+
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  function resumeMarkedDispatcher(
+    childAgent: AgentLike,
+    sessionId: string,
+  ): void {
+    const store = markers;
+    if (store === undefined || store.readDispatcherMark === undefined) return;
+    if (dispatcherActivated.has(sessionId)) return;
+    void Promise.resolve()
+      .then(() => store.readDispatcherMark?.(sessionId))
+      .then((mark) => {
+        if (mark === undefined) return;
+        activateSpawnedDispatcher(childAgent, sessionId);
+      })
+      .catch((error) => {
+        
+        
+        try {
+          console.warn(
+            `[multitask-dispatcher] dispatcher mark for ${sessionId} could not be read:`,
+            error,
+          );
+        } catch {
+          
+        }
+      });
+  }
+
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -918,6 +1008,11 @@ export function createCordisDshHost(
     const parentSessionId = String(child.session?.header?.parentSession ?? "");
     if (parentSessionId === "") return;
     const childSessionId = String(child.session?.id ?? "");
+    
+    
+    if (childSessionId !== "") {
+      resumeMarkedDispatcher(child as AgentLike, childSessionId);
+    }
     if (
       childSessionId !== "" &&
       (reservedDispatcherIds.has(childSessionId) ||
@@ -1273,10 +1368,20 @@ export function createCordisDshHost(
         
         
         
+        
         const childAgent = ctx.agents.get(dispatcherId);
         if (childAgent !== undefined) {
           activateSpawnedDispatcher(childAgent, dispatcherId);
         }
+        
+        
+        
+        
+        
+        
+        
+        
+        await writeDispatcherMark(dispatcherId);
         
         
         

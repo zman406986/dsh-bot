@@ -151,8 +151,9 @@ export const localeDictionary: LocaleDictionary = {
     
     
     
+    
     "activation.presence-hint":
-      "The Workers panel shows live progress; results arrive in this chat as they finish.",
+      "The dispatcher reports progress as it works; results arrive in this chat as they finish.",
     
     
     
@@ -305,6 +306,7 @@ export const localeDictionary: LocaleDictionary = {
     
     
     
+    
     "indicator.dispatcher": "Dispatcher session",
     "indicator.worker": "Worker session",
   },
@@ -337,7 +339,7 @@ export const localeDictionary: LocaleDictionary = {
     "toolview.field.peer": "目标会话",
     "toolview.field.priority": "优先",
     "activation.presence-hint":
-      "“工作者”面板会显示实时进度；结果完成后会直接送达本聊天。",
+      "调度器会在工作中随时汇报进度；结果完成后会直接送达本聊天。",
     "roster.steer.button": "纠偏",
     "roster.steer.hint": "已为 {workerId} 填入输入框——请检查后发送。",
     "roster.steer.copy-fallback":

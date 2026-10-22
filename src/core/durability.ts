@@ -116,6 +116,24 @@ export interface CompactionBoundary {
 
 
 
+
+
+
+
+
+
+
+
+
+export interface DurableDispatcherMark {
+  readonly sessionId: string;
+}
+
+
+
+
+
+
 export interface CompactionBoundaryStore {
   
   writeCompactionBoundary(boundary: CompactionBoundary): void | Promise<void>;
@@ -152,6 +170,26 @@ export interface DurabilityPort {
   ): readonly DurableWorkerMarker[] | Promise<readonly DurableWorkerMarker[]>;
   
   deleteWorkerMarker(workerId: string): void | Promise<void>;
+  
+
+
+
+
+
+
+
+
+  writeDispatcherMark?(mark: DurableDispatcherMark): void | Promise<void>;
+  
+
+
+
+  readDispatcherMark?(
+    sessionId: string,
+  ):
+    | DurableDispatcherMark
+    | undefined
+    | Promise<DurableDispatcherMark | undefined>;
 }
 
 
@@ -223,6 +261,8 @@ export interface InMemoryDurability
   readonly markers: Map<string, DurableWorkerMarker>;
   
   readonly boundaries: Map<string, CompactionBoundary>;
+  
+  readonly dispatcherMarks: Map<string, DurableDispatcherMark>;
 }
 
 export function createInMemoryDurability(): InMemoryDurability {
@@ -230,9 +270,12 @@ export function createInMemoryDurability(): InMemoryDurability {
   
   
   const boundaries = new Map<string, CompactionBoundary>();
+  
+  const dispatcherMarks = new Map<string, DurableDispatcherMark>();
   return {
     markers,
     boundaries,
+    dispatcherMarks,
     writeWorkerMarker(marker: DurableWorkerMarker): void {
       markers.set(marker.workerId, { ...marker });
     },
@@ -253,6 +296,12 @@ export function createInMemoryDurability(): InMemoryDurability {
       sessionId: string,
     ): CompactionBoundary | undefined {
       return boundaries.get(sessionId);
+    },
+    writeDispatcherMark(mark: DurableDispatcherMark): void {
+      dispatcherMarks.set(mark.sessionId, { ...mark });
+    },
+    readDispatcherMark(sessionId: string): DurableDispatcherMark | undefined {
+      return dispatcherMarks.get(sessionId);
     },
   };
 }

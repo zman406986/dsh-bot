@@ -56,6 +56,12 @@
 
 
 
+
+
+
+
+
+
 import type { JSX } from "react";
 import { LOCALE_NAMESPACE, type TranslateFn } from "./overlay.js";
 
@@ -63,24 +69,7 @@ import { LOCALE_NAMESPACE, type TranslateFn } from "./overlay.js";
 
 
 
-export const HEADER_ACTIONS_SLOT = "conversation.session.header.actions";
-
-
-
-
-
 export const SIDEBAR_LEADING_SLOT = "sidebar.session.row.leading";
-
-
-export const WORKER_GLYPH_ENTRY_ID = "multitask-dispatcher-worker-kind";
-
-
-
-
-
-export const WORKER_GLYPH_ORDER = 5;
-
-
 
 
 
@@ -96,6 +85,9 @@ export const DISPATCHER_GLYPH_ENTRY_ID = "multitask-dispatcher-kind";
 
 
 export const DISPATCHER_GLYPH = "◆";
+
+
+
 
 export const WORKER_GLYPH = "↳";
 
@@ -178,14 +170,8 @@ export interface SessionKindGlyphRegistrationOptions {
 }
 
 
-export function workerGlyphRegistration(): SessionKindGlyphRegistrationOptions {
-  return {
-    name: HEADER_ACTIONS_SLOT,
-    id: WORKER_GLYPH_ENTRY_ID,
-    order: WORKER_GLYPH_ORDER,
-    locale: LOCALE_NAMESPACE,
-  };
-}
+
+
 
 
 

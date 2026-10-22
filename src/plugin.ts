@@ -1362,9 +1362,20 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       multitask.clearSessionAccessPolicy();
       
       
+      
+      
+      
       for (const pump of accessPumps.values()) {
         pump.reset();
       }
+      
+      
+      
+      
+      
+      
+      
+      multitask.dispose();
       host.dispose();
       void markers.dispose();
     },

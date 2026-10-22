@@ -162,8 +162,6 @@ export interface MultitaskWakeOptions {
 
   readonly coalesceWindowMs?: number;
   
-  readonly now?: () => number;
-  
   readonly schedule?: (fn: () => void, ms: number) => () => void;
   
   readonly coalesceFailBudget?: number;
@@ -385,6 +383,16 @@ export interface Multitask {
 
 
 
+
+
+  dispose(): void;
+  
+
+
+
+
+
+
   sendPeer(sessionId: string, envelope: PeerEnvelope): PeerSendAck;
   
   listPendingPeers(sessionId: string): readonly PeerEnvelope[];
@@ -527,7 +535,6 @@ export function createMultitask(
     ...(wakeOptions?.coalesceWindowMs !== undefined
       ? { coalesceWindowMs: wakeOptions.coalesceWindowMs }
       : {}),
-    ...(wakeOptions?.now !== undefined ? { now: wakeOptions.now } : {}),
     ...(wakeOptions?.schedule !== undefined
       ? { schedule: wakeOptions.schedule }
       : {}),
@@ -1445,6 +1452,17 @@ export function createMultitask(
     },
 
     wakeBus,
+    dispose(): void {
+      
+      
+      
+      
+      
+      
+      
+      accessRelay.dispose();
+      wakeBus.dispose();
+    },
     todos: todoLedger,
     sendPeer(sessionId: string, envelope: PeerEnvelope): PeerSendAck {
       

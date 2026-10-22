@@ -51,6 +51,8 @@
 
 
 
+
+
 import { createElement } from "react";
 import type { JSX } from "react";
 import type { ClientContext } from "./context.js";
@@ -121,7 +123,6 @@ import {
 import { createOnboardingPane } from "./onboarding-pane.js";
 import {
   createSessionKindGlyph,
-  workerGlyphRegistration,
   dispatcherGlyphRegistration,
 } from "./session-kind.js";
 
@@ -303,17 +304,6 @@ export function applyClientModule(
   
   
   
-  ctx.slots.inject(
-    workerGlyphRegistration().name,
-    () => {
-      const t = ctx.locale.bind(LOCALE_NAMESPACE);
-      return ctx.slots.register(
-        workerGlyphRegistration(),
-        createSessionKindGlyph("worker", t),
-      );
-    },
-  );
-
   ctx.slots.inject(
     dispatcherGlyphRegistration().name,
     () => {

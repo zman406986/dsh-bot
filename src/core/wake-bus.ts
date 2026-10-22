@@ -239,7 +239,8 @@ interface SessionWakeState {
 
 
 
-  coalescing: { cancel: () => void; dueAtMs: number } | null;
+
+  coalescing: { cancel: () => void } | null;
 }
 
 export interface WakeBusDegradedInfo {
@@ -275,8 +276,6 @@ export interface WakeBusOptions {
 
 
   coalesceWindowMs?: number;
-  
-  now?: () => number;
   
 
 
@@ -349,7 +348,6 @@ function defaultSchedule(fn: () => void, ms: number): () => void {
 export function createWakeBus(options: WakeBusOptions): WakeBus {
   const { onDeliver, onInterrupt, onDrain } = options;
   const coalesceWindowMs = options.coalesceWindowMs ?? 0;
-  const now = options.now ?? Date.now;
   const schedule = options.schedule ?? defaultSchedule;
   const coalesceFailBudget =
     options.coalesceFailBudget ?? DEFAULT_COALESCE_FAIL_BUDGET;
@@ -406,7 +404,6 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
   ): void {
     if (state.coalescing !== null) return;
     const gen = generation;
-    const dueAtMs = now() + coalesceWindowMs;
     const cancel = schedule(() => {
       
       if (gen !== generation) return;
@@ -417,7 +414,7 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
       if (current.busy) return;
       runCoalescedDrain(sessionId, current);
     }, coalesceWindowMs);
-    state.coalescing = { cancel, dueAtMs };
+    state.coalescing = { cancel };
   }
 
   

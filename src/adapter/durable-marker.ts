@@ -1,6 +1,7 @@
 import type {
   CompactionBoundary,
   CompactionBoundaryStore,
+  DurableDispatcherMark,
   DurableWorkerMarker,
   DurabilityPort,
 } from "../core/durability.js";
@@ -36,6 +37,19 @@ export const INBOX_TABLE_NAME = "inbox_jobs";
 
 
 export const COMPACTION_BOUNDARY_TABLE_NAME = "compaction_boundaries";
+
+
+
+
+
+
+
+
+
+
+export const DISPATCHER_SESSION_TABLE_NAME = "dispatcher_sessions";
+
+
 
 
 
@@ -242,6 +256,25 @@ const compactionBoundaryValueSchema = {
 };
 
 
+
+
+
+function parseDispatcherMark(value: unknown): DurableDispatcherMark {
+  if (typeof value !== "object" || value === null) {
+    throw new Error("dispatcher mark must be an object");
+  }
+  const m = value as Record<string, unknown>;
+  if (typeof m.sessionId !== "string" || m.sessionId.length === 0) {
+    throw new Error("dispatcher mark.sessionId must be a non-empty string");
+  }
+  return value as DurableDispatcherMark;
+}
+
+const dispatcherMarkValueSchema = {
+  parse: parseDispatcherMark,
+};
+
+
 export function markerDomainSpec(): unknown {
   return {
     name: MARKER_DOMAIN_NAME,
@@ -255,6 +288,9 @@ export function markerDomainSpec(): unknown {
       },
       [COMPACTION_BOUNDARY_TABLE_NAME]: {
         valueSchema: compactionBoundaryValueSchema,
+      },
+      [DISPATCHER_SESSION_TABLE_NAME]: {
+        valueSchema: dispatcherMarkValueSchema,
       },
     },
   };
@@ -278,6 +314,7 @@ export interface StorageDomainDurability
   
   dispose(): Promise<void>;
 }
+
 
 
 
@@ -325,6 +362,16 @@ export function createStorageDomainDurability(
         domain.table(
           COMPACTION_BOUNDARY_TABLE_NAME,
         ) as unknown as KvTableLike<CompactionBoundary>,
+    );
+  }
+
+  function ensureDispatcherTable(): Promise<KvTableLike<DurableDispatcherMark>> {
+    
+    return ensureDomain().then(
+      (domain) =>
+        domain.table(
+          DISPATCHER_SESSION_TABLE_NAME,
+        ) as unknown as KvTableLike<DurableDispatcherMark>,
     );
   }
 
@@ -389,6 +436,20 @@ export function createStorageDomainDurability(
       sessionId: string,
     ): Promise<CompactionBoundary | undefined> {
       const table = await ensureBoundaryTable();
+      return table.get(sessionId);
+    },
+
+    
+    
+    async writeDispatcherMark(mark: DurableDispatcherMark): Promise<void> {
+      const table = await ensureDispatcherTable();
+      await table.put(mark.sessionId, mark);
+    },
+
+    async readDispatcherMark(
+      sessionId: string,
+    ): Promise<DurableDispatcherMark | undefined> {
+      const table = await ensureDispatcherTable();
       return table.get(sessionId);
     },
 
