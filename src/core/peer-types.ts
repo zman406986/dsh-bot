@@ -46,6 +46,24 @@ export interface WorkerReplyOrigin {
 }
 
 
+
+
+
+
+
+
+
+
+
+
+
+export interface AgentMessageWakeOrigin {
+  readonly kind: "agent-message";
+  readonly form: "relay";
+  readonly senderSessionId: string;
+}
+
+
 export interface PeerEnvelope {
   
   readonly messageId: string;

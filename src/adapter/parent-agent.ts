@@ -95,6 +95,23 @@ export type ActivationOutcome =
       readonly reason: "not-top-level" | "already-active-here" | "unbound";
     };
 
+
+
+
+
+
+
+
+
+
+
+export type SpawnedActivationOutcome =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly reason: "already-active-here" | "unbound" | "session-mismatch";
+    };
+
 export interface BindDispatcherLifecycleResult {
   
 
@@ -103,6 +120,26 @@ export interface BindDispatcherLifecycleResult {
 
 
   activate(agent: AgentLike): ActivationOutcome;
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  activateSpawnedDispatcher(
+    agent: AgentLike,
+    sessionId: string,
+  ): SpawnedActivationOutcome;
   
 
 
@@ -322,6 +359,27 @@ export function bindDispatcherLifecycle(
     }),
   );
 
+  
+
+
+
+
+  function bindActivation(agent: AgentLike, sessionId: string): void {
+    
+    
+    sessions.set(sessionId, agent);
+    
+    
+    activationSeq += 1;
+    generations.set(sessionId, activationSeq);
+    host.bindParent(agent, sessionId);
+    
+    if (policyEnabled) {
+      tryInject(agent, assembleSessionPolicy(true));
+    }
+    onActivated?.(sessionId);
+  }
+
   return {
     activate(agent: AgentLike): ActivationOutcome {
       
@@ -337,19 +395,30 @@ export function bindDispatcherLifecycle(
       if (sessions.has(sessionId)) {
         return { ok: false, reason: "already-active-here" };
       }
-      
-      
-      sessions.set(sessionId, agent);
-      
-      
-      activationSeq += 1;
-      generations.set(sessionId, activationSeq);
-      host.bindParent(agent, sessionId);
-      
-      if (policyEnabled) {
-        tryInject(agent, assembleSessionPolicy(true));
+      bindActivation(agent, sessionId);
+      return { ok: true };
+    },
+
+    
+
+
+
+
+
+    activateSpawnedDispatcher(
+      agent: AgentLike,
+      sessionId: string,
+    ): SpawnedActivationOutcome {
+      if (unbound) {
+        return { ok: false, reason: "unbound" };
       }
-      onActivated?.(sessionId);
+      if (String(agent.session.id) !== sessionId) {
+        return { ok: false, reason: "session-mismatch" };
+      }
+      if (sessions.has(sessionId)) {
+        return { ok: false, reason: "already-active-here" };
+      }
+      bindActivation(agent, sessionId);
       return { ok: true };
     },
 

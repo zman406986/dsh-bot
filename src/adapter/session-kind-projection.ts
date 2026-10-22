@@ -64,8 +64,23 @@
 
 
 
-import { DISPATCHER_START_COMMAND } from "./activation-command.js";
-import { DISPATCHER_STOP_COMMAND } from "./stop-command.js";
+
+
+
+
+
+
+
+
+
+
+
+
+
+import {
+  DISPATCHER_START_COMMAND,
+  LEGACY_DISPATCHER_START_COMMAND,
+} from "./activation-command.js";
 
 
 export const SESSION_KIND_PROJECTION_KEY = "sessionKind";
@@ -81,6 +96,13 @@ export const DISPATCHER_SESSION_KIND = "dispatcher";
 
 
 export type DispatcherSessionKind = typeof DISPATCHER_SESSION_KIND;
+
+
+
+
+
+
+export const LEGACY_DISPATCHER_STOP_COMMAND = "dispatcher-stop";
 
 
 
@@ -192,14 +214,26 @@ export function applySessionKindProjection(
     ) {
       return state;
     }
-    if (commandName === DISPATCHER_START_COMMAND) {
+    
+    
+    
+    
+    
+    if (
+      commandName === DISPATCHER_START_COMMAND ||
+      commandName === LEGACY_DISPATCHER_START_COMMAND
+    ) {
       if (state.pendingStarts.includes(commandId)) return state;
       return {
         ...state,
         pendingStarts: [...state.pendingStarts, commandId],
       };
     }
-    if (commandName === DISPATCHER_STOP_COMMAND) {
+    
+    
+    
+    
+    if (commandName === LEGACY_DISPATCHER_STOP_COMMAND) {
       if (state.pendingStops.includes(commandId)) return state;
       return {
         ...state,

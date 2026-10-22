@@ -16,7 +16,16 @@ import type {
 import type { ActivationOutcome } from "./parent-agent.js";
 
 
-export const DISPATCHER_START_COMMAND = "dispatcher-start";
+
+
+
+
+
+
+export const DISPATCHER_START_COMMAND = "dsh-bot";
+
+
+export const LEGACY_DISPATCHER_START_COMMAND = "dispatcher-start";
 
 
 export const DISPATCHER_START_DESCRIPTION =

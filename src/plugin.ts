@@ -25,7 +25,6 @@ import {
   registerDispatcherResolveCommand,
   registerDispatcherStartCommand,
   registerDispatcherSteerCommand,
-  registerDispatcherStopCommand,
   registerDispatcherTools,
   registerSessionKindProjection,
   registerMicrocompact,
@@ -45,6 +44,7 @@ import {
   type AccessPromptPump,
   type AdapterContext,
   type CordisDshHost,
+  type DispatcherSpawnOptions,
   type SessionProjectionChildLike,
   type StorageDomainDurability,
   type TokenMeterLike,
@@ -436,6 +436,7 @@ export function composeWakeText(
 
 
 
+
 export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
@@ -447,6 +448,8 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     return;
   }
 
+  
+  
   
   
   
@@ -617,6 +620,17 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
         },
       });
     },
+    
+    
+    
+    
+    
+    
+    
+    
+    onDispatcherSpawned: (agent, sessionId) => {
+      lifecycle.activateSpawnedDispatcher(agent, sessionId);
+    },
   });
   const accessTimeoutMs = config.accessRequestTimeoutMs?.get();
   
@@ -645,6 +659,12 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       lifecycle.isDispatcherSession(sessionId),
     
     
+    
+    
+    
+    isAgentAlive: (workerId) => ctx.agents.get(workerId) !== undefined,
+    
+    
     onInboxJobResolved: writeInboxResolution,
   });
   multitaskRef = multitask;
@@ -655,6 +675,20 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
   host.onWorkerToolCall((workerId) => multitask.noteToolCall(workerId));
+
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  host.onDispatcherUserMessage((sessionId) => {
+    multitask.releaseWaits(sessionId, "user-message");
+  });
 
   
   
@@ -760,6 +794,16 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
   const sessionToolDisposers = new Map<string, Array<() => void>>();
+  
+
+
+
+
+
+
+
+
+  const accessToolHoldersBySession = new Set<string>();
   let globalAccessDisposer: (() => void) | null = null;
   let accessToolHolders = 0;
 
@@ -809,6 +853,17 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     globalAccessDisposer = null;
   };
 
+  
+
+
+
+
+
+  const releaseGlobalAccessToolForSession = (sessionId: string): void => {
+    if (!accessToolHoldersBySession.delete(sessionId)) return;
+    releaseGlobalAccessTool();
+  };
+
   const activateToolSurface = (sessionId: string): void => {
     if (sessionToolDisposers.has(sessionId)) return;
     const agent = host.parentAgentOf(sessionId);
@@ -830,6 +885,13 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       
       requestDispatchApproval: dispatchApprovalSeamFor(ctx, host, sessionId),
+      
+      
+      
+      
+      
+      spawnDispatcher: (opts: DispatcherSpawnOptions) =>
+        host.spawnDispatcher(opts),
     };
     
     
@@ -842,6 +904,7 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
         ? registerDispatcherTools({ ctx: { tools: scopedTools }, ...toolDeps })
         : registerDispatcherTools({ ctx, ...toolDeps });
     acquireGlobalAccessTool();
+    accessToolHoldersBySession.add(sessionId);
     sessionToolDisposers.set(sessionId, disposers);
   };
 
@@ -855,7 +918,7 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       }
       sessionToolDisposers.delete(sessionId);
     }
-    releaseGlobalAccessTool();
+    releaseGlobalAccessToolForSession(sessionId);
   };
 
   const deactivateAllToolSurfaces = (): void => {
@@ -951,6 +1014,12 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       
       multitask.clearSessionAccessPolicy(sessionId);
+      
+      
+      
+      
+      
+      multitask.cancelWaits(sessionId);
       
       
       
@@ -1214,7 +1283,7 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       activeSessionId: () => lifecycle.dispatcherSessionId(),
       activate: (agent) => lifecycle.activate(agent),
     });
-  }, "multitask-dispatcher: dispatcher-start command");
+  }, "multitask-dispatcher: dsh-bot command");
 
   
   
@@ -1261,26 +1330,6 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       isWildcardTarget: isWildcardAccessTarget,
     });
   }, "multitask-dispatcher: dispatcher-resolve command");
-
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  ctx.effect(function* () {
-    yield registerDispatcherStopCommand({
-      ctx,
-      activeSessionIds: () => lifecycle.dispatcherSessionIds(),
-      deactivate: (sessionId) => lifecycle.deactivate(sessionId),
-    });
-  }, "multitask-dispatcher: dispatcher-stop command");
 
   
   

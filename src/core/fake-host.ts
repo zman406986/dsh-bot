@@ -1,6 +1,12 @@
 import type { DshHost } from "./dsh-host.js";
 import type { AccessRequestEvent } from "./access-types.js";
-import type { SettledEvent, SpawnOptions } from "./types.js";
+import type { AgentMessageWakeOrigin } from "./peer-types.js";
+import type {
+  DispatcherSpawnOptions,
+  DispatcherSpawnResult,
+  SettledEvent,
+  SpawnOptions,
+} from "./types.js";
 
 export interface SpawnCall {
   prompt: string;
@@ -8,9 +14,25 @@ export interface SpawnCall {
   workerId: string;
 }
 
+
+
+
+
+
+export interface DispatcherSpawnCall {
+  opts: DispatcherSpawnOptions;
+  dispatcherId: string;
+}
+
 export interface SendMessageCall {
   workerId: string;
   message: string;
+}
+
+
+export interface WakeOriginCall {
+  sessionId: string;
+  origin: AgentMessageWakeOrigin | undefined;
 }
 
 
@@ -21,20 +43,56 @@ export interface SendMessageCall {
 
 export class FakeDshHost implements DshHost {
   readonly spawnCalls: SpawnCall[] = [];
+  
+
+
+
+
+  readonly dispatcherSpawnCalls: DispatcherSpawnCall[] = [];
   readonly interruptCalls: string[] = [];
   readonly sendMessageCalls: SendMessageCall[] = [];
   readonly wakeCalls: string[] = [];
+  
+
+
+
+
+
+
+  readonly wakeOrigins: WakeOriginCall[] = [];
   readonly interruptDispatcherCalls: string[] = [];
 
   #settledCallbacks: Array<(event: SettledEvent) => void> = [];
   #stepBoundaryCallbacks: Array<(workerId: string) => void | Promise<void>> = [];
   #accessRequestCallbacks: Array<(event: AccessRequestEvent) => void> = [];
   #nextId = 1;
+  
+
+
+
+
+  #nextDispatcherId = 1;
 
   async spawnWorker(prompt: string, opts: SpawnOptions): Promise<string> {
     const workerId = `fake-worker-${this.#nextId++}`;
+    
+    
+    
+    opts.onWorkerId?.(workerId);
     this.spawnCalls.push({ prompt, opts, workerId });
     return workerId;
+  }
+
+  
+
+
+
+  async spawnDispatcher(
+    opts: DispatcherSpawnOptions,
+  ): Promise<DispatcherSpawnResult> {
+    const dispatcherId = `fake-dispatcher-${this.#nextDispatcherId++}`;
+    this.dispatcherSpawnCalls.push({ opts, dispatcherId });
+    return { dispatcherId };
   }
 
   async interruptWorker(workerId: string): Promise<void> {
@@ -57,8 +115,17 @@ export class FakeDshHost implements DshHost {
     this.#accessRequestCallbacks.push(cb);
   }
 
-  async requestDispatcherWakeup(sessionId: string): Promise<void> {
+  
+
+
+
+
+  async requestDispatcherWakeup(
+    sessionId: string,
+    origin?: AgentMessageWakeOrigin,
+  ): Promise<void> {
     this.wakeCalls.push(sessionId);
+    this.wakeOrigins.push({ sessionId, origin });
   }
 
   async requestDispatcherInterrupt(sessionId: string): Promise<void> {

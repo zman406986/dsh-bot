@@ -62,6 +62,47 @@ export interface SpawnOptions {
 
 
   credentialNames?: readonly string[];
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  onWorkerId?: (workerId: string) => void;
+}
+
+
+
+
+
+
+
+export interface DispatcherSpawnOptions {
+  
+  parentSessionId: string;
+  
+  title: string;
+  
+  prompt: string;
+  
+
+
+
+
+  signal?: AbortSignal;
+}
+
+
+export interface DispatcherSpawnResult {
+  
+  readonly dispatcherId: string;
 }
 
 

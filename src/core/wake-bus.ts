@@ -2,7 +2,7 @@ import type {
   AccessNotice,
   AccessRequestNotice,
 } from "./access-types.js";
-import type { PeerNotice } from "./peer-types.js";
+import type { AgentMessageWakeOrigin, PeerNotice } from "./peer-types.js";
 import type { TerminalWorkerStatus } from "./types.js";
 
 
@@ -57,6 +57,14 @@ export interface ExternalJobNotice {
 }
 
 
+
+
+
+
+
+export type { AgentMessageWakeOrigin };
+
+
 export interface WakeEvent {
   readonly sessionId: string;
   readonly source: WakeSource;
@@ -70,6 +78,12 @@ export interface WakeEvent {
 
 
   readonly peerMessages?: readonly PeerNotice[];
+  
+
+
+
+
+  readonly messageOrigin?: AgentMessageWakeOrigin;
   
 
 
@@ -237,7 +251,12 @@ export interface WakeBusDegradedInfo {
 
 export interface WakeBusOptions {
   
-  onDeliver: (sessionId: string) => void;
+
+
+
+
+
+  onDeliver: (sessionId: string, origin?: AgentMessageWakeOrigin) => void;
   
 
 
@@ -480,10 +499,28 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
   }
 
   
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
   function makePeerWake(
     sessionId: string,
     peerMessages: readonly PeerNotice[],
   ): WakeEvent {
+    const opener = peerMessages[0];
     return {
       sessionId,
       source: "peer",
@@ -491,6 +528,15 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
       accessRequests: [],
       accessNotices: [],
       peerMessages,
+      ...(opener !== undefined
+        ? {
+            messageOrigin: {
+              kind: "agent-message" as const,
+              form: "relay" as const,
+              senderSessionId: opener.fromAgentId,
+            },
+          }
+        : {}),
     };
   }
 
@@ -503,17 +549,19 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
     if (state.priorityPeers.length > 0) {
       const peerMessages = state.priorityPeers;
       state.priorityPeers = [];
-      state.ready = makePeerWake(sessionId, peerMessages);
+      const wake = makePeerWake(sessionId, peerMessages);
+      state.ready = wake;
       state.pendingOwner = "peer";
-      onDeliver(sessionId);
+      onDeliver(sessionId, wake.messageOrigin);
       return;
     }
     if (state.normalPeers.length > 0) {
       const peerMessages = state.normalPeers;
       state.normalPeers = [];
-      state.ready = makePeerWake(sessionId, peerMessages);
+      const wake = makePeerWake(sessionId, peerMessages);
+      state.ready = wake;
       state.pendingOwner = "peer";
-      onDeliver(sessionId);
+      onDeliver(sessionId, wake.messageOrigin);
       return;
     }
     
@@ -683,7 +731,7 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
         if (effectivePriority) {
           becomeReadyPriorityPeer(input.sessionId, state, notice);
           onInterrupt?.(input.sessionId);
-          onDeliver(input.sessionId);
+          onDeliver(input.sessionId, state.ready?.messageOrigin);
         } else {
           state.normalPeers.push(notice);
         }
@@ -703,7 +751,7 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
           becomeReadyPriorityPeer(input.sessionId, state, notice);
           
           
-          onDeliver(input.sessionId);
+          onDeliver(input.sessionId, state.ready?.messageOrigin);
         } else {
           
           state.normalPeers.push(notice);

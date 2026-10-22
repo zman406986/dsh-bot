@@ -13,7 +13,15 @@
 
 
 
+
+
+
+
 import type { Multitask } from "../core/multitask.js";
+import type {
+  DispatcherSpawnOptions,
+  DispatcherSpawnResult,
+} from "../core/types.js";
 import {
   createDispatcherTools,
   toToolParametersSchema,
@@ -161,7 +169,15 @@ export function toRegisterableTool(
       if (executeOverride !== undefined) {
         return executeOverride(record, exec);
       }
-      return def.execute(record);
+      
+      
+      
+      
+      
+      
+      
+      
+      return def.execute(record, exec);
     },
   };
 }
@@ -186,6 +202,19 @@ export interface RegisterDispatcherToolsOptions {
   readonly recentActivity?: RecentActivityFn;
   
   readonly lastActivityAtMs?: (workerId: string) => number | null;
+  
+
+
+
+
+
+
+
+
+
+  readonly spawnDispatcher?: (
+    opts: DispatcherSpawnOptions,
+  ) => Promise<DispatcherSpawnResult>;
 }
 
 
@@ -210,6 +239,9 @@ export function registerDispatcherTools(
       : {}),
     ...(options.lastActivityAtMs !== undefined
       ? { lastActivityAtMs: options.lastActivityAtMs }
+      : {}),
+    ...(options.spawnDispatcher !== undefined
+      ? { spawnDispatcher: options.spawnDispatcher }
       : {}),
   });
   const disposers: Array<() => void> = [];

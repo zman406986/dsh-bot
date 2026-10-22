@@ -36,6 +36,19 @@ export const WORKER_DENIED_TOOL_CANDIDATES: readonly string[] = [
   
   
   "send_peer",
+  
+  
+  
+  "message_agent",
+  
+  
+  
+  
+  "await_agent",
+  
+  
+  
+  "spawn_dispatcher",
 ] as const;
 
 

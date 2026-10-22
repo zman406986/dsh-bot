@@ -46,6 +46,15 @@ export const TOOL_CALL_TOOLVIEW_SLOT = "tool.call.toolview";
 
 
 
+
+
+
+
+
+
+
+
+
 export const TOOLVIEW_TOOL_NAMES: readonly string[] = [
   SPAWN_WORKER_TOOL,
   CHECK_WORKERS_TOOL,

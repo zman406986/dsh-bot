@@ -9,7 +9,8 @@ import {
   TOOL_RESULT_SUMMARY_MAX_ROWS,
 } from "./report-clamp.js";
 import type { WorkerLiveness } from "./liveness.js";
-import type { WorkerStatus, WorkerSummary } from "./types.js";
+import type { AwaitWorkerOutcome } from "./settle-records.js";
+import type { TerminalWorkerStatus, WorkerStatus, WorkerSummary } from "./types.js";
 
 
 export interface WorkerCheckRow {
@@ -103,24 +104,272 @@ export type DeliverResultToolResult = {
 
 
 
-export type SendPeerToolResult =
+
+
+
+
+
+
+export type SpawnDispatcherToolResult =
   | {
       readonly ok: true;
-      readonly message_id: string;
-      readonly to_session: string;
+      readonly dispatcher_id: string;
+      readonly title: string;
       
+      readonly note: string;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: "invalid-args" | "host-refused";
+      readonly detail: string;
+    };
+
+
+
+
+
+
+
+
+
+
+
+export function formatSpawnDispatcherNote(input: {
+  title: string;
+  dispatcherId: string;
+}): string {
+  return [
+    `Summoned "${input.title}" as a peer dispatcher (session ${input.dispatcherId}).`,
+    "It runs with the same dispatcher tools and policy as you, its own workers, its own ledger, and its own inbox, and it works from the prompt it was given — it does not see this conversation.",
+    `Message it with message_agent addressed to ${input.dispatcherId}; its answer arrives later as its own message on a fresh turn. It cannot talk to the user, so its work reaches the user only through you.`,
+    "Do not wait on it: a dispatcher is not awaitable (await_agent is workers-only). Tell the user what is underway if they need to know, then end the turn or move to other work.",
+  ].join(" ");
+}
+
+
+
+
+
+
+
+
+
+export type MessageAgentToolResult =
+  | {
+      readonly ok: true;
+      readonly target: string;
+      
+      readonly delivered_as: "steer" | "peer";
+      readonly message_id: string;
+      
+      readonly note: string;
+    }
+  | {
+      readonly ok: false;
+      readonly reason:
+        | "unknown-target"
+        | "self-target"
+        | "not-running"
+        | "inbox-full"
+        | "rate-limited"
+        | "invalid-envelope";
+      readonly detail: string;
+    };
+
+
+
+
+
+
+
+export function formatMessageAgentRefusal(input: {
+  reason: "unknown-target" | "self-target" | "not-running" | "inbox-full";
+  target: string;
+}): string {
+  switch (input.reason) {
+    case "unknown-target":
+      return `No agent "${input.target}" — it is not one of your workers and no live dispatcher session carries that id. The message was NOT delivered and was not queued. There is no retry for an agent message.`;
+    case "self-target":
+      return `"${input.target}" is your own session. Messaging yourself is refused — nothing was sent.`;
+    case "not-running":
+      return `Worker "${input.target}" is not running (it may already be done). The message was NOT delivered — there is no retry for a finished worker.`;
+    case "inbox-full":
+      return `"${input.target}" already has a full inbox of undelivered messages. The message was NOT delivered and was not queued.`;
+  }
+}
+
+
+export function formatMessageAgentRateLimited(input: {
+  limit: number;
+  windowSeconds: number;
+}): string {
+  return (
+    `Agent-message rate limit reached: at most ${input.limit} messages per ` +
+    `${input.windowSeconds} seconds from this session. Nothing was sent and ` +
+    `nothing was queued; batch your next message.`
+  );
+}
+
+
+
+
+
+
+export function formatMessageAgentSteerNote(title: string): string {
+  return `Message parked for "${title}". It folds in at the worker's next step boundary and the worker continues from where it is — no restart. If you message this worker again before delivery, only the latest message applies.`;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+export type AwaitAgentToolResult =
+  | {
+      readonly ok: true;
+      readonly status: "settled";
+      readonly target: string;
+      readonly worker_status: TerminalWorkerStatus;
+      readonly result: string;
+      readonly settled_at_ms: number;
+      readonly waited_ms: number;
+      
+      readonly summary: string;
+    }
+  | {
+      readonly ok: true;
+      readonly status: "still-running" | "gone";
+      readonly target: string;
+      readonly waited_ms: number;
+      readonly summary: string;
+    }
+  | {
+      readonly ok: true;
+      readonly status: "released";
+      readonly target: string;
+      readonly reason: "user-message" | "stopped";
+      readonly waited_ms: number;
       readonly summary: string;
     }
   | {
       readonly ok: false;
       readonly reason:
-        | "invalid-envelope"
         | "unknown-target"
-        | "inbox-full"
-        | "message-id-reuse"
-        | "self-target";
+        | "self-target"
+        | "not-awaitable"
+        | "too-many-waits"
+        | "invalid-timeout";
       readonly detail: string;
     };
+
+
+
+
+
+
+
+
+
+export function formatAwaitNote(
+  target: string,
+  outcome:
+    | {
+        readonly status: "settled";
+        readonly workerStatus: TerminalWorkerStatus;
+        readonly result: string;
+      }
+    | { readonly status: "still-running" }
+    | { readonly status: "gone" }
+    | { readonly status: "released"; readonly reason: "user-message" | "stopped" },
+): string {
+  switch (outcome.status) {
+    case "settled":
+      return [
+        `Worker "${target}" settled: ${outcome.workerStatus}.`,
+        outcome.result.length > 0
+          ? `Result:\n${outcome.result}`
+          : "It produced no report text.",
+        outcome.workerStatus === "completed"
+          ? "Continue from this result."
+          : "That is not a successful finish; decide what the user needs to know.",
+      ].join("\n");
+    case "still-running":
+      return `Worker "${target}" is still running — nothing is lost. Its result will arrive later on its own. Do not wait again in this turn; answer or end the turn.`;
+    case "gone":
+      return `No result was recorded for "${target}" and that worker is no longer alive, so its outcome is unknown. Do not wait for it again; tell the user plainly if this work mattered.`;
+    case "released":
+      return outcome.reason === "user-message"
+        ? `The wait on "${target}" was released because the user said something — answer them now. The worker was not stopped and keeps running.`
+        : `The wait on "${target}" was released (the turn was stopped or the session went inactive). The worker was not stopped: it keeps running and its result still arrives later.`;
+  }
+}
+
+
+
+
+
+export function toAwaitAgentToolResult(
+  target: string,
+  outcome: AwaitWorkerOutcome,
+): AwaitAgentToolResult {
+  if (!outcome.ok) {
+    
+    
+    
+    
+    const detail =
+      outcome.reason === "not-awaitable"
+        ? `"${target}" is a dispatcher session, not a worker. Dispatchers are peers and cannot be awaited. Send it a message with message_agent and end the turn — its answer arrives later on its own.`
+        : outcome.detail;
+    return { ok: false, reason: outcome.reason, detail };
+  }
+  switch (outcome.status) {
+    case "settled":
+      return {
+        ok: true,
+        status: "settled",
+        target,
+        worker_status: outcome.workerStatus,
+        result: outcome.result,
+        settled_at_ms: outcome.settledAtMs,
+        waited_ms: outcome.waitedMs,
+        summary: formatAwaitNote(target, {
+          status: "settled",
+          workerStatus: outcome.workerStatus,
+          result: outcome.result,
+        }),
+      };
+    case "still-running":
+    case "gone":
+      return {
+        ok: true,
+        status: outcome.status,
+        target,
+        waited_ms: outcome.waitedMs,
+        summary: formatAwaitNote(target, { status: outcome.status }),
+      };
+    case "released":
+      
+      
+      return {
+        ok: true,
+        status: "released",
+        target,
+        reason: outcome.reason,
+        waited_ms: outcome.waitedMs,
+        summary: formatAwaitNote(target, {
+          status: "released",
+          reason: outcome.reason,
+        }),
+      };
+  }
+}
 
 
 export function formatElapsedMs(elapsedMs: number): string {
@@ -246,6 +495,8 @@ export function formatStopUnknownStateNote(
 
 
 
+
+
 export function formatPeerSendAck(input: {
   toSession: string;
   messageId: string;
@@ -259,28 +510,4 @@ export function formatPeerSendAck(input: {
     "Their next turn will see it. This send carries no reply and waits for nothing — if the peer responds, it arrives later as its own message on a fresh turn. Do not wait, poll, or keep this turn open for it.",
     priorityLine,
   ].join("\n");
-}
-
-
-
-
-
-
-export function formatPeerSendRefusal(
-  reason: Exclude<
-    Extract<SendPeerToolResult, { ok: false }>["reason"],
-    "invalid-envelope"
-  >,
-  toSession: string,
-): string {
-  switch (reason) {
-    case "unknown-target":
-      return `No live dispatcher session "${toSession}". The message was NOT delivered and was not queued — if the user needs to know, tell them the send failed. There is no retry for a peer send.`;
-    case "self-target":
-      return `Session "${toSession}" is your own session. Sending a peer message to yourself is refused — nothing was sent.`;
-    case "inbox-full":
-      return `Peer session "${toSession}" has a full inbox of undelivered messages. The message was NOT delivered and was not queued.`;
-    case "message-id-reuse":
-      return "That message id was already accepted from you with a different payload. Nothing was sent.";
-  }
 }

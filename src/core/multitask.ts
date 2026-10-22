@@ -58,6 +58,18 @@ import {
   type RebuildReport,
   type UnknownStateWorker,
 } from "./durability.js";
+import { clampReport } from "./report-clamp.js";
+import {
+  createSettleRecords,
+  resolveAwaitTarget,
+  validateAwaitTimeout,
+  type AwaitWorkerHooks,
+  type AwaitReleasedReason,
+  type AwaitWorkerOutcome,
+  type AwaitWorkerRefusal,
+  type SettleRecord,
+  type SettleRecords,
+} from "./settle-records.js";
 
 
 export interface DrainedWake {
@@ -160,6 +172,17 @@ export interface MultitaskWakeOptions {
 }
 
 
+
+
+
+export interface MultitaskAwaitOptions {
+  
+  readonly now?: () => number;
+  
+  readonly schedule?: (fn: () => void, ms: number) => () => void;
+}
+
+
 export interface MultitaskOptions {
   
 
@@ -213,6 +236,15 @@ export interface MultitaskOptions {
 
 
   readonly onInboxJobResolved?: (resolution: InboxJobResolution) => void;
+  
+  readonly awaits?: MultitaskAwaitOptions;
+  
+
+
+
+
+
+  readonly isAgentAlive?: (workerId: string) => boolean;
 }
 
 
@@ -389,6 +421,60 @@ export interface Multitask {
 
 
   readonly reviewPosture: ReviewPostureTable;
+  
+
+
+
+
+
+
+
+  readonly settleRecords: SettleRecords;
+  
+
+
+
+
+
+  cancelWaits(sessionId: string): void;
+  
+
+
+
+
+
+
+
+
+
+
+  releaseWaits(sessionId: string, reason: AwaitReleasedReason): void;
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  awaitWorker(
+    parentSessionId: string,
+    workerId: string,
+    timeoutMs: number | undefined,
+    signal?: AbortSignal,
+    hooks?: AwaitWorkerHooks,
+  ): Promise<AwaitWorkerOutcome>;
 }
 
 export function createMultitask(
@@ -451,8 +537,11 @@ export function createMultitask(
     ...(wakeOptions?.onDegraded !== undefined
       ? { onDegraded: wakeOptions.onDegraded }
       : {}),
-    onDeliver: (sessionId) => {
-      void host.requestDispatcherWakeup(sessionId);
+    onDeliver: (sessionId, origin) => {
+      
+      
+      
+      void host.requestDispatcherWakeup(sessionId, origin);
     },
     onInterrupt: (sessionId) => {
       
@@ -471,6 +560,17 @@ export function createMultitask(
     },
   });
   const accessPolicy: AccessPolicyTable = createAccessPolicyTable();
+  
+  
+  
+  const awaits = options?.awaits;
+  const settleRecords: SettleRecords = createSettleRecords({
+    ...(awaits?.now !== undefined ? { now: awaits.now } : {}),
+    ...(awaits?.schedule !== undefined ? { schedule: awaits.schedule } : {}),
+    ...(options?.isAgentAlive !== undefined
+      ? { isAgentAlive: options.isAgentAlive }
+      : {}),
+  });
   
   
   
@@ -700,6 +800,18 @@ export function createMultitask(
     }
     
     
+    
+    
+    settleRecords.record(record.parentSessionId, {
+      workerId: event.workerId,
+      status: event.status,
+      resultText: clampReport(event.report, {
+        transcriptRef: record.transcriptRef,
+      }),
+      settledAtMs: Date.now(),
+    });
+    
+    
     wakeBus.enqueueWorkerSettled({
       parentSessionId: record.parentSessionId,
       workerId: event.workerId,
@@ -784,39 +896,121 @@ export function createMultitask(
               `whose state is unknown since the restart; resolve that worker (or use a new stream key) before re-dispatching onto this stream`,
           };
         }
-        const workerId = await host.spawnWorker(request.prompt, {
-          parentSessionId: request.parentSessionId,
-          streamKey: request.streamKey,
-          title: request.title,
-          ...(request.credentialNames !== undefined
-            ? { credentialNames: request.credentialNames }
-            : {}),
-        });
-        const record: WorkerRecord = {
-          workerId,
-          parentSessionId: request.parentSessionId,
-          streamKey: request.streamKey,
-          title: request.title,
-          status: "spawned",
-          startedAtMs: Date.now(),
-          toolCallCount: 0,
-          transcriptRef: null,
-          todoId: request.todoId ?? null,
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        let announcedId: string | null = null;
+        const register = (id: string): void => {
+          if (id === "" || announcedId !== null) return;
+          announcedId = id;
+          workers.set(id, {
+            workerId: id,
+            parentSessionId: request.parentSessionId,
+            streamKey: request.streamKey,
+            title: request.title,
+            status: "spawned",
+            startedAtMs: Date.now(),
+            toolCallCount: 0,
+            transcriptRef: null,
+            todoId: request.todoId ?? null,
+            
+            
+            redriveAttempts: 0,
+          });
           
           
-          redriveAttempts: 0,
+          
+          
+          
+          
         };
-        workers.set(workerId, record);
-        liveByStreamKey.set(streamKeyId, workerId);
+        
+
+
+
+
+        const unregister = (): void => {
+          if (announcedId === null) return;
+          const id = announcedId;
+          announcedId = null;
+          workers.delete(id);
+          if (liveByStreamKey.get(streamKeyId) === id) {
+            liveByStreamKey.delete(streamKeyId);
+          }
+        };
+        let workerId: string;
+        try {
+          workerId = await host.spawnWorker(request.prompt, {
+            parentSessionId: request.parentSessionId,
+            streamKey: request.streamKey,
+            title: request.title,
+            ...(request.credentialNames !== undefined
+              ? { credentialNames: request.credentialNames }
+              : {}),
+            
+            
+            
+            onWorkerId: register,
+          });
+        } catch (error) {
+          unregister();
+          throw error;
+        }
+        
+        
+        register(workerId);
+        if (announcedId !== null && announcedId !== workerId) {
+          
+          
+          
+          
+          
+          const announced = announcedId;
+          const moved = workers.get(announced);
+          workers.delete(announced);
+          if (moved !== undefined) {
+            workers.set(workerId, { ...moved, workerId });
+          }
+          if (liveByStreamKey.get(streamKeyId) === announced) {
+            liveByStreamKey.set(streamKeyId, workerId);
+          }
+          announcedId = workerId;
+        }
+        const record = workers.get(workerId);
+        if (record === undefined) {
+          throw new Error(
+            `CordisDshHost: spawn resolved without a registered worker (${workerId})`,
+          );
+        }
+        
         
         
         if (request.todoId !== undefined) {
-          todoLedger.linkWorker(
-            request.todoId,
-            workerId,
-            request.streamKey,
-          );
+          todoLedger.linkWorker(request.todoId, workerId, request.streamKey);
         }
+        
+        
+        
+        
+        if (!isTerminalStatus(record.status)) {
+          liveByStreamKey.set(streamKeyId, workerId);
+        }
+        
+        
+        
+        
         
         
         
@@ -1320,12 +1514,50 @@ export function createMultitask(
     },
     accessPolicy,
     reviewPosture,
+    settleRecords,
+    cancelWaits(sessionId: string): void {
+      settleRecords.cancelWaits(sessionId);
+    },
+    releaseWaits(sessionId: string, reason: AwaitReleasedReason): void {
+      settleRecords.releaseWaits(sessionId, reason);
+    },
+    async awaitWorker(
+      parentSessionId: string,
+      workerId: string,
+      timeoutMs: number | undefined,
+      signal?: AbortSignal,
+      _hooks?: AwaitWorkerHooks,
+    ): Promise<AwaitWorkerOutcome> {
+      
+      
+      const timeout = validateAwaitTimeout(timeoutMs);
+      if (!timeout.ok) return timeout;
+      const target = resolveAwaitTarget({
+        callerSessionId: parentSessionId,
+        targetId: workerId,
+        getWorker: (id) => workers.get(id),
+        ...(isLiveDispatcherSession !== undefined
+          ? { isLiveDispatcherSession }
+          : {}),
+      });
+      if (target.kind === "refused") return target.outcome;
+      return settleRecords.wait(
+        parentSessionId,
+        workerId,
+        timeout.timeoutMs,
+        signal,
+      );
+    },
   };
 }
 
 export type {
   AccessDecision,
   AccessTicket,
+  AwaitWorkerHooks,
+  AwaitReleasedReason,
+  AwaitWorkerOutcome,
+  AwaitWorkerRefusal,
   CreateTodoInput,
   PeerEnvelope,
   PeerInbox,
@@ -1333,6 +1565,8 @@ export type {
   PeerSendAck,
   ReconcileReport,
   ReviewPostureTable,
+  SettleRecord,
+  SettleRecords,
   SpawnRequest,
   SpawnResult,
   SteerResult,

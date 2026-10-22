@@ -5,6 +5,13 @@
 
 
 
+
+
+
+
+
+
+
 import type { Multitask } from "./multitask.js";
 import {
   deriveWorkerLiveness,
@@ -16,12 +23,15 @@ import {
 import {
   CHECK_WORKERS_TOOL,
   DELIVER_RESULT_TOOL,
-  SEND_PEER_TOOL,
+  MESSAGE_AGENT_TOOL,
   SPAWN_WORKER_TOOL,
   STEER_WORKER_TOOL,
   STOP_WORKER_TOOL,
+  AWAIT_AGENT_TOOL,
+  SPAWN_DISPATCHER_TOOL,
   TOOL_DESCRIPTIONS,
 } from "./policy/prompts.js";
+import { AWAIT_INVALID_TIMEOUT_DETAIL } from "./settle-records.js";
 import {
   isWorkerReplyStatus,
   workerReplySenderLabel,
@@ -32,22 +42,32 @@ import {
 } from "./peer-types.js";
 import {
   formatCheckSummary,
+  formatMessageAgentRateLimited,
+  formatMessageAgentRefusal,
+  formatMessageAgentSteerNote,
   formatPeerSendAck,
-  formatPeerSendRefusal,
   formatSpawnAck,
+  formatSpawnDispatcherNote,
   formatSteerNote,
   formatStopNote,
   formatStopUnknownStateNote,
+  toAwaitAgentToolResult,
   toCheckRow,
+  type AwaitAgentToolResult,
   type CheckWorkersToolResult,
   type DeliverResultToolResult,
-  type SendPeerToolResult,
+  type MessageAgentToolResult,
+  type SpawnDispatcherToolResult,
   type SpawnWorkerToolResult,
   type SteerWorkerToolResult,
   type StopWorkerToolResult,
   type WorkerCheckRow,
 } from "./tool-results.js";
-import type { WorkerSummary } from "./types.js";
+import type {
+  DispatcherSpawnOptions,
+  DispatcherSpawnResult,
+  WorkerSummary,
+} from "./types.js";
 
 
 export interface ToolParameterNode {
@@ -65,7 +85,19 @@ export interface DispatcherToolDef {
   readonly name: string;
   readonly description: string;
   readonly parameters: ToolParameterNode;
-  readonly execute: (args: Record<string, unknown>) => Promise<unknown>;
+  
+
+
+
+
+
+
+
+
+  readonly execute: (
+    args: Record<string, unknown>,
+    exec?: unknown,
+  ) => Promise<unknown>;
 }
 
 
@@ -171,6 +203,46 @@ export interface DispatcherToolDeps {
 
 
   readonly requestDispatchApproval?: DispatchApprovalFn;
+  
+
+
+
+
+
+
+
+
+
+
+
+  readonly spawnDispatcher?: (
+    opts: DispatcherSpawnOptions,
+  ) => Promise<DispatcherSpawnResult>;
+  
+
+
+
+  readonly now?: () => number;
+}
+
+
+
+
+
+
+
+export function readExecSignal(exec: unknown): AbortSignal | undefined {
+  if (exec === null || typeof exec !== "object") return undefined;
+  const raw = (exec as { signal?: unknown }).signal;
+  if (raw === null || typeof raw !== "object") return undefined;
+  const candidate = raw as { aborted?: unknown; addEventListener?: unknown };
+  if (
+    typeof candidate.aborted !== "boolean" ||
+    typeof candidate.addEventListener !== "function"
+  ) {
+    return undefined;
+  }
+  return raw as AbortSignal;
 }
 
 function requireString(args: Record<string, unknown>, key: string): string {
@@ -287,8 +359,53 @@ export const WORKER_REPLY_STATUSES: readonly WorkerReplyStatus[] = [
 
 
 
-export const WORKER_REPLY_RATE_LIMIT = 8;
-export const WORKER_REPLY_RATE_WINDOW_MS = 60_000;
+
+
+
+export const MESSAGE_AGENT_RATE_LIMIT = 8;
+export const MESSAGE_AGENT_RATE_WINDOW_MS = 60_000;
+
+
+
+
+
+
+export const WORKER_REPLY_RATE_LIMIT = MESSAGE_AGENT_RATE_LIMIT;
+export const WORKER_REPLY_RATE_WINDOW_MS = MESSAGE_AGENT_RATE_WINDOW_MS;
+
+
+
+
+
+
+
+
+
+export interface AgentMessageBudget {
+  
+  hasCapacity(senderId: string, atMs: number): boolean;
+  
+  record(senderId: string, atMs: number): void;
+}
+
+
+export function createAgentMessageBudget(): AgentMessageBudget {
+  const acceptedAt = new Map<string, number[]>();
+  return {
+    hasCapacity(senderId: string, atMs: number): boolean {
+      const recent = (acceptedAt.get(senderId) ?? []).filter(
+        (accepted) => atMs - accepted < MESSAGE_AGENT_RATE_WINDOW_MS,
+      );
+      acceptedAt.set(senderId, recent);
+      return recent.length < MESSAGE_AGENT_RATE_LIMIT;
+    },
+    record(senderId: string, atMs: number): void {
+      const recent = acceptedAt.get(senderId) ?? [];
+      recent.push(atMs);
+      acceptedAt.set(senderId, recent);
+    },
+  };
+}
 
 
 export const REPLY_TO_DISPATCHER_TOOL_DESCRIPTION = [
@@ -350,7 +467,12 @@ export function createWorkerReplyTool(
   const newMessageId =
     deps.newMessageId ?? (() => `worker-reply-${crypto.randomUUID()}`);
   
-  const acceptedAt = new Map<string, number[]>();
+
+
+
+
+
+  const budget = createAgentMessageBudget();
 
   function refuse(summary: string): WorkerReplyToolResult {
     return { ok: false, summary };
@@ -423,11 +545,7 @@ export function createWorkerReplyTool(
       }
 
       const at = now();
-      const recent = (acceptedAt.get(workerId) ?? []).filter(
-        (accepted) => at - accepted < WORKER_REPLY_RATE_WINDOW_MS,
-      );
-      if (recent.length >= WORKER_REPLY_RATE_LIMIT) {
-        acceptedAt.set(workerId, recent);
+      if (!budget.hasCapacity(workerId, at)) {
         return refuse(
           `rate limit reached: at most ${WORKER_REPLY_RATE_LIMIT} replies per ` +
             `${WORKER_REPLY_RATE_WINDOW_MS / 1000} seconds. Nothing was sent; ` +
@@ -464,8 +582,7 @@ export function createWorkerReplyTool(
         );
       }
 
-      recent.push(at);
-      acceptedAt.set(workerId, recent);
+      budget.record(workerId, at);
       return {
         ok: true,
         message_id: ack.messageId,
@@ -567,10 +684,20 @@ export function registerWorkerLocalTools(
 
 
 
+
+
 export function createDispatcherTools(
   deps: DispatcherToolDeps,
 ): DispatcherToolDef[] {
   const { multitask, getSessionId } = deps;
+  const nowMs = deps.now ?? (() => Date.now());
+  
+
+
+
+
+
+  const budget = createAgentMessageBudget();
 
   function requireSessionId(): string {
     const sessionId = getSessionId();
@@ -951,36 +1078,43 @@ export function createDispatcherTools(
 
 
 
-  const sendPeer: DispatcherToolDef = {
-    name: SEND_PEER_TOOL,
-    description: TOOL_DESCRIPTIONS[SEND_PEER_TOOL],
+
+
+
+
+
+
+
+  const messageAgent: DispatcherToolDef = {
+    name: MESSAGE_AGENT_TOOL,
+    description: TOOL_DESCRIPTIONS[MESSAGE_AGENT_TOOL],
     parameters: {
       type: "object",
       additionalProperties: false,
       properties: {
-        to_session: {
+        target: {
           type: "string",
           required: true,
           description:
-            "The peer dispatcher's session id — from a peer message you received, or supplied by the user.",
+            "Who the message is for: one of YOUR worker ids (from a spawn ack) or another dispatcher's session id (from a message you received).",
         },
         text: {
           type: "string",
           required: true,
           description:
-            "The message body. Self-contained: the peer does not see this conversation either.",
+            "The message itself. Self-contained — the target does not see this conversation.",
         },
         priority: {
           type: "boolean",
           required: false,
           description:
-            "Request the peer's attention now. Interrupts only the peer's background work — never a turn their user is driving. Default false.",
+            "Dispatcher targets only: ask for attention now. May interrupt only the peer's background work — never a turn their user is driving. Ignored for worker targets (a worker message always folds in at the next step boundary). Default false.",
         },
       },
     },
-    async execute(args): Promise<SendPeerToolResult> {
+    async execute(args): Promise<MessageAgentToolResult> {
       const senderSessionId = requireSessionId();
-      const toSession = requireString(args, "to_session");
+      const target = requireString(args, "target");
       const text = requireString(args, "text");
       const priority = args.priority === undefined ? false : args.priority;
       if (typeof priority !== "boolean") {
@@ -992,44 +1126,294 @@ export function createDispatcherTools(
       }
       if (text.length > SEND_PEER_TEXT_MAX_CHARS) {
         
+        
         return {
           ok: false,
           reason: "invalid-envelope",
-          detail: `text is ${text.length} characters; a peer message is capped at ${SEND_PEER_TEXT_MAX_CHARS} — send a shorter message`,
+          detail: `text is ${text.length} characters; an agent message is capped at ${SEND_PEER_TEXT_MAX_CHARS} — send a shorter message`,
         };
       }
 
-      const messageId = `peer-${crypto.randomUUID()}`;
-      const ack = multitask.sendPeer(toSession, {
-        messageId,
-        fromAgentId: senderSessionId,
-        fromName: senderSessionId,
-        to: { kind: "agent", agentId: toSession },
-        conversationId: PEER_DIRECT_CONVERSATION_ID,
-        text,
-        priority,
-        createdAtMs: Date.now(),
-      });
-
-      if (ack.ok) {
+      const workerRecord = multitask.getWorker(target);
+      if (
+        workerRecord !== undefined &&
+        workerRecord.parentSessionId !== senderSessionId
+      ) {
         return {
-          ok: true,
-          message_id: ack.messageId,
-          to_session: toSession,
-          summary: formatPeerSendAck({
-            toSession,
-            messageId: ack.messageId,
-            priority,
+          ok: false,
+          reason: "unknown-target",
+          detail: formatMessageAgentRefusal({
+            reason: "unknown-target",
+            target,
           }),
         };
       }
+
+      
+      
+      
+      const at = nowMs();
+      if (!budget.hasCapacity(senderSessionId, at)) {
+        return {
+          ok: false,
+          reason: "rate-limited",
+          detail: formatMessageAgentRateLimited({
+            limit: MESSAGE_AGENT_RATE_LIMIT,
+            windowSeconds: MESSAGE_AGENT_RATE_WINDOW_MS / 1000,
+          }),
+        };
+      }
+
+      const messageId = `agent-${crypto.randomUUID()}`;
+
+      if (workerRecord !== undefined) {
+        
+        const result = await multitask.steerWorker(target, text);
+        if (!result.ok) {
+          
+          
+          
+          
+          return {
+            ok: false,
+            reason: "not-running",
+            detail: formatMessageAgentRefusal({
+              reason: "not-running",
+              target,
+            }),
+          };
+        }
+        budget.record(senderSessionId, at);
+        return {
+          ok: true,
+          target,
+          delivered_as: "steer",
+          message_id: messageId,
+          note: formatMessageAgentSteerNote(workerRecord.title),
+        };
+      }
+
+      
+      const ack = multitask.sendPeer(target, {
+        messageId,
+        fromAgentId: senderSessionId,
+        fromName: senderSessionId,
+        to: { kind: "agent", agentId: target },
+        conversationId: PEER_DIRECT_CONVERSATION_ID,
+        text,
+        priority,
+        createdAtMs: at,
+      });
+      if (!ack.ok) {
+        
+        
+        if (
+          ack.reason === "invalid-envelope" ||
+          ack.reason === "message-id-reuse"
+        ) {
+          return { ok: false, reason: "invalid-envelope", detail: ack.detail };
+        }
+        return {
+          ok: false,
+          reason: ack.reason,
+          detail: formatMessageAgentRefusal({ reason: ack.reason, target }),
+        };
+      }
+      budget.record(senderSessionId, at);
       return {
-        ok: false,
-        reason: ack.reason,
-        detail:
-          ack.reason === "invalid-envelope"
-            ? ack.detail
-            : formatPeerSendRefusal(ack.reason, toSession),
+        ok: true,
+        target,
+        delivered_as: "peer",
+        message_id: ack.messageId,
+        note: formatPeerSendAck({
+          toSession: target,
+          messageId: ack.messageId,
+          priority,
+        }),
+      };
+    },
+  };
+
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  const awaitAgent: DispatcherToolDef = {
+    name: AWAIT_AGENT_TOOL,
+    description: TOOL_DESCRIPTIONS[AWAIT_AGENT_TOOL],
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        target: {
+          type: "string",
+          required: true,
+          description:
+            "Worker id to wait for. One of YOUR workers only — a dispatcher session is not awaitable.",
+        },
+        timeout_ms: {
+          type: "number",
+          required: false,
+          description:
+            "Max wait, 0–120000 ms. 0 returns the current state immediately. Default 30000.",
+        },
+      },
+    },
+    async execute(args, exec): Promise<AwaitAgentToolResult> {
+      const target = requireString(args, "target");
+      
+      
+      
+      
+      const timeoutRaw = args.timeout_ms;
+      if (
+        timeoutRaw !== undefined &&
+        timeoutRaw !== null &&
+        typeof timeoutRaw !== "number"
+      ) {
+        return {
+          ok: false,
+          reason: "invalid-timeout",
+          detail: AWAIT_INVALID_TIMEOUT_DETAIL,
+        };
+      }
+      const sessionId = requireSessionId();
+      const outcome = await multitask.awaitWorker(
+        sessionId,
+        target,
+        typeof timeoutRaw === "number" ? timeoutRaw : undefined,
+        readExecSignal(exec),
+      );
+      return toAwaitAgentToolResult(target, outcome);
+    },
+  };
+
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  const spawnDispatcher: DispatcherToolDef = {
+    name: SPAWN_DISPATCHER_TOOL,
+    description: TOOL_DESCRIPTIONS[SPAWN_DISPATCHER_TOOL],
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        title: {
+          type: "string",
+          required: true,
+          description:
+            "Short human title for the summoned dispatcher (3–8 words). The host shows it on the child session.",
+        },
+        prompt: {
+          type: "string",
+          required: true,
+          description:
+            "Problem and outcome handoff: what to own, what done looks like, and what to report back. Self-contained — the new dispatcher does not see this conversation.",
+        },
+      },
+    },
+    async execute(
+      args: Record<string, unknown>,
+      exec?: unknown,
+    ): Promise<SpawnDispatcherToolResult> {
+      
+      
+      const titleRaw = args.title;
+      if (typeof titleRaw !== "string" || titleRaw.trim().length === 0) {
+        return {
+          ok: false,
+          reason: "invalid-args",
+          detail: "title is required and must be a non-empty string.",
+        };
+      }
+      const promptRaw = args.prompt;
+      if (typeof promptRaw !== "string" || promptRaw.trim().length === 0) {
+        return {
+          ok: false,
+          reason: "invalid-args",
+          detail: "prompt is required and must be a non-empty string.",
+        };
+      }
+      const title = titleRaw.trim();
+      const prompt = promptRaw.trim();
+      const parentSessionId = requireSessionId();
+
+      const seam = deps.spawnDispatcher;
+      if (seam === undefined) {
+        
+        
+        
+        throw new Error(
+          "spawn_dispatcher is registered but no dispatcher-spawn seam is wired",
+        );
+      }
+      const signal = readExecSignal(exec);
+      let dispatcherId: string;
+      try {
+        const result = await seam({
+          parentSessionId,
+          title,
+          prompt,
+          ...(signal !== undefined ? { signal } : {}),
+        });
+        dispatcherId = result.dispatcherId;
+      } catch (error) {
+        
+        
+        
+        return {
+          ok: false,
+          reason: "host-refused",
+          detail: `the host refused the dispatcher spawn: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        };
+      }
+
+      return {
+        ok: true,
+        dispatcher_id: dispatcherId,
+        title,
+        note: formatSpawnDispatcherNote({ title, dispatcherId }),
       };
     },
   };
@@ -1040,7 +1424,9 @@ export function createDispatcherTools(
     steerWorker,
     stopWorker,
     deliverResult,
-    sendPeer,
+    messageAgent,
+    awaitAgent,
+    spawnDispatcher,
   ];
 }
 

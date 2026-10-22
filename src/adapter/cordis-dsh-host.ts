@@ -1,10 +1,16 @@
 import type { DshHost } from "../core/dsh-host.js";
 import type { DurabilityPort } from "../core/durability.js";
 import type { AccessRequestEvent } from "../core/access-types.js";
+import type { AgentMessageWakeOrigin } from "../core/peer-types.js";
+import { randomUUID } from "node:crypto";
 import { clampActivity, clampRecentResultExcerpt } from "../core/report-clamp.js";
 import type { UserQuestionsLike } from "./access-prompt.js";
 import type { HostApprovalServiceLike } from "./dispatch-approval.js";
 import type { SettledEvent, SpawnOptions, TerminalWorkerStatus } from "../core/types.js";
+import type {
+  DispatcherSpawnOptions,
+  DispatcherSpawnResult,
+} from "../core/types.js";
 import type { RosterRecentResultSource } from "../core/roster-snapshot.js";
 import {
   normalizeWorkerErrorReport,
@@ -12,6 +18,7 @@ import {
 } from "../worker/report.js";
 import {
   WORKER_MAX_DEPTH,
+  dispatcherSpawnMaxDepth,
   workerSpawnMaxDepth,
   type WorkerAgentDef,
 } from "../worker/agent-def.js";
@@ -74,11 +81,21 @@ export interface ActivationLike {
 export interface ActivationSpecLike {
   readonly provider: string;
   readonly label: string;
+  
+
+
+
+
+
+
+
+
   readonly childId?: unknown;
   readonly request: {
     readonly prompt: ContentBlock[];
     readonly parent: AgentLike;
     
+
 
 
 
@@ -230,6 +247,25 @@ export interface CordisDshHostOptions {
 
 
   workerLocalTools?: (workerSessionId: unknown) => readonly unknown[];
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  onDispatcherSpawned?: (agent: AgentLike, sessionId: string) => void;
 }
 
 
@@ -253,6 +289,22 @@ export interface CordisDshHost extends DshHost {
 
 
   parentAgentOf(sessionId: string): AgentLike | undefined;
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  spawnDispatcher(opts: DispatcherSpawnOptions): Promise<DispatcherSpawnResult>;
   
   listLiveJobs(callerSessionId?: string): readonly JobSnapshotLike[];
   
@@ -304,6 +356,29 @@ export interface CordisDshHost extends DshHost {
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  onDispatcherUserMessage(cb: (sessionId: string) => void): void;
+  
+
+
+
+
+
+
+
   recentResult(workerId: string): RosterRecentResultSource | null;
   
   emitStepBoundary(workerId: string): void;
@@ -336,6 +411,76 @@ export interface SessionEventLike {
 
 export interface SessionRefLike {
   readonly id?: unknown;
+}
+
+
+
+
+
+
+
+
+
+
+export const USER_MESSAGE_SOURCE_KIND = "user";
+
+
+function isUserSourcedMessage(message: unknown): boolean {
+  if (typeof message !== "object" || message === null) return false;
+  const record = message as {
+    readonly role?: unknown;
+    readonly source?: { readonly kind?: unknown } | null;
+  };
+  if (record.role !== "user") return false;
+  if (typeof record.source !== "object" || record.source === null) return false;
+  return record.source.kind === USER_MESSAGE_SOURCE_KIND;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export function dispatcherUserMessageSession(
+  sessionRef: unknown,
+  event: unknown,
+): string | null {
+  if (typeof event !== "object" || event === null) return null;
+  const record = event as { readonly type?: unknown; readonly data?: unknown };
+  const data = record.data;
+  if (typeof data !== "object" || data === null) return null;
+
+  let userAuthored = false;
+  if (record.type === "agent/inbox/spliced") {
+    const inserted = (data as { readonly inserted?: unknown }).inserted;
+    userAuthored =
+      Array.isArray(inserted) && inserted.some(isUserSourcedMessage);
+  } else if (record.type === "user/message") {
+    userAuthored = isUserSourcedMessage(data);
+  }
+  if (!userAuthored) return null;
+
+  if (typeof sessionRef !== "object" || sessionRef === null) return null;
+  const sessionId = (sessionRef as SessionRefLike).id;
+  if (sessionId === undefined || sessionId === null) return null;
+  return String(sessionId);
 }
 
 
@@ -511,6 +656,7 @@ export function createCordisDshHost(
   const markers = options?.markers;
   const composeWakeText = options?.composeWakeText;
   const workerLocalTools = options?.workerLocalTools;
+  const onDispatcherSpawned = options?.onDispatcherSpawned;
 
   
 
@@ -545,12 +691,41 @@ export function createCordisDshHost(
 
 
   const pendingSpawns = new Map<string, number>();
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  const reservedDispatcherIds = new Set<string>();
+  const dispatcherActivated = new Set<string>();
   const settledCallbacks: Array<(event: SettledEvent) => void> = [];
   const stepBoundaryCallbacks: Array<(workerId: string) => void | Promise<void>> = [];
   const accessRequestCallbacks: Array<(event: AccessRequestEvent) => void> = [];
   
   
   const toolCallCallbacks: Array<(workerId: string) => void> = [];
+  
+  
+  
+  
+  const userMessageCallbacks: Array<(sessionId: string) => void> = [];
   
   
   
@@ -578,6 +753,35 @@ export function createCordisDshHost(
   
   const workerResults = new Map<string, RosterRecentResultSource>();
   let wakeMissingLogged = false;
+
+  
+
+
+
+
+
+  function openWakeTurn(
+    sessionId: string,
+    origin?: AgentMessageWakeOrigin,
+  ): void {
+    const agent = ctx.agents.get(sessionId);
+    if (agent === undefined) {
+      if (!wakeMissingLogged) {
+        wakeMissingLogged = true;
+        
+      }
+      return;
+    }
+    let text: string | null = null;
+    if (composeWakeText !== undefined) {
+      try {
+        text = composeWakeText(sessionId);
+      } catch {
+        text = null;
+      }
+    }
+    agent.followup(wakeUserMessage(text ?? undefined, origin));
+  }
 
   function ownsSession(agentSessionId: string): string | undefined {
     return workers.has(agentSessionId) ? agentSessionId : undefined;
@@ -623,6 +827,18 @@ export function createCordisDshHost(
     const [sessionRef, rawEvent] = args as unknown as [unknown, unknown];
     const event = rawEvent as SessionEventLike | null;
     if (typeof event !== "object" || event === null) return;
+    
+    
+    
+    
+    if (userMessageCallbacks.length > 0) {
+      const userId = dispatcherUserMessageSession(sessionRef, event);
+      if (userId !== null) {
+        for (const cb of [...userMessageCallbacks]) {
+          cb(userId);
+        }
+      }
+    }
     if (event.type !== "tool/call") return;
     const session = sessionRef as SessionRefLike | null;
     if (typeof session !== "object" || session === null) return;
@@ -649,8 +865,48 @@ export function createCordisDshHost(
 
 
 
+
+
+
+  function activateSpawnedDispatcher(
+    childAgent: AgentLike,
+    sessionId: string,
+  ): void {
+    if (onDispatcherSpawned === undefined) return;
+    if (dispatcherActivated.has(sessionId)) return;
+    dispatcherActivated.add(sessionId);
+    try {
+      onDispatcherSpawned(childAgent, sessionId);
+    } catch (error) {
+      try {
+        console.warn(
+          `[multitask-dispatcher] spawned dispatcher ${sessionId} could not be activated:`,
+          error,
+        );
+      } catch {
+        
+      }
+    }
+  }
+
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
   const offAgentCreated = ctx.on("agent/created", (payload: never) => {
-    if (workerAgentDef === undefined) return;
     const record = payload as {
       agent?: {
         session?: { header?: { parentSession?: unknown }; id?: unknown };
@@ -661,6 +917,18 @@ export function createCordisDshHost(
     if (child === undefined) return;
     const parentSessionId = String(child.session?.header?.parentSession ?? "");
     if (parentSessionId === "") return;
+    const childSessionId = String(child.session?.id ?? "");
+    if (
+      childSessionId !== "" &&
+      (reservedDispatcherIds.has(childSessionId) ||
+        dispatcherActivated.has(childSessionId))
+    ) {
+      
+      
+      activateSpawnedDispatcher(child as AgentLike, childSessionId);
+      return;
+    }
+    if (workerAgentDef === undefined) return;
     if ((pendingSpawns.get(parentSessionId) ?? 0) === 0) return;
     if (typeof child.ctx !== "object" || child.ctx === null) return;
     applyWorkerComposition(
@@ -759,6 +1027,10 @@ export function createCordisDshHost(
       toolCallCallbacks.push(cb);
     },
 
+    onDispatcherUserMessage(cb: (sessionId: string) => void): void {
+      userMessageCallbacks.push(cb);
+    },
+
     recentResult(workerId: string): RosterRecentResultSource | null {
       return workerResults.get(workerId) ?? null;
     },
@@ -838,19 +1110,56 @@ export function createCordisDshHost(
       };
       
       
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      const reservedChildId = randomUUID();
+      
+      
+      
+      workers.set(reservedChildId, {
+        parentSessionId: opts.parentSessionId,
+        agentSessionId: reservedChildId,
+      });
+      
+      
       pendingSpawns.set(
         opts.parentSessionId,
         (pendingSpawns.get(opts.parentSessionId) ?? 0) + 1,
       );
       let activation: ActivationLike;
       try {
+        
+        
+        
+        opts.onWorkerId?.(reservedChildId);
         activation = await ctx.subagents.startActivation({
           provider: SPAWN_PROVIDER,
           label: opts.title,
+          childId: reservedChildId,
           request,
           signal: controller.signal,
           delivery: "parent",
         });
+      } catch (error) {
+        
+        
+        workers.delete(reservedChildId);
+        throw error;
       } finally {
         const remaining = (pendingSpawns.get(opts.parentSessionId) ?? 1) - 1;
         if (remaining <= 0) pendingSpawns.delete(opts.parentSessionId);
@@ -858,13 +1167,124 @@ export function createCordisDshHost(
       }
       
       const workerId = String(activation.childId);
-      workers.set(workerId, {
-        parentSessionId: opts.parentSessionId,
-        agentSessionId: workerId,
-      });
+      if (workerId !== reservedChildId) {
+        
+        
+        
+        workers.delete(reservedChildId);
+        workers.set(workerId, {
+          parentSessionId: opts.parentSessionId,
+          agentSessionId: workerId,
+        });
+      }
       spawnControllers.set(workerId, controller);
       workerActivations.set(workerId, activation);
       return workerId;
+    },
+
+    
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    async spawnDispatcher(
+      opts: DispatcherSpawnOptions,
+    ): Promise<DispatcherSpawnResult> {
+      
+      
+      const parent = parents.get(opts.parentSessionId);
+      if (parent === undefined) {
+        throw new Error(
+          `CordisDshHost: no parent agent bound for session ${opts.parentSessionId}; cannot spawn a dispatcher before that dispatcher activation`,
+        );
+      }
+      const controller = new AbortController();
+      const signal = opts.signal ?? controller.signal;
+      
+      
+      
+      
+      const parentDelegationDepth = parent.session.header?.delegationDepth ?? 0;
+      const maxDepth = dispatcherSpawnMaxDepth(parentDelegationDepth);
+      
+      
+      
+      
+      const reservedChildId = randomUUID();
+      reservedDispatcherIds.add(reservedChildId);
+      try {
+        const activation = await ctx.subagents.startActivation({
+          provider: SPAWN_PROVIDER,
+          label: opts.title,
+          childId: reservedChildId,
+          
+          
+          request: {
+            prompt: textBlocks(opts.prompt),
+            parent,
+            
+            maxDepth,
+          },
+          signal,
+          delivery: "parent",
+        });
+        
+        
+        
+        const dispatcherId = String(activation.childId);
+        
+        
+        
+        const childAgent = ctx.agents.get(dispatcherId);
+        if (childAgent !== undefined) {
+          activateSpawnedDispatcher(childAgent, dispatcherId);
+        }
+        
+        
+        
+        
+        return { dispatcherId };
+      } finally {
+        reservedDispatcherIds.delete(reservedChildId);
+      }
     },
 
     async interruptWorker(workerId: string): Promise<void> {
@@ -904,24 +1324,20 @@ export function createCordisDshHost(
       stepBoundaryCallbacks.push(cb);
     },
 
-    async requestDispatcherWakeup(sessionId: string): Promise<void> {
-      const agent = ctx.agents.get(sessionId);
-      if (agent === undefined) {
-        if (!wakeMissingLogged) {
-          wakeMissingLogged = true;
-          
-        }
-        return;
-      }
-      let text: string | null = null;
-      if (composeWakeText !== undefined) {
-        try {
-          text = composeWakeText(sessionId);
-        } catch {
-          text = null;
-        }
-      }
-      agent.followup(wakeUserMessage(text ?? undefined));
+    
+
+
+
+
+
+
+
+
+    async requestDispatcherWakeup(
+      sessionId: string,
+      origin?: AgentMessageWakeOrigin,
+    ): Promise<void> {
+      openWakeTurn(sessionId, origin);
     },
 
     
@@ -939,6 +1355,8 @@ export function createCordisDshHost(
       offSessionEvent();
       offAgentCreated();
       pendingSpawns.clear();
+      reservedDispatcherIds.clear();
+      dispatcherActivated.clear();
       
       
       for (const controller of spawnControllers.values()) {
@@ -956,6 +1374,7 @@ export function createCordisDshHost(
       stepBoundaryCallbacks.length = 0;
       accessRequestCallbacks.length = 0;
       toolCallCallbacks.length = 0;
+      userMessageCallbacks.length = 0;
       parents.clear();
     },
   };

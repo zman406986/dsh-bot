@@ -1,5 +1,11 @@
 import type { AccessRequestEvent } from "./access-types.js";
-import type { SettledEvent, SpawnOptions } from "./types.js";
+import type { AgentMessageWakeOrigin } from "./peer-types.js";
+import type {
+  DispatcherSpawnOptions,
+  DispatcherSpawnResult,
+  SettledEvent,
+  SpawnOptions,
+} from "./types.js";
 
 
 
@@ -8,7 +14,28 @@ import type { SettledEvent, SpawnOptions } from "./types.js";
 
 export interface DshHost {
   
+
+
+
+
+
+
+
+
+
   spawnWorker(prompt: string, opts: SpawnOptions): Promise<string>;
+  
+
+
+
+
+
+
+
+
+
+
+  spawnDispatcher(opts: DispatcherSpawnOptions): Promise<DispatcherSpawnResult>;
   
   interruptWorker(workerId: string): Promise<void>;
   
@@ -24,7 +51,20 @@ export interface DshHost {
 
   onStepBoundary(cb: (workerId: string) => void | Promise<void>): void;
   
-  requestDispatcherWakeup(sessionId: string): Promise<void>;
+
+
+
+
+
+
+
+
+
+
+  requestDispatcherWakeup(
+    sessionId: string,
+    origin?: AgentMessageWakeOrigin,
+  ): Promise<void>;
   
 
 
