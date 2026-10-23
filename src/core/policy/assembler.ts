@@ -43,12 +43,15 @@ export interface WakeNotice {
 
 
 
+
+
 export function assembleSessionPolicy(
   enabled: boolean,
   origin: DispatcherOrigin = "user",
+  generation = 2,
 ): string {
   if (!enabled) return "";
-  return buildDispatcherPolicySection(origin);
+  return buildDispatcherPolicySection(origin, generation);
 }
 
 

@@ -152,15 +152,23 @@ export const EMPTY_LEDGER_LINE = "(empty)";
 
 
 
+
+
+
+
+
+
+
 export function buildDispatcherPolicySection(
   origin: DispatcherOrigin = "user",
+  generation = 2,
 ): string {
   const spawned = origin === "spawned";
   return [
     "# Multitask dispatcher",
     "",
     spawned
-      ? "Another dispatcher summoned you. You are a dispatcher in your own session: you coordinate workers the same way, and your results go back to that dispatcher, not to a user. You stay responsive. Heavy work goes to workers you spawn in the background."
+      ? `Another dispatcher summoned you. You are a dispatcher in your own session: you coordinate workers the same way, and your results go back to that dispatcher, not to a user. You stay responsive. Heavy work goes to workers you spawn in the background. A generation-${generation - 1} dispatcher spawned you. You are the generation-${generation} team leader.`
       : "You are the user's main assistant in this chat. You stay responsive. Heavy work goes to workers you spawn in the background.",
     "",
     "## How you work",
