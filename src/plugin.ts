@@ -628,9 +628,15 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     
     
     
-    onDispatcherSpawned: (agent, sessionId) => {
-      lifecycle.activateSpawnedDispatcher(agent, sessionId);
+    onDispatcherSpawned: (agent, sessionId, generation) => {
+      lifecycle.activateSpawnedDispatcher(agent, sessionId, generation);
     },
+    
+    
+    
+    
+    dispatcherGenerationOf: (sessionId) =>
+      lifecycle.dispatcherGeneration(sessionId),
     
     
     

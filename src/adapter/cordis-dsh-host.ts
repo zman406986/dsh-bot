@@ -265,7 +265,22 @@ export interface CordisDshHostOptions {
 
 
 
-  onDispatcherSpawned?: (agent: AgentLike, sessionId: string) => void;
+
+  onDispatcherSpawned?: (
+    agent: AgentLike,
+    sessionId: string,
+    generation: number,
+  ) => void;
+  
+
+
+
+
+
+
+
+
+  dispatcherGenerationOf?: (sessionId: string) => number | null;
   
 
 
@@ -711,6 +726,7 @@ export function createCordisDshHost(
   const composeWakeText = options?.composeWakeText;
   const workerLocalTools = options?.workerLocalTools;
   const onDispatcherSpawned = options?.onDispatcherSpawned;
+  const dispatcherGenerationOf = options?.dispatcherGenerationOf;
   const onWorkerReattachedRaw = options?.onWorkerReattached;
 
   
@@ -801,6 +817,22 @@ export function createCordisDshHost(
 
 
   const dispatcherMarks = new Map<string, string | undefined>();
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  const dispatcherGenerations = new Map<string, number>();
   
 
 
@@ -1163,9 +1195,13 @@ export function createCordisDshHost(
 
 
 
+
+
+
   function activateSpawnedDispatcher(
     childAgent: AgentLike,
     sessionId: string,
+    generation: number = dispatcherGenerations.get(sessionId) ?? 2,
   ): void {
     if (onDispatcherSpawned === undefined) {
       flushPendingWakeTurn(sessionId, childAgent);
@@ -1181,7 +1217,7 @@ export function createCordisDshHost(
     }
     dispatcherActivated.add(sessionId);
     try {
-      onDispatcherSpawned(childAgent, sessionId);
+      onDispatcherSpawned(childAgent, sessionId, generation);
     } catch (error) {
       try {
         console.warn(
@@ -1237,20 +1273,26 @@ export function createCordisDshHost(
   async function writeDispatcherMark(
     sessionId: string,
     parentSessionId?: string,
+    generation?: number,
   ): Promise<void> {
     
     
     
     
     dispatcherMarks.set(sessionId, parentSessionId);
+    
+    
+    if (generation !== undefined) {
+      dispatcherGenerations.set(sessionId, generation);
+    }
     const store = markers;
     if (store === undefined || store.writeDispatcherMark === undefined) return;
     try {
-      await store.writeDispatcherMark(
-        parentSessionId !== undefined
-          ? { sessionId, parentSessionId }
-          : { sessionId },
-      );
+      await store.writeDispatcherMark({
+        sessionId,
+        ...(parentSessionId !== undefined ? { parentSessionId } : {}),
+        ...(generation !== undefined ? { generation } : {}),
+      });
     } catch (error) {
       try {
         console.warn(
@@ -1301,7 +1343,13 @@ export function createCordisDshHost(
       .then(() => store.readDispatcherMark?.(sessionId))
       .then((mark) => {
         if (mark === undefined) return;
-        activateSpawnedDispatcher(childAgent, sessionId);
+        
+        
+        
+        
+        const generation = mark.generation ?? 2;
+        dispatcherGenerations.set(sessionId, generation);
+        activateSpawnedDispatcher(childAgent, sessionId, generation);
       })
       .catch((error) => {
         
@@ -1540,6 +1588,12 @@ export function createCordisDshHost(
           
           if (!dispatcherMarks.has(mark.sessionId)) {
             dispatcherMarks.set(mark.sessionId, mark.parentSessionId);
+          }
+          
+          
+          
+          if (!dispatcherGenerations.has(mark.sessionId)) {
+            dispatcherGenerations.set(mark.sessionId, mark.generation ?? 2);
           }
         }
       } catch (error) {
@@ -1893,6 +1947,19 @@ export function createCordisDshHost(
       
       const reservedChildId = randomUUID();
       reservedDispatcherIds.add(reservedChildId);
+      
+      
+      
+      const spawnerGeneration =
+        dispatcherGenerationOf?.(opts.parentSessionId) ?? 1;
+      const childGeneration = spawnerGeneration + 1;
+      
+      
+      
+      
+      dispatcherGenerations.set(reservedChildId, childGeneration);
+      
+      let spawnedId: string | null = null;
       try {
         const activation = await ctx.subagents.startActivation({
           provider: SPAWN_PROVIDER,
@@ -1916,10 +1983,15 @@ export function createCordisDshHost(
         
         
         
+        dispatcherGenerations.set(dispatcherId, childGeneration);
+        spawnedId = dispatcherId;
+        
+        
+        
         
         const childAgent = ctx.agents.get(dispatcherId);
         if (childAgent !== undefined) {
-          activateSpawnedDispatcher(childAgent, dispatcherId);
+          activateSpawnedDispatcher(childAgent, dispatcherId, childGeneration);
         }
         
         
@@ -1929,7 +2001,12 @@ export function createCordisDshHost(
         
         
         
-        await writeDispatcherMark(dispatcherId, opts.parentSessionId);
+        
+        await writeDispatcherMark(
+          dispatcherId,
+          opts.parentSessionId,
+          childGeneration,
+        );
         
         
         
@@ -1937,6 +2014,12 @@ export function createCordisDshHost(
         return { dispatcherId };
       } finally {
         reservedDispatcherIds.delete(reservedChildId);
+        
+        
+        
+        if (spawnedId === null) {
+          dispatcherGenerations.delete(reservedChildId);
+        }
       }
     },
 
@@ -2011,6 +2094,7 @@ export function createCordisDshHost(
       reservedDispatcherIds.clear();
       dispatcherActivated.clear();
       dispatcherMarks.clear();
+      dispatcherGenerations.clear();
       resumeRequested.clear();
       pendingWakeTurns.clear();
       workerSessions.clear();
