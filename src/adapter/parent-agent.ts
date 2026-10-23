@@ -142,6 +142,7 @@ export interface BindDispatcherLifecycleResult {
   activateSpawnedDispatcher(
     agent: AgentLike,
     sessionId: string,
+    generation?: number,
   ): SpawnedActivationOutcome;
   
 
@@ -174,6 +175,17 @@ export interface BindDispatcherLifecycleResult {
 
 
   activationGeneration(sessionId: string): number | null;
+  
+
+
+
+
+
+
+
+
+
+  dispatcherGeneration(sessionId: string): number | null;
   
   dispatcherSessionIds(): readonly string[];
   
@@ -260,6 +272,17 @@ export function bindDispatcherLifecycle(
 
 
   const generations = new Map<string, number>();
+  
+
+
+
+
+
+
+
+
+
+  const spawnGenerations = new Map<string, number>();
   let activationSeq = 0;
   let unbound = false;
   const disposers: Array<() => void> = [];
@@ -373,10 +396,16 @@ export function bindDispatcherLifecycle(
 
 
 
+
+
+
+
+
   function bindActivation(
     agent: AgentLike,
     sessionId: string,
     origin: DispatcherOrigin,
+    generation: number,
   ): void {
     
     
@@ -385,10 +414,12 @@ export function bindDispatcherLifecycle(
     
     activationSeq += 1;
     generations.set(sessionId, activationSeq);
+    
+    spawnGenerations.set(sessionId, generation);
     host.bindParent(agent, sessionId);
     
     if (policyEnabled) {
-      tryInject(agent, assembleSessionPolicy(true, origin));
+      tryInject(agent, assembleSessionPolicy(true, origin, generation));
     }
     onActivated?.(sessionId);
   }
@@ -408,7 +439,7 @@ export function bindDispatcherLifecycle(
       if (sessions.has(sessionId)) {
         return { ok: false, reason: "already-active-here" };
       }
-      bindActivation(agent, sessionId, "user");
+      bindActivation(agent, sessionId, "user", 1);
       return { ok: true };
     },
 
@@ -418,9 +449,15 @@ export function bindDispatcherLifecycle(
 
 
 
+
+
+
+
+
     activateSpawnedDispatcher(
       agent: AgentLike,
       sessionId: string,
+      generation = 2,
     ): SpawnedActivationOutcome {
       if (unbound) {
         return { ok: false, reason: "unbound" };
@@ -431,7 +468,7 @@ export function bindDispatcherLifecycle(
       if (sessions.has(sessionId)) {
         return { ok: false, reason: "already-active-here" };
       }
-      bindActivation(agent, sessionId, "spawned");
+      bindActivation(agent, sessionId, "spawned", generation);
       return { ok: true };
     },
 
@@ -458,6 +495,13 @@ export function bindDispatcherLifecycle(
     activationGeneration(sessionId: string): number | null {
       if (!sessions.has(sessionId)) return null;
       return generations.get(sessionId) ?? null;
+    },
+
+    dispatcherGeneration(sessionId: string): number | null {
+      
+      
+      if (!sessions.has(sessionId)) return null;
+      return spawnGenerations.get(sessionId) ?? null;
     },
 
     dispatcherSessionIds(): readonly string[] {
