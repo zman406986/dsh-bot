@@ -138,6 +138,18 @@ export interface DurableDispatcherMark {
 
 
   readonly parentSessionId?: string;
+  
+
+
+
+
+
+
+
+
+
+
+  readonly generation?: number;
 }
 
 

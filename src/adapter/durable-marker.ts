@@ -281,6 +281,11 @@ const compactionBoundaryValueSchema = {
 
 
 
+
+
+
+
+
 function parseDispatcherMark(value: unknown): DurableDispatcherMark {
   if (typeof value !== "object" || value === null) {
     throw new Error("dispatcher mark must be an object");
@@ -294,6 +299,17 @@ function parseDispatcherMark(value: unknown): DurableDispatcherMark {
     typeof m.parentSessionId !== "string"
   ) {
     throw new Error("dispatcher mark.parentSessionId must be a string");
+  }
+  if (m.generation !== undefined) {
+    if (
+      typeof m.generation !== "number" ||
+      !Number.isInteger(m.generation) ||
+      m.generation < 2
+    ) {
+      throw new Error(
+        "dispatcher mark.generation must be an integer >= 2 when present",
+      );
+    }
   }
   return value as DurableDispatcherMark;
 }
