@@ -51,7 +51,10 @@ import {
 } from "./adapter/index.js";
 import { registerWorkerAccessTool, createPendingAskSettleWaiter } from "./adapter/worker-access-tool.js";
 import type { WorkerActivityEntry } from "./adapter/cordis-dsh-host.js";
-import { registerRacoons } from "./adapter/racoons.js";
+import {
+  registerRacoonsMount,
+  type RacoonsMountHandle,
+} from "./adapter/racoons-mount.js";
 import { clampActivity, clampReport } from "./core/report-clamp.js";
 import { createWorkerLocalToolDefs } from "./core/tools.js";
 import { createWorkerAgentDef } from "./worker/agent-def.js";
@@ -107,7 +110,21 @@ export const Config = z.object({
 
 
 
-  racoonsEnabled: z.boolean().default(false).volatile(),
+
+  racoonsRecordOnly: z.boolean().default(false).volatile(),
+  
+
+
+
+
+
+  racoonsStorageRoot: z.string().default("").volatile(),
+  
+
+
+
+
+  racoonsContextWindowTokens: z.number().min(0).default(0).volatile(),
   
   inboxDir: z.string().default("").volatile(),
   
@@ -169,7 +186,11 @@ export interface PluginConfig {
   enabled: { get(): boolean };
   accessRequestTimeoutMs?: { get(): number | undefined };
   
-  racoonsEnabled?: { get(): boolean | undefined };
+  racoonsRecordOnly?: { get(): boolean | undefined };
+  
+  racoonsStorageRoot?: { get(): string | undefined };
+  
+  racoonsContextWindowTokens?: { get(): number | undefined };
   
   wakeCoalesceWindowMs?: { get(): number | undefined };
   
@@ -482,6 +503,31 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       : 5000;
 
   
+  
+  
+  
+  
+  
+  
+  const racoonsEnforcement = config.racoonsRecordOnly?.get() === true
+    ? "record-only" as const
+    : "apply" as const;
+  const rawRacoonsRoot = config.racoonsStorageRoot?.get();
+  const racoonsStorageRoot =
+    typeof rawRacoonsRoot === "string" && rawRacoonsRoot.trim().length > 0
+      ? resolve(rawRacoonsRoot.trim())
+      : undefined;
+  const rawWindowTokens = config.racoonsContextWindowTokens?.get();
+  
+  
+  
+  const wholeWindowTokens =
+    typeof rawWindowTokens === "number" && Number.isFinite(rawWindowTokens)
+      ? Math.floor(rawWindowTokens)
+      : 0;
+  const racoonsContextWindowTokens = wholeWindowTokens >= 1 ? wholeWindowTokens : null;
+
+  
 
 
 
@@ -584,6 +630,13 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
 
   
   let multitaskRef: Multitask | null = null;
+  
+
+
+
+
+
+  let racoonsMount: RacoonsMountHandle | null = null;
   const host: CordisDshHost = createCordisDshHost(ctx, {
     markers,
     workerAgentDef: createWorkerAgentDef(),
@@ -606,9 +659,9 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     
     
     
-    workerLocalTools: () => {
+    workerLocalTools: (workerSessionId) => {
       if (multitaskRef === null) return [];
-      return createWorkerLocalToolDefs({
+      const tools = createWorkerLocalToolDefs({
         multitask: multitaskRef,
         
         
@@ -619,6 +672,16 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
           return host.owns(sessionId) ? sessionId : null;
         },
       });
+      
+      
+      
+      
+      
+      
+      if (racoonsMount === null) return tools;
+      const sessionId = typeof workerSessionId === "string" ? workerSessionId : "";
+      if (sessionId === "") return tools;
+      return [...tools, ...racoonsMount.recallToolDefs(sessionId)];
     },
     
     
@@ -935,6 +998,21 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       scopedTools !== undefined && typeof scopedTools.register === "function"
         ? registerDispatcherTools({ ctx: { tools: scopedTools }, ...toolDeps })
         : registerDispatcherTools({ ctx, ...toolDeps });
+    
+    
+    
+    
+    
+    if (racoonsMount !== null) {
+      disposers.push(
+        racoonsMount.recallTools(
+          scopedTools !== undefined && typeof scopedTools.register === "function"
+            ? scopedTools
+            : ctx.tools,
+          sessionId,
+        ),
+      );
+    }
     acquireGlobalAccessTool();
     accessToolHoldersBySession.add(sessionId);
     sessionToolDisposers.set(sessionId, disposers);
@@ -1309,15 +1387,30 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     );
   }
 
-  if (config.racoonsEnabled?.get() === true) {
-    ctx.effect(
-      () => registerRacoons(ctx, {
-        enabled: true,
-        shouldHandle: (sessionId) => lifecycle.isDispatcherSession(sessionId),
-      }),
-      "multitask-dispatcher: racoons",
-    );
-  }
+  
+  
+  
+  
+  
+  
+  
+  ctx.effect(
+    () => {
+      const mount = registerRacoonsMount(ctx, {
+        enforcement: racoonsEnforcement,
+        ...(racoonsStorageRoot === undefined
+          ? {}
+          : { racoonsStorageRoot }),
+        contextWindowTokens: racoonsContextWindowTokens,
+      });
+      racoonsMount = mount;
+      return () => {
+        racoonsMount = null;
+        void mount.dispose();
+      };
+    },
+    "multitask-dispatcher: racoons",
+  );
 
   
   
