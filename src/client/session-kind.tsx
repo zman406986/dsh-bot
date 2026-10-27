@@ -321,10 +321,13 @@ export function resolveSessionKind(
 
 
 
+
+
 export function resolveHeaderDispatcherKind(
   facts: SessionKindFactsLike | null | undefined,
 ): SessionKind {
   if (typeof facts !== "object" || facts === null) return "normal";
+  if (facts.origin !== "subagent") return "normal";
   const kind =
     typeof facts.projectionValues === "object" &&
     facts.projectionValues !== null
