@@ -231,6 +231,25 @@ export interface BindDispatcherLifecycleOptions {
 
 
   readonly onDeactivated?: (sessionId: string) => void;
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  readonly peerLabelOf?: (session: unknown) => string | null;
 }
 
 
@@ -265,6 +284,7 @@ export function bindDispatcherLifecycle(
   const policyLanguage: PolicyLanguage = options?.policyLanguage ?? "en";
   const onActivated = options?.onActivated;
   const onDeactivated = options?.onDeactivated;
+  const peerLabelOf = options?.peerLabelOf;
   
 
 
@@ -310,16 +330,42 @@ export function bindDispatcherLifecycle(
 
 
 
+
+
+
+
+
+
+
+
+
   function peerRosterFor(selfSessionId: string) {
-    const candidates = [...sessions.keys()]
-      .filter((sessionId: string) => sessionId !== selfSessionId)
-      .map((sessionId: string) => ({
-        sessionId,
-        busy: multitask.wakeBus.isBusy(sessionId),
-        pendingApproval: multitask.listPendingAccess(sessionId).length > 0,
-        queuedWake: multitask.wakeBus.peek(sessionId) !== undefined,
-      }));
+    const candidates = [...sessions.entries()]
+      .filter(([sessionId]) => sessionId !== selfSessionId)
+      .map(([sessionId, peerAgent]) => {
+        const tool = host.peerToolActivity(sessionId);
+        return {
+          sessionId,
+          label: readPeerLabel(peerAgent.session),
+          busy: multitask.wakeBus.isBusy(sessionId),
+          pendingApproval: multitask.listPendingAccess(sessionId).length > 0,
+          queuedWake: multitask.wakeBus.peek(sessionId) !== undefined,
+          currentTool: tool?.tool ?? null,
+          currentTarget: tool?.target ?? null,
+        };
+      });
     return buildPeerRosterSnapshot(selfSessionId, candidates);
+  }
+
+  
+  function readPeerLabel(session: unknown): string | null {
+    if (peerLabelOf === undefined) return null;
+    try {
+      return peerLabelOf(session);
+    } catch {
+      
+      return null;
+    }
   }
 
   disposers.push(

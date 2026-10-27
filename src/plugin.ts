@@ -53,6 +53,7 @@ import {
   type TokenMeterLike,
 } from "./adapter/index.js";
 import { registerWorkerAccessTool, createPendingAskSettleWaiter } from "./adapter/worker-access-tool.js";
+import { subagentLabelOf } from "./adapter/peer-label.js";
 import type { WorkerActivityEntry } from "./adapter/cordis-dsh-host.js";
 import {
   registerRacoonsMount,
@@ -1190,6 +1191,18 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     
     
     policyLanguage: language,
+    
+    
+    
+    
+    
+    peerLabelOf: (session) => {
+      try {
+        return subagentLabelOf(resolveSessionProjections(ctx), session);
+      } catch {
+        return null;
+      }
+    },
     onActivated: (sessionId) => {
       activateToolSurface(sessionId);
       
