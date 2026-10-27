@@ -52,12 +52,15 @@ export function peerWakeCueFor(language: PolicyLanguage): string {
 
 
 
+
+
+
 export const RESUME_WAKE_CUE =
-  "Your session was resumed because another agent sent you a message. That message is not part of this cue; it arrives as the next turn, from your peer inbox.";
+  "Your session was resumed because another agent sent you a message. That message is not part of this cue; it arrives as the next turn.";
 
 
 export const RESUME_WAKE_CUE_ZH =
-  "你的会话被恢复，是因为另一个代理给你发了消息。那条消息不在这个提示里；它会在下一个回合从你的同伴收件箱到达。";
+  "你的会话被恢复，是因为另一个代理给你发了消息。那条消息不在这个提示里；它会在下一个回合到达。";
 
 
 export function resumeWakeCueFor(language: PolicyLanguage): string {
