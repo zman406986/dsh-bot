@@ -440,6 +440,19 @@ export interface CordisDshHost extends DshHost {
 
 
 
+
+  peerToolActivity(sessionId: string): PeerToolActivity | null;
+  
+
+
+
+
+
+
+
+
+
+
   recentActivities(workerId: string, n: number): readonly WorkerActivityEntry[];
   
 
@@ -592,13 +605,31 @@ export function dispatcherUserMessageSession(
 
 
 export function describeToolActivity(data: unknown): string | null {
+  const call = describeToolCall(data);
+  if (call === null || call.tool === null) return null;
+  return clampActivity(
+    call.target === null ? call.tool : `${call.tool}: ${call.target}`,
+  );
+}
+
+
+
+
+
+
+
+
+
+
+
+export function describeToolCall(data: unknown): PeerToolActivity | null {
   if (typeof data !== "object" || data === null) return null;
   const record = data as Record<string, unknown>;
   if (typeof record.name !== "string" || record.name.length === 0) {
     return null;
   }
   const hint = primaryArgumentHint(record.arguments);
-  return clampActivity(hint === null ? record.name : `${record.name}: ${hint}`);
+  return { tool: record.name, target: hint };
 }
 
 
@@ -699,6 +730,20 @@ export const WORKER_ACTIVITY_RING_CAPACITY = 5;
 export interface WorkerActivityEntry {
   readonly phrase: string;
   readonly atMs: number;
+}
+
+
+
+
+
+
+
+
+
+
+export interface PeerToolActivity {
+  readonly tool: string;
+  readonly target: string | null;
 }
 
 
@@ -948,6 +993,16 @@ export function createCordisDshHost(
   
   
   const workerResults = new Map<string, RosterRecentResultSource>();
+  
+
+
+
+
+
+
+
+
+  const peerToolCalls = new Map<string, PeerToolActivity>();
   let wakeMissingLogged = false;
 
   
@@ -1211,10 +1266,29 @@ export function createCordisDshHost(
         }
       }
     }
-    if (event.type !== "tool/call") return;
+    if (event.type !== "tool/call" && event.type !== "turn/end") return;
     const session = sessionRef as SessionRefLike | null;
     if (typeof session !== "object" || session === null) return;
     const workerId = String(session.id);
+    
+    
+    
+    
+    
+    if (parents.has(workerId)) {
+      if (event.type === "turn/end") {
+        peerToolCalls.delete(workerId);
+        return;
+      }
+      const call = describeToolCall(event.data);
+      if (call === null) {
+        peerToolCalls.delete(workerId);
+      } else {
+        peerToolCalls.set(workerId, call);
+      }
+      return;
+    }
+    if (event.type !== "tool/call") return;
     if (!workers.has(workerId)) return;
     
     
@@ -1678,9 +1752,13 @@ export function createCordisDshHost(
     unbindParent(sessionId?: string): void {
       if (sessionId === undefined) {
         parents.clear();
+        
+        
+        peerToolCalls.clear();
         return;
       }
       parents.delete(sessionId);
+      peerToolCalls.delete(sessionId);
     },
 
     hasParent(): boolean {
@@ -1800,6 +1878,10 @@ export function createCordisDshHost(
 
     owns(workerId: string): boolean {
       return workers.has(workerId);
+    },
+
+    peerToolActivity(sessionId: string): PeerToolActivity | null {
+      return peerToolCalls.get(sessionId) ?? null;
     },
 
     recentActivity(workerId: string): string | null {
@@ -2235,6 +2317,7 @@ export function createCordisDshHost(
       activityRing.clearAll();
       settledWorkerIds.clear();
       workerResults.clear();
+      peerToolCalls.clear();
       settledCallbacks.length = 0;
       stepBoundaryCallbacks.length = 0;
       accessRequestCallbacks.length = 0;
