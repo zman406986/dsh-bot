@@ -68,6 +68,7 @@ import {
 import type {
   DispatcherSpawnOptions,
   DispatcherSpawnResult,
+  SpawnResult,
   WorkerSummary,
 } from "./types.js";
 
@@ -723,7 +724,8 @@ export function createDispatcherTools(
           type: "string",
           required: false,
           description:
-            "Links the worker to a ledger entry. Prefer always setting it.",
+            "Links an existing ledger entry; an unknown id is refused. " +
+            "When omitted, the spawn creates the entry from the title.",
         },
       },
     },
@@ -733,6 +735,18 @@ export function createDispatcherTools(
       const title = requireString(args, "title");
       const prompt = requireString(args, "prompt");
       const todoId = optionalString(args, "todo_id");
+
+      
+      
+      if (todoId !== undefined && multitask.todos.get(todoId) === undefined) {
+        return {
+          ok: false,
+          reason: "unknown-todo-id",
+          detail:
+            `todo entry "${todoId}" does not exist; omit todo_id to let ` +
+            `the spawn create the entry, or pass an existing id`,
+        };
+      }
 
       
       
@@ -780,15 +794,39 @@ export function createDispatcherTools(
         postureGated = true;
       }
 
+      
+      
+      
+      
+      
+      
+      let createdTodoId: string | null = null;
+      if (todoId === undefined) {
+        createdTodoId = multitask.createTodo({
+          sessionId: parentSessionId,
+          title,
+          streamKey,
+        }).id;
+      }
+      const linkedTodoId = todoId ?? createdTodoId ?? undefined;
       const request = {
         parentSessionId,
         streamKey,
         title,
         prompt,
-        ...(todoId !== undefined ? { todoId } : {}),
+        ...(linkedTodoId !== undefined ? { todoId: linkedTodoId } : {}),
       };
-      const result = await multitask.spawnWorker(request);
+      let result: SpawnResult;
+      try {
+        result = await multitask.spawnWorker(request);
+      } catch (error) {
+        
+        
+        if (createdTodoId !== null) multitask.todos.prune(createdTodoId);
+        throw error;
+      }
       if (!result.ok) {
+        if (createdTodoId !== null) multitask.todos.prune(createdTodoId);
         return {
           ok: false,
           reason: "duplicate-stream-key",
