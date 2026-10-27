@@ -30,8 +30,10 @@ import {
   registerMicrocompact,
   resolveExecSessionId,
   resolveInboxJobText,
+  resolveSessionProjections,
   RESTART_DEGRADED_NOTICE,
   secretStoredAccessNotice,
+  sessionKindOf,
   startInboxWatcher,
   writeInboxCancelled,
   writeInboxFailed,
@@ -700,6 +702,32 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     
     dispatcherGenerationOf: (sessionId) =>
       lifecycle.dispatcherGeneration(sessionId),
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    sessionKindOf: (session) =>
+      sessionKindOf(resolveSessionProjections(ctx), session),
+    onUserDispatcherResumed: (agent) => {
+      const outcome = lifecycle.activate(agent);
+      if (outcome.ok) return;
+      
+      
+      
+      if (outcome.reason === "already-active-here") return;
+      try {
+        console.warn(
+          `[multitask-dispatcher] resumed dispatcher ${String(agent.session.id)} was not re-activated: ${outcome.reason}`,
+        );
+      } catch {
+        
+      }
+    },
     
     
     

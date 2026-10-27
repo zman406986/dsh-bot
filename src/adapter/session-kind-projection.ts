@@ -145,8 +145,24 @@ export interface SessionProjectionDefinitionLike<S> {
 }
 
 
+
+
+
+
+
+
+
+
+
+
+
+
 export interface SessionProjectionsRegistryLike {
   register(definition: SessionProjectionDefinitionLike<SessionKindProjectionState>): () => void;
+  stateOf?(
+    session: unknown,
+    key: string,
+  ): SessionKindProjectionState | undefined;
 }
 
 
@@ -322,6 +338,90 @@ export function parseDispatcherSessionKind(
   throw new Error(
     `sessionKind wire value must be "${DISPATCHER_SESSION_KIND}" or null`,
   );
+}
+
+
+
+
+
+
+
+export interface HostSessionProjectionsLike {
+  stateOf?(session: unknown, key: string): unknown;
+}
+
+
+
+
+
+
+
+
+export interface SessionProjectionReadHostLike {
+  get?(name: string): unknown;
+  readonly sessionProjections?: HostSessionProjectionsLike;
+}
+
+
+
+
+
+
+export function resolveSessionProjections(
+  ctx: SessionProjectionReadHostLike,
+): HostSessionProjectionsLike | undefined {
+  if (typeof ctx.get === "function") {
+    try {
+      const service = ctx.get("sessionProjections");
+      if (typeof service === "object" && service !== null) {
+        return service as HostSessionProjectionsLike;
+      }
+    } catch {
+      
+    }
+  }
+  try {
+    return ctx.sessionProjections;
+  } catch {
+    
+    return undefined;
+  }
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export function sessionKindOf(
+  registry: HostSessionProjectionsLike | undefined,
+  session: unknown,
+): DispatcherSessionKind | null {
+  if (registry === undefined || typeof registry.stateOf !== "function") {
+    return null;
+  }
+  let state: unknown;
+  try {
+    state = registry.stateOf(session, SESSION_KIND_PROJECTION_KEY);
+  } catch {
+    
+    return null;
+  }
+  if (typeof state !== "object" || state === null) return null;
+  const active = (state as { active?: unknown }).active;
+  return active === true ? DISPATCHER_SESSION_KIND : null;
 }
 
 

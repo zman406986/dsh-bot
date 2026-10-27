@@ -292,6 +292,39 @@ export interface CordisDshHostOptions {
 
 
 
+
+
+
+
+
+
+
+  onUserDispatcherResumed?: (agent: AgentLike, sessionId: string) => void;
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  sessionKindOf?: (session: unknown) => "dispatcher" | null;
+  
+
+
+
+
+
+
+
+
+
+
   onWorkerReattached?: (workerId: string, parentSessionId: string) => void;
 }
 
@@ -728,6 +761,8 @@ export function createCordisDshHost(
   const onDispatcherSpawned = options?.onDispatcherSpawned;
   const dispatcherGenerationOf = options?.dispatcherGenerationOf;
   const onWorkerReattachedRaw = options?.onWorkerReattached;
+  const onUserDispatcherResumed = options?.onUserDispatcherResumed;
+  const sessionKindOfSession = options?.sessionKindOf;
 
   
 
@@ -840,6 +875,16 @@ export function createCordisDshHost(
 
 
   const resumeRequested = new Set<string>();
+  
+
+
+
+
+
+
+
+
+  const resumedUserDispatchers = new Set<string>();
   
 
 
@@ -1490,18 +1535,96 @@ export function createCordisDshHost(
 
 
 
+
+
+
+
+
+  function resumeUserStartedDispatcher(
+    session: unknown,
+    agent: AgentLike,
+    sessionId: string,
+  ): void {
+    if (onUserDispatcherResumed === undefined) return;
+    if (sessionKindOfSession === undefined) return;
+    if (resumedUserDispatchers.has(sessionId)) return;
+    if (sessionKindOfSession(session) !== "dispatcher") return;
+    resumedUserDispatchers.add(sessionId);
+    try {
+      onUserDispatcherResumed(agent, sessionId);
+    } catch (error) {
+      
+      
+      
+      try {
+        console.warn(
+          `[multitask-dispatcher] resumed dispatcher ${sessionId} could not be re-activated:`,
+          error,
+        );
+      } catch {
+        
+      }
+    }
+  }
+
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
   const offAgentCreated = ctx.on("agent/created", (payload: never) => {
     const record = payload as {
       agent?: {
-        session?: { header?: { parentSession?: unknown }; id?: unknown };
+        session?: {
+          header?: { parentSession?: unknown; delegationDepth?: unknown };
+          id?: unknown;
+        };
         ctx?: unknown;
       };
     };
     const child = record.agent;
     if (child === undefined) return;
     const parentSessionId = String(child.session?.header?.parentSession ?? "");
-    if (parentSessionId === "") return;
     const childSessionId = String(child.session?.id ?? "");
+    if (parentSessionId === "") {
+      
+      
+      
+      
+      
+      if (childSessionId !== "") {
+        const depth = child.session?.header?.delegationDepth;
+        
+        
+        
+        if (depth === undefined || depth === null || Number(depth) === 0) {
+          resumeUserStartedDispatcher(
+            child.session,
+            child as AgentLike,
+            childSessionId,
+          );
+        }
+      }
+      return;
+    }
     
     
     if (childSessionId !== "") {
