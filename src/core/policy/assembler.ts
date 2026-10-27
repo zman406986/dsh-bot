@@ -23,6 +23,7 @@ import {
   PEER_ROSTER_SECTION_HEADING,
   PEER_WAKE_SECTION_HEADINGS,
   type DispatcherOrigin,
+  type PolicyLanguage,
 } from "./prompts.js";
 
 
@@ -45,13 +46,17 @@ export interface WakeNotice {
 
 
 
+
+
+
 export function assembleSessionPolicy(
   enabled: boolean,
   origin: DispatcherOrigin = "user",
   generation = 2,
+  language: PolicyLanguage = "en",
 ): string {
   if (!enabled) return "";
-  return buildDispatcherPolicySection(origin, generation);
+  return buildDispatcherPolicySection(origin, generation, language);
 }
 
 
