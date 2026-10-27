@@ -7,7 +7,7 @@ import {
 import { textBlocks } from "./content-blocks.js";
 import type { AdapterContext, AgentLike, CordisDshHost } from "./cordis-dsh-host.js";
 import { WAKE_SOURCE_KIND, wakeUserMessage } from "./wake-copy.js";
-import type { DispatcherOrigin } from "../core/policy/prompts.js";
+import type { DispatcherOrigin, PolicyLanguage } from "../core/policy/prompts.js";
 
 
 
@@ -217,6 +217,12 @@ export interface BindDispatcherLifecycleOptions {
 
 
 
+
+  readonly policyLanguage?: PolicyLanguage;
+  
+
+
+
   readonly onActivated?: (sessionId: string) => void;
   
 
@@ -256,6 +262,7 @@ export function bindDispatcherLifecycle(
   options?: BindDispatcherLifecycleOptions,
 ): BindDispatcherLifecycleResult {
   const policyEnabled = options?.policyEnabled ?? true;
+  const policyLanguage: PolicyLanguage = options?.policyLanguage ?? "en";
   const onActivated = options?.onActivated;
   const onDeactivated = options?.onDeactivated;
   
@@ -352,6 +359,7 @@ export function bindDispatcherLifecycle(
               assembleTurnReminder(
                 multitask.listTodos(agentSessionId),
                 peerRosterFor(agentSessionId),
+                policyLanguage,
               ),
             );
           }
@@ -419,7 +427,10 @@ export function bindDispatcherLifecycle(
     host.bindParent(agent, sessionId);
     
     if (policyEnabled) {
-      tryInject(agent, assembleSessionPolicy(true, origin, generation));
+      tryInject(
+        agent,
+        assembleSessionPolicy(true, origin, generation, policyLanguage),
+      );
     }
     onActivated?.(sessionId);
   }

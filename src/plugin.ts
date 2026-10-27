@@ -12,6 +12,7 @@ import {
   noticeFromSettled,
   type WakeNotice,
 } from "./core/policy/assembler.js";
+import type { PolicyLanguage } from "./core/policy/prompts.js";
 import {
   accessExpiredNotice,
   assembleRestartNotice,
@@ -60,6 +61,7 @@ import {
 import { clampActivity, clampReport } from "./core/report-clamp.js";
 import { createWorkerLocalToolDefs } from "./core/tools.js";
 import { createWorkerAgentDef } from "./worker/agent-def.js";
+import { resolveHostPolicyLanguage } from "./adapter/locale-preference.js";
 
 
 
@@ -350,6 +352,7 @@ export function composeWakeText(
   sessionId: string,
   suppressPromptedAccessAsk?: (requestId: string) => boolean,
   recentActivities?: WakeActivitySource,
+  language: PolicyLanguage = "en",
 ): string | null {
   const drained = multitask.drainWake(sessionId);
   if (drained === undefined) return null;
@@ -359,7 +362,7 @@ export function composeWakeText(
     drained.wake.source === "peer" &&
     (drained.wake.peerMessages ?? []).length > 0
   ) {
-    return assemblePeerWakeTurn(drained.wake.peerMessages ?? []);
+    return assemblePeerWakeTurn(drained.wake.peerMessages ?? [], language);
   }
 
   const roster = multitask.listWorkers(sessionId);
@@ -414,11 +417,19 @@ export function composeWakeText(
     return null;
   }
 
-  const reminder = assembleTurnReminder(multitask.listTodos(sessionId));
-  const wake = assembleWakeTurn(notices, {
-    requests: accessRequests,
-    resolved: drained.wake.accessNotices ?? [],
-  });
+  const reminder = assembleTurnReminder(
+    multitask.listTodos(sessionId),
+    null,
+    language,
+  );
+  const wake = assembleWakeTurn(
+    notices,
+    {
+      requests: accessRequests,
+      resolved: drained.wake.accessNotices ?? [],
+    },
+    language,
+  );
   const inboxSection =
     externalJobs.length > 0
       ? [
@@ -472,6 +483,18 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     
     return;
   }
+
+  
+  
+  
+  
+  
+  
+  
+  
+  const language: PolicyLanguage = resolveHostPolicyLanguage(
+    typeof ctx.get === "function" ? (name: string) => ctx.get?.(name) : undefined,
+  );
 
   
   
@@ -644,7 +667,10 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   let racoonsMount: RacoonsMountHandle | null = null;
   const host: CordisDshHost = createCordisDshHost(ctx, {
     markers,
-    workerAgentDef: createWorkerAgentDef(),
+    
+    
+    workerAgentDef: createWorkerAgentDef(language),
+    language,
     composeWakeText: (sessionId) => {
       if (multitaskRef === null) return null;
       
@@ -659,6 +685,7 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
         (requestId) =>
           pumpFor(sessionId).suppressesConversational(requestId),
         (workerId, n) => host.recentActivities(workerId, n),
+        language,
       );
     },
     
@@ -835,6 +862,8 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
         ...(ctx.userQuestions !== undefined
           ? { userQuestions: ctx.userQuestions }
           : {}),
+        
+        language,
         isActive: () => lifecycle.isDispatcherSession(sessionId),
         getAgent: () => host.parentAgentOf(sessionId),
         listPending: () => multitask.listPendingAccess(sessionId),
@@ -1018,6 +1047,8 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       spawnDispatcher: (opts: DispatcherSpawnOptions) =>
         host.spawnDispatcher(opts),
+      
+      language,
     };
     
     
@@ -1156,6 +1187,9 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
 
   const lifecycle = bindDispatcherLifecycle(ctx, host, multitask, {
     policyEnabled: enabled,
+    
+    
+    policyLanguage: language,
     onActivated: (sessionId) => {
       activateToolSurface(sessionId);
       

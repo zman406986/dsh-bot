@@ -1,5 +1,6 @@
 import { textBlocks, type ContentBlock } from "./content-blocks.js";
 import type { AgentMessageWakeOrigin } from "../core/peer-types.js";
+import type { PolicyLanguage } from "../core/policy/prompts.js";
 
 
 
@@ -22,6 +23,28 @@ export const PEER_WAKE_CUE =
 
 
 
+export const WAKE_CUE_ZH = "后台工作者已经结束。查看它们的结果，然后继续对话。";
+
+
+export const PEER_WAKE_CUE_ZH =
+  "一个同伴助手发来了消息。把它当作另一个助手，而不是用户。";
+
+
+
+
+
+export function wakeCueFor(language: PolicyLanguage): string {
+  return language === "zh" ? WAKE_CUE_ZH : WAKE_CUE;
+}
+
+
+export function peerWakeCueFor(language: PolicyLanguage): string {
+  return language === "zh" ? PEER_WAKE_CUE_ZH : PEER_WAKE_CUE;
+}
+
+
+
+
 
 
 
@@ -31,6 +54,15 @@ export const PEER_WAKE_CUE =
 
 export const RESUME_WAKE_CUE =
   "Your session was resumed because another agent sent you a message. That message is not part of this cue; it arrives as the next turn, from your peer inbox.";
+
+
+export const RESUME_WAKE_CUE_ZH =
+  "你的会话被恢复，是因为另一个代理给你发了消息。那条消息不在这个提示里；它会在下一个回合从你的同伴收件箱到达。";
+
+
+export function resumeWakeCueFor(language: PolicyLanguage): string {
+  return language === "zh" ? RESUME_WAKE_CUE_ZH : RESUME_WAKE_CUE;
+}
 
 export const PLUGIN_NAME = "multitask-dispatcher";
 
