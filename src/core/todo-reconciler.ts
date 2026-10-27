@@ -570,6 +570,17 @@ export function createTodoLedger(options?: {
   return {
     create(input: CreateTodoInput): TodoItem {
       const at = input.nowMs ?? now();
+      
+      
+      
+      
+      
+      if (input.id !== undefined) {
+        const generated = /^todo-(\d+)$/.exec(input.id);
+        if (generated !== null) {
+          nextId = Math.max(nextId, Number(generated[1]) + 1);
+        }
+      }
       const id = input.id ?? `todo-${nextId++}`;
       if (items.has(id)) {
         throw new Error(`todo already exists: ${id}`);

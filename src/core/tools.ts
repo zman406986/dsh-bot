@@ -68,6 +68,7 @@ import {
 import type {
   DispatcherSpawnOptions,
   DispatcherSpawnResult,
+  SpawnResult,
   WorkerSummary,
 } from "./types.js";
 
@@ -709,6 +710,21 @@ export function createDispatcherTools(
     return sessionId;
   }
 
+  
+
+
+
+
+
+
+  function pruneIfUnlinked(createdTodoId: string | null): void {
+    if (createdTodoId === null) return;
+    const entry = multitask.todos.get(createdTodoId);
+    if (entry === undefined) return;
+    if (entry.workerId !== null) return;
+    multitask.todos.prune(createdTodoId);
+  }
+
   const spawnWorker: DispatcherToolDef = {
     name: SPAWN_WORKER_TOOL,
     description: TOOL_DESCRIPTIONS[SPAWN_WORKER_TOOL],
@@ -723,7 +739,8 @@ export function createDispatcherTools(
           type: "string",
           required: false,
           description:
-            "Links the worker to a ledger entry. Prefer always setting it.",
+            "Links an existing ledger entry; an unknown id is refused. " +
+            "When omitted, the spawn creates the entry from the title.",
         },
       },
     },
@@ -733,6 +750,34 @@ export function createDispatcherTools(
       const title = requireString(args, "title");
       const prompt = requireString(args, "prompt");
       const todoId = optionalString(args, "todo_id");
+
+      
+      
+      
+      
+      
+      if (todoId !== undefined) {
+        const existing = multitask.todos.get(todoId);
+        if (existing === undefined || existing.sessionId !== parentSessionId) {
+          return {
+            ok: false,
+            reason: "unknown-todo-id",
+            detail:
+              `todo entry "${todoId}" does not exist in this session; omit ` +
+              `todo_id to let the spawn create the entry, or pass an existing id`,
+          };
+        }
+        if (existing.workerId !== null) {
+          return {
+            ok: false,
+            reason: "todo-already-linked",
+            detail:
+              `todo entry "${todoId}" is already linked to worker ` +
+              `${existing.workerId}; steer that worker or omit todo_id for a ` +
+              `new entry`,
+          };
+        }
+      }
 
       
       
@@ -780,15 +825,44 @@ export function createDispatcherTools(
         postureGated = true;
       }
 
+      
+      
+      
+      
+      
+      
+      let createdTodoId: string | null = null;
+      if (todoId === undefined) {
+        createdTodoId = multitask.createTodo({
+          sessionId: parentSessionId,
+          title,
+          streamKey,
+        }).id;
+      }
+      const linkedTodoId = todoId ?? createdTodoId ?? undefined;
       const request = {
         parentSessionId,
         streamKey,
         title,
         prompt,
-        ...(todoId !== undefined ? { todoId } : {}),
+        ...(linkedTodoId !== undefined ? { todoId: linkedTodoId } : {}),
       };
-      const result = await multitask.spawnWorker(request);
+      let result: SpawnResult;
+      try {
+        result = await multitask.spawnWorker(request);
+      } catch (error) {
+        
+        
+        
+        
+        
+        
+        
+        pruneIfUnlinked(createdTodoId);
+        throw error;
+      }
       if (!result.ok) {
+        pruneIfUnlinked(createdTodoId);
         return {
           ok: false,
           reason: "duplicate-stream-key",

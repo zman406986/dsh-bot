@@ -55,7 +55,13 @@ export type SpawnWorkerToolResult =
     }
   | {
       readonly ok: false;
-      readonly reason: "duplicate-stream-key" | "auto-review-refused";
+      readonly reason:
+        | "duplicate-stream-key"
+        | "auto-review-refused"
+        
+        | "unknown-todo-id"
+        
+        | "todo-already-linked";
       readonly detail: string;
     };
 
