@@ -91,6 +91,43 @@ export const DOMAIN_VERSION = 2;
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export const DOMAIN_LEGACY_VERSIONS: readonly number[] = [1];
+
+
+
+
+
+
+
 export type InboxJobState =
   | "claimed"
   | "presented"
@@ -347,6 +384,13 @@ export function markerDomainSpec(): unknown {
   return {
     name: MARKER_DOMAIN_NAME,
     version: DOMAIN_VERSION,
+    
+    
+    
+    
+    
+    layout: "per-record",
+    compatibleVersions: DOMAIN_LEGACY_VERSIONS,
     tables: {
       [MARKER_TABLE_NAME]: {
         valueSchema: markerValueSchema,
