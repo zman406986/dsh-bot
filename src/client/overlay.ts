@@ -146,6 +146,11 @@ export const localeDictionary: LocaleDictionary = {
     "toolview.field.peer": "To session",
     "toolview.field.priority": "Priority",
     
+    "toolview.field.agent": "Agent",
+    "toolview.field.status": "Status",
+    "toolview.field.delivered-as": "Delivered as",
+    "toolview.field.dispatcher": "Dispatcher",
+    
     
     
     
@@ -353,6 +358,11 @@ export const localeDictionary: LocaleDictionary = {
     
     "toolview.field.peer": "目标会话",
     "toolview.field.priority": "优先",
+    
+    "toolview.field.agent": "代理",
+    "toolview.field.status": "状态",
+    "toolview.field.delivered-as": "送达路径",
+    "toolview.field.dispatcher": "调度器",
     "activation.presence-hint":
       "调度器会在工作中随时汇报进度；结果完成后会直接送达本聊天。",
     "roster.steer.button": "纠偏",

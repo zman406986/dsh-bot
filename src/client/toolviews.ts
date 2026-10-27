@@ -23,10 +23,13 @@
 
 
 import {
+  AWAIT_AGENT_TOOL,
   CHECK_WORKERS_TOOL,
   DELIVER_RESULT_TOOL,
   DISPATCHER_TOOL_NAMES,
+  MESSAGE_AGENT_TOOL,
   SEND_PEER_TOOL,
+  SPAWN_DISPATCHER_TOOL,
   SPAWN_WORKER_TOOL,
   STEER_WORKER_TOOL,
   STOP_WORKER_TOOL,
@@ -53,14 +56,15 @@ export const TOOL_CALL_TOOLVIEW_SLOT = "tool.call.toolview";
 
 
 
-
-
 export const TOOLVIEW_TOOL_NAMES: readonly string[] = [
   SPAWN_WORKER_TOOL,
   CHECK_WORKERS_TOOL,
   STEER_WORKER_TOOL,
   STOP_WORKER_TOOL,
   DELIVER_RESULT_TOOL,
+  MESSAGE_AGENT_TOOL,
+  AWAIT_AGENT_TOOL,
+  SPAWN_DISPATCHER_TOOL,
   SEND_PEER_TOOL,
 ];
 
@@ -107,6 +111,12 @@ export const TOOLVIEW_FIELD_KEYS = {
   attachments: "toolview.field.attachments",
   peer: "toolview.field.peer",
   priority: "toolview.field.priority",
+  
+  
+  agent: "toolview.field.agent",
+  status: "toolview.field.status",
+  deliveredAs: "toolview.field.delivered-as",
+  dispatcher: "toolview.field.dispatcher",
 } as const;
 
 
@@ -379,6 +389,102 @@ function describeSendPeer(payload: ToolCallPayload): ToolviewModel {
 
 
 
+
+
+function describeMessageAgent(payload: ToolCallPayload): ToolviewModel {
+  const args = asRecord(payload.args);
+  const result = asRecord(payload.result);
+  const fields: ToolviewField[] = [];
+
+  const target = asString(result?.target) ?? asString(args?.target);
+  if (target !== null) {
+    fields.push({ labelKey: TOOLVIEW_FIELD_KEYS.agent, value: target });
+  }
+  const deliveredAs = asString(result?.delivered_as);
+  if (deliveredAs !== null) {
+    fields.push({ labelKey: TOOLVIEW_FIELD_KEYS.deliveredAs, value: deliveredAs });
+  }
+  const priority = asBool(args?.priority);
+  if (priority !== null) {
+    fields.push({
+      labelKey: TOOLVIEW_FIELD_KEYS.priority,
+      value: priority ? "true" : "false",
+    });
+  }
+  const outcome = outcomeField(result);
+  if (outcome !== null) fields.push(outcome);
+
+  return detailOrDegraded(fields, []);
+}
+
+
+
+
+
+
+
+
+function describeAwaitAgent(payload: ToolCallPayload): ToolviewModel {
+  const args = asRecord(payload.args);
+  const result = asRecord(payload.result);
+  const fields: ToolviewField[] = [];
+
+  const target = asString(result?.target) ?? asString(args?.target);
+  if (target !== null) {
+    fields.push({ labelKey: TOOLVIEW_FIELD_KEYS.worker, value: target });
+  }
+  const status = asString(result?.status);
+  if (status !== null) {
+    const workerStatus = asString(result?.worker_status);
+    const reason = asString(result?.reason);
+    const detail =
+      status === "settled" && workerStatus !== null
+        ? `${status} · ${workerStatus}`
+        : status === "released" && reason !== null
+          ? `${status} · ${reason}`
+          : status;
+    fields.push({ labelKey: TOOLVIEW_FIELD_KEYS.status, value: detail });
+  }
+  if (result !== null && asBool(result.ok) === false) {
+    const outcome = outcomeField(result);
+    if (outcome !== null) fields.push(outcome);
+  }
+
+  return detailOrDegraded(fields, []);
+}
+
+
+
+
+
+
+function describeSpawnDispatcher(payload: ToolCallPayload): ToolviewModel {
+  const args = asRecord(payload.args);
+  const result = asRecord(payload.result);
+  const fields: ToolviewField[] = [];
+
+  const dispatcherId = asString(result?.dispatcher_id);
+  if (dispatcherId !== null) {
+    fields.push({
+      labelKey: TOOLVIEW_FIELD_KEYS.dispatcher,
+      value: dispatcherId,
+    });
+  }
+  const title = clampText(result?.title) ?? clampText(args?.title);
+  if (title !== null) {
+    fields.push({ labelKey: TOOLVIEW_FIELD_KEYS.title, value: title });
+  }
+  const outcome = outcomeField(result);
+  if (outcome !== null) fields.push(outcome);
+
+  return detailOrDegraded(fields, []);
+}
+
+
+
+
+
+
 export function describeToolview(
   toolName: string,
   props: unknown,
@@ -401,6 +507,12 @@ export function describeToolview(
         return describeStop(payload);
       case DELIVER_RESULT_TOOL:
         return describeDeliver(payload);
+      case MESSAGE_AGENT_TOOL:
+        return describeMessageAgent(payload);
+      case AWAIT_AGENT_TOOL:
+        return describeAwaitAgent(payload);
+      case SPAWN_DISPATCHER_TOOL:
+        return describeSpawnDispatcher(payload);
       case SEND_PEER_TOOL:
         return describeSendPeer(payload);
       default:
