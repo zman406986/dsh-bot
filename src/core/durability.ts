@@ -419,6 +419,15 @@ export function createInMemoryDurability(): InMemoryDurability {
     listDispatcherMarks(): readonly DurableDispatcherMark[] {
       return [...dispatcherMarks.values()];
     },
+    
+    
+    
+    peekDispatcherMark(sessionId: string): DurableDispatcherMarkAnswer {
+      const mark = dispatcherMarks.get(sessionId);
+      return mark === undefined
+        ? { kind: "not-dispatcher" }
+        : { kind: "dispatcher", mark };
+    },
     writeWorkerSession(session: DurableWorkerSession): void {
       workerSessions.set(session.sessionId, { ...session });
     },

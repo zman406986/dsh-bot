@@ -482,6 +482,10 @@ export function createSessionKindGlyph(
 
 
 
+
+
+
+
 export function createSessionHeaderKindGlyph(
   t: TranslateFn,
 ): (props: SessionKindGlyphProps) => JSX.Element | null {
