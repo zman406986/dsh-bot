@@ -62,6 +62,21 @@
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 import type { JSX } from "react";
 import { LOCALE_NAMESPACE, type TranslateFn } from "./overlay.js";
 
@@ -84,12 +99,121 @@ export const DISPATCHER_GLYPH_ORDER = 20;
 export const DISPATCHER_GLYPH_ENTRY_ID = "multitask-dispatcher-kind";
 
 
-export const DISPATCHER_GLYPH = "◆";
-
 
 
 
 export const WORKER_GLYPH = "↳";
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export const SESSION_KIND_GLYPH_CSS = `
+.multitask-dispatcher-kind-glyph{display:inline-flex;align-items:center;justify-content:center;width:16px;height:20px;line-height:0;overflow:hidden}
+.multitask-dispatcher-kind-glyph__bot{display:block;transform-origin:center;animation:multitask-dispatcher-kind-glyph-bob 3.2s ease-in-out infinite}
+.multitask-dispatcher-kind-glyph__eye{fill:var(--dsw-alias-label-primary);transform-box:fill-box;transform-origin:center;animation:multitask-dispatcher-kind-glyph-blink 4.8s ease-in-out infinite}
+@keyframes multitask-dispatcher-kind-glyph-bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-.75px)}}
+@keyframes multitask-dispatcher-kind-glyph-blink{0%,90%,96%,100%{transform:scaleY(1)}93%{transform:scaleY(.15)}}
+@media (prefers-reduced-motion: reduce){.multitask-dispatcher-kind-glyph__bot,.multitask-dispatcher-kind-glyph__eye{animation:none}}
+`;
+
+
+
+
+
+
+
+
+
+
+
+
+function DispatcherPortrait(): JSX.Element {
+  return (
+    <svg
+      className="multitask-dispatcher-kind-glyph__bot"
+      width="16"
+      height="16"
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      focusable="false"
+    >
+      {}
+      <line
+        x1="8"
+        y1="1.4"
+        x2="8"
+        y2="3.6"
+        stroke="currentColor"
+        strokeWidth="1.1"
+        strokeLinecap="round"
+      />
+      <circle cx="8" cy="1.3" r=".9" fill="currentColor" />
+      {}
+      <rect
+        x="1.9"
+        y="3.8"
+        width="12.2"
+        height="9.6"
+        rx="3.2"
+        fill="currentColor"
+        fillOpacity=".1"
+        stroke="currentColor"
+        strokeWidth="1.2"
+      />
+      {}
+      <rect
+        x=".8"
+        y="7.1"
+        width="1.1"
+        height="2.6"
+        rx=".55"
+        fill="currentColor"
+      />
+      <rect
+        x="14.1"
+        y="7.1"
+        width="1.1"
+        height="2.6"
+        rx=".55"
+        fill="currentColor"
+      />
+      {}
+      <circle
+        className="multitask-dispatcher-kind-glyph__eye"
+        cx="5.8"
+        cy="8.1"
+        r="1.05"
+      />
+      <circle
+        className="multitask-dispatcher-kind-glyph__eye"
+        cx="10.2"
+        cy="8.1"
+        r="1.05"
+      />
+      {}
+      <line
+        x1="6.3"
+        y1="11"
+        x2="9.7"
+        y2="11"
+        stroke="currentColor"
+        strokeWidth="1.1"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
 
 
 
@@ -210,7 +334,6 @@ type MarkedKind = Exclude<SessionKind, "normal">;
 
 function KindGlyphBody(props: {
   readonly kind: MarkedKind;
-  readonly glyph: string;
   readonly label: string;
   readonly sessionId: string;
   readonly useSessions: UseSessionsLike;
@@ -219,7 +342,7 @@ function KindGlyphBody(props: {
     resolveSessionKind(state?.byId?.[props.sessionId]),
   );
   if (resolved !== props.kind) return null;
-  return (
+  const mark = (
     <span
       className="multitask-dispatcher-kind-glyph"
       data-session-kind={props.kind}
@@ -227,10 +350,21 @@ function KindGlyphBody(props: {
       aria-label={props.label}
       title={props.label}
     >
-      {props.glyph}
+      {props.kind === "dispatcher" ? <DispatcherPortrait /> : WORKER_GLYPH}
     </span>
   );
+  
+  
+  
+  if (props.kind !== "dispatcher") return mark;
+  return (
+    <>
+      <style>{SESSION_KIND_GLYPH_CSS}</style>
+      {mark}
+    </>
+  );
 }
+
 
 
 
@@ -246,7 +380,6 @@ export function createSessionKindGlyph(
   kind: MarkedKind,
   t: TranslateFn,
 ): (props: SessionKindGlyphProps) => JSX.Element | null {
-  const glyph = kind === "dispatcher" ? DISPATCHER_GLYPH : WORKER_GLYPH;
   const label = t(SESSION_KIND_COPY_KEYS[kind]);
   return function SessionKindGlyph(
     props: SessionKindGlyphProps,
@@ -262,7 +395,6 @@ export function createSessionKindGlyph(
     return (
       <KindGlyphBody
         kind={kind}
-        glyph={glyph}
         label={label}
         sessionId={sessionId}
         useSessions={useSessions}
