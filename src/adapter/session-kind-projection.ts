@@ -89,7 +89,13 @@ export const SESSION_KIND_PROJECTION_KEY = "sessionKind";
 
 
 
-export const SESSION_KIND_PROJECTION_STATE_VERSION = 1;
+
+
+
+
+
+
+export const SESSION_KIND_PROJECTION_STATE_VERSION = 2;
 
 
 export const DISPATCHER_SESSION_KIND = "dispatcher";
@@ -191,6 +197,63 @@ export const INITIAL_SESSION_KIND_STATE: SessionKindProjectionState =
     pendingStarts: Object.freeze([]) as readonly string[],
     pendingStops: Object.freeze([]) as readonly string[],
   });
+
+
+
+
+
+
+export const ACTIVE_SESSION_KIND_STATE: SessionKindProjectionState =
+  Object.freeze({
+    active: true,
+    pendingStarts: Object.freeze([]) as readonly string[],
+    pendingStops: Object.freeze([]) as readonly string[],
+  });
+
+
+
+
+
+
+
+export function sessionIdOfHeader(header: unknown): string | null {
+  if (typeof header !== "object" || header === null) return null;
+  const id = (header as { id?: unknown }).id;
+  return typeof id === "string" && id.length > 0 ? id : null;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export function initSessionKindProjection(
+  header: unknown,
+  isMarkedDispatcher?: (sessionId: string) => boolean,
+): SessionKindProjectionState {
+  if (isMarkedDispatcher === undefined) return INITIAL_SESSION_KIND_STATE;
+  const sessionId = sessionIdOfHeader(header);
+  if (sessionId === null) return INITIAL_SESSION_KIND_STATE;
+  let marked = false;
+  try {
+    marked = isMarkedDispatcher(sessionId) === true;
+  } catch {
+    marked = false;
+  }
+  return marked ? ACTIVE_SESSION_KIND_STATE : INITIAL_SESSION_KIND_STATE;
+}
 
 
 function eventDataOf(
@@ -453,18 +516,49 @@ export const SESSION_KIND_PROJECTION_DEFINITION: SessionProjectionDefinitionLike
 
 
 
+export function sessionKindProjectionDefinition(
+  isMarkedDispatcher?: () => ((sessionId: string) => boolean) | undefined,
+): SessionProjectionDefinitionLike<SessionKindProjectionState> {
+  if (isMarkedDispatcher === undefined) {
+    return SESSION_KIND_PROJECTION_DEFINITION;
+  }
+  return {
+    ...SESSION_KIND_PROJECTION_DEFINITION,
+    init: (header) =>
+      initSessionKindProjection(header, isMarkedDispatcher()),
+  };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 export function registerSessionKindProjection(
   ctx: SessionProjectionHostLike,
+  isMarkedDispatcher?: () => ((sessionId: string) => boolean) | undefined,
 ): (() => void) | null {
   let dispose: (() => void) | null = null;
+  const definition = sessionKindProjectionDefinition(isMarkedDispatcher);
   const registerOn = (host: SessionProjectionChildLike): void => {
     const registry = host.sessionProjections;
     if (registry === undefined || typeof registry.register !== "function") {
       return;
     }
     try {
-      dispose = registry.register(SESSION_KIND_PROJECTION_DEFINITION);
+      dispose = registry.register(definition);
     } catch (error) {
       
       

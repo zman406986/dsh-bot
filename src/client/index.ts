@@ -53,6 +53,7 @@
 
 
 
+
 import { createElement } from "react";
 import type { JSX } from "react";
 import type { ClientContext } from "./context.js";
@@ -122,8 +123,10 @@ import {
 } from "./onboarding.js";
 import { createOnboardingPane } from "./onboarding-pane.js";
 import {
+  createSessionHeaderKindGlyph,
   createSessionKindGlyph,
   dispatcherGlyphRegistration,
+  dispatcherHeaderGlyphRegistration,
 } from "./session-kind.js";
 
 
@@ -301,9 +304,6 @@ export function applyClientModule(
   
   
   
-  
-  
-  
   ctx.slots.inject(
     dispatcherGlyphRegistration().name,
     () => {
@@ -311,6 +311,26 @@ export function applyClientModule(
       return ctx.slots.register(
         dispatcherGlyphRegistration(),
         createSessionKindGlyph("dispatcher", t),
+      );
+    },
+  );
+
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  ctx.slots.inject(
+    dispatcherHeaderGlyphRegistration().name,
+    () => {
+      const t = ctx.locale.bind(LOCALE_NAMESPACE);
+      return ctx.slots.register(
+        dispatcherHeaderGlyphRegistration(),
+        createSessionHeaderKindGlyph(t),
       );
     },
   );

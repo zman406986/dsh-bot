@@ -2073,6 +2073,13 @@ export function createCordisDshHost(
       
       
       
+      
+      
+      
+      dispatcherMarks.set(reservedChildId, opts.parentSessionId);
+      
+      
+      
       const spawnerGeneration =
         dispatcherGenerationOf?.(opts.parentSessionId) ?? 1;
       const childGeneration = spawnerGeneration + 1;
@@ -2142,6 +2149,14 @@ export function createCordisDshHost(
         
         if (spawnedId === null) {
           dispatcherGenerations.delete(reservedChildId);
+        }
+        
+        
+        
+        
+        
+        if (spawnedId !== reservedChildId) {
+          dispatcherMarks.delete(reservedChildId);
         }
       }
     },
