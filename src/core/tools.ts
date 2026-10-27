@@ -710,6 +710,21 @@ export function createDispatcherTools(
     return sessionId;
   }
 
+  
+
+
+
+
+
+
+  function pruneIfUnlinked(createdTodoId: string | null): void {
+    if (createdTodoId === null) return;
+    const entry = multitask.todos.get(createdTodoId);
+    if (entry === undefined) return;
+    if (entry.workerId !== null) return;
+    multitask.todos.prune(createdTodoId);
+  }
+
   const spawnWorker: DispatcherToolDef = {
     name: SPAWN_WORKER_TOOL,
     description: TOOL_DESCRIPTIONS[SPAWN_WORKER_TOOL],
@@ -738,14 +753,30 @@ export function createDispatcherTools(
 
       
       
-      if (todoId !== undefined && multitask.todos.get(todoId) === undefined) {
-        return {
-          ok: false,
-          reason: "unknown-todo-id",
-          detail:
-            `todo entry "${todoId}" does not exist; omit todo_id to let ` +
-            `the spawn create the entry, or pass an existing id`,
-        };
+      
+      
+      
+      if (todoId !== undefined) {
+        const existing = multitask.todos.get(todoId);
+        if (existing === undefined || existing.sessionId !== parentSessionId) {
+          return {
+            ok: false,
+            reason: "unknown-todo-id",
+            detail:
+              `todo entry "${todoId}" does not exist in this session; omit ` +
+              `todo_id to let the spawn create the entry, or pass an existing id`,
+          };
+        }
+        if (existing.workerId !== null) {
+          return {
+            ok: false,
+            reason: "todo-already-linked",
+            detail:
+              `todo entry "${todoId}" is already linked to worker ` +
+              `${existing.workerId}; steer that worker or omit todo_id for a ` +
+              `new entry`,
+          };
+        }
       }
 
       
@@ -822,11 +853,16 @@ export function createDispatcherTools(
       } catch (error) {
         
         
-        if (createdTodoId !== null) multitask.todos.prune(createdTodoId);
+        
+        
+        
+        
+        
+        pruneIfUnlinked(createdTodoId);
         throw error;
       }
       if (!result.ok) {
-        if (createdTodoId !== null) multitask.todos.prune(createdTodoId);
+        pruneIfUnlinked(createdTodoId);
         return {
           ok: false,
           reason: "duplicate-stream-key",
