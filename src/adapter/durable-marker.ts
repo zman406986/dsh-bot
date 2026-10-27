@@ -2,6 +2,7 @@ import type {
   CompactionBoundary,
   CompactionBoundaryStore,
   DurableDispatcherMark,
+  DurableDispatcherMarkAnswer,
   DurableWorkerMarker,
   DurableWorkerSession,
   DurabilityPort,
@@ -444,6 +445,14 @@ export function createStorageDomainDurability(
   storageDomain: StorageDomainLike,
 ): StorageDomainDurability {
   let domainPromise: Promise<DomainLike> | null = null;
+  
+
+
+
+
+
+
+  let openedDomain: DomainLike | null = null;
   let disposed = false;
 
   function ensureDomain(): Promise<DomainLike> {
@@ -451,7 +460,10 @@ export function createStorageDomainDurability(
       return Promise.reject(new Error("marker store disposed"));
     }
     if (domainPromise === null) {
-      domainPromise = storageDomain.open(markerDomainSpec());
+      domainPromise = storageDomain.open(markerDomainSpec()).then((domain) => {
+        openedDomain = domain;
+        return domain;
+      });
     }
     return domainPromise;
   }
@@ -589,6 +601,36 @@ export function createStorageDomainDurability(
         out.push(mark);
       }
       return out;
+    },
+
+    
+    
+    
+    
+    
+    
+    peekDispatcherMark(sessionId: string): DurableDispatcherMarkAnswer {
+      const domain = openedDomain;
+      if (domain === null) {
+        return { kind: "unknown" };
+      }
+      let mark: DurableDispatcherMark | undefined;
+      try {
+        
+        
+        const table = domain.table(
+          DISPATCHER_SESSION_TABLE_NAME,
+        ) as unknown as KvTableLike<DurableDispatcherMark>;
+        mark = table.get(sessionId);
+      } catch (error) {
+        
+        
+        void error;
+        return { kind: "unknown" };
+      }
+      return mark === undefined
+        ? { kind: "not-dispatcher" }
+        : { kind: "dispatcher", mark };
     },
 
     

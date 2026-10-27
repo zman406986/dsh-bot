@@ -49,6 +49,7 @@ import {
   type CordisDshHost,
   type DispatcherSpawnOptions,
   type SessionProjectionChildLike,
+  type DispatcherMarkProbe,
   type StorageDomainDurability,
   type TokenMeterLike,
 } from "./adapter/index.js";
@@ -507,7 +508,19 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
   
-  registerSessionKindProjection(ctx);
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  let dispatcherMarkProbe: DispatcherMarkProbe | null = null;
+  registerSessionKindProjection(ctx, () => dispatcherMarkProbe ?? undefined);
 
   const markers: StorageDomainDurability = createStorageDomainDurability(
     ctx.storageDomain,
@@ -767,6 +780,10 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       multitaskRef?.reclaimWorker(workerId, parentSessionId);
     },
   });
+  
+  
+  
+  dispatcherMarkProbe = (sessionId) => host.dispatcherMarkAnswer(sessionId);
   const accessTimeoutMs = config.accessRequestTimeoutMs?.get();
   
   

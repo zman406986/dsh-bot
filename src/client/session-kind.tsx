@@ -77,6 +77,7 @@
 
 
 
+
 import type { JSX } from "react";
 import { LOCALE_NAMESPACE, type TranslateFn } from "./overlay.js";
 
@@ -232,6 +233,31 @@ export const SESSION_KIND_COPY_KEYS = {
 } as const;
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export const SESSION_HEADER_ACTIONS_SLOT = "conversation.session.header.actions";
+
+
+
+
+export const DISPATCHER_HEADER_GLYPH_ORDER = 30;
+
+
+export const DISPATCHER_HEADER_GLYPH_ENTRY_ID = "multitask-dispatcher-header-kind";
+
+
 export type SessionKind = "dispatcher" | "worker" | "normal";
 
 
@@ -286,6 +312,36 @@ export function resolveSessionKind(
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+export function resolveHeaderDispatcherKind(
+  facts: SessionKindFactsLike | null | undefined,
+): SessionKind {
+  if (typeof facts !== "object" || facts === null) return "normal";
+  if (facts.origin !== "subagent") return "normal";
+  const kind =
+    typeof facts.projectionValues === "object" &&
+    facts.projectionValues !== null
+      ? facts.projectionValues.sessionKind
+      : undefined;
+  return kind === DISPATCHER_PROJECTION_VALUE ? "dispatcher" : "normal";
+}
+
+
+
+
+
+
+
 export interface SessionKindGlyphRegistrationOptions {
   readonly name: string;
   readonly id: string;
@@ -312,6 +368,20 @@ export function dispatcherGlyphRegistration(): SessionKindGlyphRegistrationOptio
 }
 
 
+
+
+
+
+export function dispatcherHeaderGlyphRegistration(): SessionKindGlyphRegistrationOptions {
+  return {
+    name: SESSION_HEADER_ACTIONS_SLOT,
+    id: DISPATCHER_HEADER_GLYPH_ENTRY_ID,
+    order: DISPATCHER_HEADER_GLYPH_ORDER,
+    locale: LOCALE_NAMESPACE,
+  };
+}
+
+
 export type UseSessionsLike = (
   selector: (state: SessionsSnapshotLike) => SessionKind,
 ) => SessionKind;
@@ -332,16 +402,10 @@ type MarkedKind = Exclude<SessionKind, "normal">;
 
 
 
-function KindGlyphBody(props: {
+function SessionKindMark(props: {
   readonly kind: MarkedKind;
   readonly label: string;
-  readonly sessionId: string;
-  readonly useSessions: UseSessionsLike;
-}): JSX.Element | null {
-  const resolved = props.useSessions((state) =>
-    resolveSessionKind(state?.byId?.[props.sessionId]),
-  );
-  if (resolved !== props.kind) return null;
+}): JSX.Element {
   const mark = (
     <span
       className="multitask-dispatcher-kind-glyph"
@@ -371,6 +435,26 @@ function KindGlyphBody(props: {
 
 
 
+function KindGlyphBody(props: {
+  readonly kind: MarkedKind;
+  readonly label: string;
+  readonly sessionId: string;
+  readonly useSessions: UseSessionsLike;
+  readonly resolve: (facts: SessionKindFactsLike | undefined) => SessionKind;
+}): JSX.Element | null {
+  const resolved = props.useSessions((state) =>
+    props.resolve(state?.byId?.[props.sessionId]),
+  );
+  if (resolved !== props.kind) return null;
+  return <SessionKindMark kind={props.kind} label={props.label} />;
+}
+
+
+
+
+
+
+
 
 
 
@@ -379,6 +463,36 @@ function KindGlyphBody(props: {
 export function createSessionKindGlyph(
   kind: MarkedKind,
   t: TranslateFn,
+): (props: SessionKindGlyphProps) => JSX.Element | null {
+  return createKindGlyph(kind, t, resolveSessionKind);
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export function createSessionHeaderKindGlyph(
+  t: TranslateFn,
+): (props: SessionKindGlyphProps) => JSX.Element | null {
+  return createKindGlyph("dispatcher", t, resolveHeaderDispatcherKind);
+}
+
+
+function createKindGlyph(
+  kind: MarkedKind,
+  t: TranslateFn,
+  resolve: (facts: SessionKindFactsLike | undefined) => SessionKind,
 ): (props: SessionKindGlyphProps) => JSX.Element | null {
   const label = t(SESSION_KIND_COPY_KEYS[kind]);
   return function SessionKindGlyph(
@@ -398,6 +512,7 @@ export function createSessionKindGlyph(
         label={label}
         sessionId={sessionId}
         useSessions={useSessions}
+        resolve={resolve}
       />
     );
   };

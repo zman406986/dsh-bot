@@ -89,6 +89,34 @@ export const SESSION_KIND_PROJECTION_KEY = "sessionKind";
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 export const SESSION_KIND_PROJECTION_STATE_VERSION = 1;
 
 
@@ -109,10 +137,30 @@ export const LEGACY_DISPATCHER_STOP_COMMAND = "dispatcher-stop";
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 export interface SessionKindProjectionState {
   readonly active: boolean;
   readonly pendingStarts: readonly string[];
   readonly pendingStops: readonly string[];
+  
+  readonly resolved?: boolean;
+  
+  readonly sessionId?: string;
 }
 
 
@@ -193,6 +241,135 @@ export const INITIAL_SESSION_KIND_STATE: SessionKindProjectionState =
   });
 
 
+
+
+
+export const UNRESOLVED_SESSION_KIND_STATE: SessionKindProjectionState =
+  Object.freeze({
+    active: false,
+    pendingStarts: Object.freeze([]) as readonly string[],
+    pendingStops: Object.freeze([]) as readonly string[],
+    resolved: false,
+  });
+
+
+
+
+
+
+
+export type DispatcherMarkAnswer = "dispatcher" | "not-dispatcher" | "unknown";
+
+
+export type DispatcherMarkProbe = (sessionId: string) => DispatcherMarkAnswer;
+
+
+
+
+
+
+
+export function sessionIdOfHeader(header: unknown): string | null {
+  if (typeof header !== "object" || header === null) return null;
+  const id = (header as { id?: unknown }).id;
+  return typeof id === "string" && id.length > 0 ? id : null;
+}
+
+
+
+
+
+
+function settleFromAnswer(
+  state: SessionKindProjectionState,
+  sessionId: string,
+  answer: DispatcherMarkAnswer,
+): SessionKindProjectionState {
+  if (answer === "unknown") {
+    return state.resolved === false && state.sessionId === sessionId
+      ? state
+      : {
+          ...state,
+          resolved: false,
+          sessionId,
+        };
+  }
+  const active = answer === "dispatcher" ? true : state.active;
+  return {
+    active,
+    pendingStarts: state.pendingStarts,
+    pendingStops: state.pendingStops,
+  };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export function initSessionKindProjection(
+  header: unknown,
+  probe?: DispatcherMarkProbe,
+): SessionKindProjectionState {
+  const sessionId = sessionIdOfHeader(header);
+  if (sessionId === null) return INITIAL_SESSION_KIND_STATE;
+  if (probe === undefined) {
+    
+    
+    return INITIAL_SESSION_KIND_STATE;
+  }
+  let answer: DispatcherMarkAnswer = "unknown";
+  try {
+    answer = probe(sessionId);
+  } catch {
+    answer = "unknown";
+  }
+  return settleFromAnswer(INITIAL_SESSION_KIND_STATE, sessionId, answer);
+}
+
+
+
+
+
+
+
+export function resolveSessionKindState(
+  state: SessionKindProjectionState,
+  probe?: DispatcherMarkProbe,
+): SessionKindProjectionState {
+  if (state.resolved !== false) return state;
+  const sessionId = state.sessionId;
+  if (sessionId === undefined || probe === undefined) return state;
+  let answer: DispatcherMarkAnswer = "unknown";
+  try {
+    answer = probe(sessionId);
+  } catch {
+    answer = "unknown";
+  }
+  return settleFromAnswer(state, sessionId, answer);
+}
+
+
 function eventDataOf(
   event: SessionProjectionEventLike,
 ): Record<string, unknown> | null {
@@ -214,10 +391,17 @@ function removeAt(
 
 
 
+
+
+
+
+
 export function applySessionKindProjection(
   state: SessionKindProjectionState,
   event: SessionProjectionEventLike,
+  probe?: DispatcherMarkProbe,
 ): SessionKindProjectionState {
+  state = resolveSessionKindState(state, probe);
   if (event.type === "command/run") {
     const data = eventDataOf(event);
     if (data === null) return state;
@@ -267,17 +451,19 @@ export function applySessionKindProjection(
     if (typeof commandId !== "string") return state;
     const startIndex = state.pendingStarts.indexOf(commandId);
     if (startIndex >= 0) {
+      
+      
       return {
+        ...state,
         active: outcome === "success" ? true : state.active,
         pendingStarts: removeAt(state.pendingStarts, startIndex),
-        pendingStops: state.pendingStops,
       };
     }
     const stopIndex = state.pendingStops.indexOf(commandId);
     if (stopIndex >= 0) {
       return {
+        ...state,
         active: outcome === "success" ? false : state.active,
-        pendingStarts: state.pendingStarts,
         pendingStops: removeAt(state.pendingStops, stopIndex),
       };
     }
@@ -323,10 +509,24 @@ export function parseSessionKindProjectionState(
       "sessionKind projection state.pendingStops must be an array of strings",
     );
   }
+  const resolved = record["resolved"];
+  const sessionId = record["sessionId"];
+  if (resolved !== undefined && typeof resolved !== "boolean") {
+    throw new Error(
+      "sessionKind projection state.resolved must be a boolean when present",
+    );
+  }
+  if (sessionId !== undefined && typeof sessionId !== "string") {
+    throw new Error(
+      "sessionKind projection state.sessionId must be a string when present",
+    );
+  }
   return {
     active: record["active"],
     pendingStarts: [...(starts as string[])],
     pendingStops: [...(stops as string[])],
+    ...(resolved !== undefined ? { resolved } : {}),
+    ...(sessionId !== undefined ? { sessionId } : {}),
   };
 }
 
@@ -454,17 +654,59 @@ export const SESSION_KIND_PROJECTION_DEFINITION: SessionProjectionDefinitionLike
 
 
 
+
+export function sessionKindProjectionDefinition(
+  probeOf?: () => DispatcherMarkProbe | undefined,
+): SessionProjectionDefinitionLike<SessionKindProjectionState> {
+  if (probeOf === undefined) {
+    return SESSION_KIND_PROJECTION_DEFINITION;
+  }
+  return {
+    ...SESSION_KIND_PROJECTION_DEFINITION,
+    init: (header) => initSessionKindProjection(header, probeOf()),
+    apply: (state, event) =>
+      applySessionKindProjection(state, event, probeOf()),
+    wire: {
+      ...SESSION_KIND_PROJECTION_DEFINITION.wire,
+      
+      
+      
+      
+      view: (state) => viewSessionKind(resolveSessionKindState(state, probeOf())),
+    },
+  };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 export function registerSessionKindProjection(
   ctx: SessionProjectionHostLike,
+  probeOf?: () => DispatcherMarkProbe | undefined,
 ): (() => void) | null {
   let dispose: (() => void) | null = null;
+  const definition = sessionKindProjectionDefinition(probeOf);
   const registerOn = (host: SessionProjectionChildLike): void => {
     const registry = host.sessionProjections;
     if (registry === undefined || typeof registry.register !== "function") {
       return;
     }
     try {
-      dispose = registry.register(SESSION_KIND_PROJECTION_DEFINITION);
+      dispose = registry.register(definition);
     } catch (error) {
       
       

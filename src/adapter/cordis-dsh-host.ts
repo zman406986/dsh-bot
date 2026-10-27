@@ -396,6 +396,23 @@ export interface CordisDshHost extends DshHost {
 
 
 
+
+
+
+
+
+
+  dispatcherMarkAnswer(
+    sessionId: string,
+  ): "dispatcher" | "not-dispatcher" | "unknown";
+  
+
+
+
+
+
+
+
   refreshDispatcherMarks(): Promise<void>;
   
 
@@ -1788,6 +1805,37 @@ export function createCordisDshHost(
       return dispatcherMarks.has(sessionId);
     },
 
+    dispatcherMarkAnswer(
+      sessionId: string,
+    ): "dispatcher" | "not-dispatcher" | "unknown" {
+      
+      
+      
+      
+      
+      
+      
+      
+      if (dispatcherMarks.has(sessionId)) return "dispatcher";
+      const store = markers;
+      if (store === undefined) {
+        
+        
+        return "not-dispatcher";
+      }
+      if (store.peekDispatcherMark === undefined) {
+        
+        
+        
+        return "unknown";
+      }
+      try {
+        return store.peekDispatcherMark(sessionId).kind;
+      } catch {
+        return "unknown";
+      }
+    },
+
     async refreshDispatcherMarks(): Promise<void> {
       const store = markers;
       if (store === undefined || store.listDispatcherMarks === undefined) {
@@ -2162,21 +2210,30 @@ export function createCordisDshHost(
       
       
       const reservedChildId = randomUUID();
-      reservedDispatcherIds.add(reservedChildId);
-      
-      
-      
-      const spawnerGeneration =
-        dispatcherGenerationOf?.(opts.parentSessionId) ?? 1;
-      const childGeneration = spawnerGeneration + 1;
-      
-      
-      
-      
-      dispatcherGenerations.set(reservedChildId, childGeneration);
       
       let spawnedId: string | null = null;
       try {
+        
+        
+        
+        
+        reservedDispatcherIds.add(reservedChildId);
+        
+        
+        
+        
+        
+        dispatcherMarks.set(reservedChildId, opts.parentSessionId);
+        
+        
+        
+        
+        
+        
+        const spawnerGeneration =
+          dispatcherGenerationOf?.(opts.parentSessionId) ?? 1;
+        const childGeneration = spawnerGeneration + 1;
+        dispatcherGenerations.set(reservedChildId, childGeneration);
         const activation = await ctx.subagents.startActivation({
           provider: SPAWN_PROVIDER,
           label: opts.title,
@@ -2235,6 +2292,14 @@ export function createCordisDshHost(
         
         if (spawnedId === null) {
           dispatcherGenerations.delete(reservedChildId);
+        }
+        
+        
+        
+        
+        
+        if (spawnedId !== reservedChildId) {
+          dispatcherMarks.delete(reservedChildId);
         }
       }
     },

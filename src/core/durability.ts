@@ -156,6 +156,15 @@ export interface DurableDispatcherMark {
 
 
 
+export type DurableDispatcherMarkAnswer =
+  | { readonly kind: "dispatcher"; readonly mark: DurableDispatcherMark }
+  | { readonly kind: "not-dispatcher" }
+  | { readonly kind: "unknown" };
+
+
+
+
+
 
 
 
@@ -247,6 +256,23 @@ export interface DurabilityPort {
   listDispatcherMarks?():
     | readonly DurableDispatcherMark[]
     | Promise<readonly DurableDispatcherMark[]>;
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  peekDispatcherMark?(sessionId: string): DurableDispatcherMarkAnswer;
   
 
 
