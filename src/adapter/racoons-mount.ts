@@ -63,6 +63,10 @@ export interface RacoonsHostContext {
 
 export interface RacoonsMountOptions {
   
+
+
+
+
   readonly enforcement: RacoonsEnforcement;
   
   readonly racoonsStorageRoot?: string;

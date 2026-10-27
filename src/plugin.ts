@@ -113,6 +113,8 @@ export const Config = z.object({
 
 
 
+
+
   racoonsRecordOnly: z.boolean().default(false).volatile(),
   
 
@@ -504,6 +506,7 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       ? Math.max(1000, rawRescan)
       : 5000;
 
+  
   
   
   
