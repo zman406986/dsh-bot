@@ -357,7 +357,7 @@ export const localeDictionary: LocaleDictionary = {
     "toolview.field.attachments": "附件",
     
     "toolview.field.peer": "目标会话",
-    "toolview.field.priority": "优先",
+    "toolview.field.priority": "优先级",
     
     "toolview.field.agent": "代理",
     "toolview.field.status": "状态",
