@@ -485,6 +485,161 @@ function describeSpawnDispatcher(payload: ToolCallPayload): ToolviewModel {
 
 
 
+
+
+
+
+interface PartialArgumentsReader {
+  keys(): readonly string[];
+  text(key: string): string | undefined;
+  value(key: string): unknown;
+}
+
+function isPartialArguments(value: unknown): value is PartialArgumentsReader {
+  const record = asRecord(value);
+  return (
+    record !== null &&
+    typeof record.keys === "function" &&
+    typeof record.text === "function" &&
+    typeof record.value === "function"
+  );
+}
+
+
+
+
+
+
+
+
+
+function readArguments(args: unknown): Record<string, unknown> | null {
+  if (isPartialArguments(args)) {
+    const out: Record<string, unknown> = {};
+    for (const key of args.keys()) {
+      if (typeof key !== "string" || key.length === 0) continue;
+      const value = args.value(key);
+      if (value !== undefined) {
+        out[key] = value;
+        continue;
+      }
+      const text = args.text(key);
+      if (typeof text === "string") out[key] = text;
+    }
+    
+    
+    
+    return Object.keys(out).length === 0 ? null : out;
+  }
+  return asRecord(args);
+}
+
+
+function parseArgumentsText(raw: unknown): Record<string, unknown> | null {
+  if (typeof raw !== "string" || raw.length === 0) return null;
+  try {
+    return asRecord(JSON.parse(raw) as unknown);
+  } catch {
+    return null;
+  }
+}
+
+
+
+
+
+
+
+
+
+function readResult(block: Record<string, unknown>): Record<string, unknown> | null {
+  const meta = asRecord(block.meta);
+  if (meta !== null) return meta;
+
+  const recorded = recordedPayload(block.content);
+  if (recorded !== null) return recorded;
+
+  if (block.isError === true) {
+    const error = asRecord(block.error);
+    const reason = asString(error?.reason) ?? asString(error?.code);
+    return reason === null ? { ok: false } : { ok: false, reason };
+  }
+  return null;
+}
+
+
+
+
+
+
+
+function recordedPayload(content: unknown): Record<string, unknown> | null {
+  if (!Array.isArray(content)) return null;
+  const firstTextRecord = (blocks: readonly unknown[]) => {
+    for (const block of blocks) {
+      const record = asRecord(block);
+      if (record === null || record.type !== "text") continue;
+      return parseArgumentsText(record.text);
+    }
+    return null;
+  };
+  for (const part of content) {
+    const record = asRecord(part);
+    if (record === null) continue;
+    if (record.type === "tool-result" && Array.isArray(record.content)) {
+      const nested = firstTextRecord(record.content);
+      if (nested !== null) return nested;
+      continue;
+    }
+    if (record.type === "text") return firstTextRecord([record]);
+  }
+  return null;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export function adaptToolviewProps(props: unknown): ToolCallPayload {
+  const record = asRecord(props);
+  if (record === null) return { args: null, result: null };
+  if (typeof record.phase !== "string") {
+    return { args: record.args, result: record.result };
+  }
+
+  const block = asRecord(record.block);
+  if (block === null) return { args: null, result: null };
+
+  
+  
+  
+  const call = asRecord(block.call);
+  const args =
+    readArguments(block.args) ??
+    parseArgumentsText(block.argsRaw) ??
+    parseArgumentsText(call?.argsRaw);
+
+  const result = record.phase === "result" ? readResult(block) : null;
+  return { args, result };
+}
+
+
+
+
+
+
+
+
 export function describeToolview(
   toolName: string,
   props: unknown,
@@ -492,10 +647,7 @@ export function describeToolview(
   try {
     const record = asRecord(props);
     if (record === null) return DEGRADED;
-    const payload: ToolCallPayload = {
-      args: record.args,
-      result: record.result,
-    };
+    const payload: ToolCallPayload = adaptToolviewProps(record);
     switch (toolName) {
       case SPAWN_WORKER_TOOL:
         return describeSpawn(payload);

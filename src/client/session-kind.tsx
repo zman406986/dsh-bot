@@ -103,6 +103,7 @@ export const DISPATCHER_GLYPH_ENTRY_ID = "multitask-dispatcher-kind";
 
 
 
+
 export const WORKER_GLYPH = "↳";
 
 
@@ -233,31 +234,6 @@ export const SESSION_KIND_COPY_KEYS = {
 } as const;
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-export const SESSION_HEADER_ACTIONS_SLOT = "conversation.session.header.actions";
-
-
-
-
-export const DISPATCHER_HEADER_GLYPH_ORDER = 30;
-
-
-export const DISPATCHER_HEADER_GLYPH_ENTRY_ID = "multitask-dispatcher-header-kind";
-
-
 export type SessionKind = "dispatcher" | "worker" | "normal";
 
 
@@ -312,44 +288,12 @@ export function resolveSessionKind(
 
 
 
-
-
-
-
-
-
-
-
-
-
-
-export function resolveHeaderDispatcherKind(
-  facts: SessionKindFactsLike | null | undefined,
-): SessionKind {
-  if (typeof facts !== "object" || facts === null) return "normal";
-  if (facts.origin !== "subagent") return "normal";
-  const kind =
-    typeof facts.projectionValues === "object" &&
-    facts.projectionValues !== null
-      ? facts.projectionValues.sessionKind
-      : undefined;
-  return kind === DISPATCHER_PROJECTION_VALUE ? "dispatcher" : "normal";
-}
-
-
-
-
-
-
-
 export interface SessionKindGlyphRegistrationOptions {
   readonly name: string;
   readonly id: string;
   readonly order: number;
   readonly locale: string;
 }
-
-
 
 
 
@@ -368,20 +312,6 @@ export function dispatcherGlyphRegistration(): SessionKindGlyphRegistrationOptio
 }
 
 
-
-
-
-
-export function dispatcherHeaderGlyphRegistration(): SessionKindGlyphRegistrationOptions {
-  return {
-    name: SESSION_HEADER_ACTIONS_SLOT,
-    id: DISPATCHER_HEADER_GLYPH_ENTRY_ID,
-    order: DISPATCHER_HEADER_GLYPH_ORDER,
-    locale: LOCALE_NAMESPACE,
-  };
-}
-
-
 export type UseSessionsLike = (
   selector: (state: SessionsSnapshotLike) => SessionKind,
 ) => SessionKind;
@@ -395,7 +325,6 @@ export interface SessionKindGlyphProps {
 }
 
 type MarkedKind = Exclude<SessionKind, "normal">;
-
 
 
 
@@ -465,31 +394,6 @@ export function createSessionKindGlyph(
   t: TranslateFn,
 ): (props: SessionKindGlyphProps) => JSX.Element | null {
   return createKindGlyph(kind, t, resolveSessionKind);
-}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-export function createSessionHeaderKindGlyph(
-  t: TranslateFn,
-): (props: SessionKindGlyphProps) => JSX.Element | null {
-  return createKindGlyph("dispatcher", t, resolveHeaderDispatcherKind);
 }
 
 

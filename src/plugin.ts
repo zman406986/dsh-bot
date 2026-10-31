@@ -679,6 +679,26 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
 
 
   let racoonsMount: RacoonsMountHandle | null = null;
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  const spawnTitlesInFlight: Array<{ readonly title: string }> = [];
   const host: CordisDshHost = createCordisDshHost(ctx, {
     markers,
     
@@ -737,8 +757,17 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     
     
     
+    
+    
+    
+    
+    
     onDispatcherSpawned: (agent, sessionId, generation) => {
-      lifecycle.activateSpawnedDispatcher(agent, sessionId, generation);
+      const pending = spawnTitlesInFlight.shift();
+      lifecycle.activate(agent, {
+        generation,
+        ...(pending === undefined ? {} : { title: pending.title }),
+      });
     },
     
     
@@ -1063,8 +1092,22 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       
       
-      spawnDispatcher: (opts: DispatcherSpawnOptions) =>
-        host.spawnDispatcher(opts),
+      
+      
+      
+      
+      
+      
+      spawnDispatcher: async (opts: DispatcherSpawnOptions) => {
+        const pendingTitle = { title: opts.title };
+        spawnTitlesInFlight.push(pendingTitle);
+        try {
+          return await host.spawnDispatcher(opts);
+        } finally {
+          const index = spawnTitlesInFlight.indexOf(pendingTitle);
+          if (index >= 0) spawnTitlesInFlight.splice(index, 1);
+        }
+      },
       
       language,
     };

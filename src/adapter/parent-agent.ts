@@ -89,6 +89,13 @@ function tryWake(agent: AgentLike, text: string): void {
 
 
 
+
+
+
+
+
+
+
 export type ActivationOutcome =
   | { readonly ok: true }
   | {
@@ -100,18 +107,31 @@ export type ActivationOutcome =
 
 
 
+export interface DispatcherActivationOptions {
+  
+
+
+
+
+
+  readonly origin?: DispatcherOrigin;
+  
+
+
+
+
+
+  readonly generation?: number;
+  
 
 
 
 
 
 
-export type SpawnedActivationOutcome =
-  | { readonly ok: true }
-  | {
-      readonly ok: false;
-      readonly reason: "already-active-here" | "unbound" | "session-mismatch";
-    };
+
+  readonly title?: string;
+}
 
 export interface BindDispatcherLifecycleResult {
   
@@ -120,8 +140,6 @@ export interface BindDispatcherLifecycleResult {
 
 
 
-  activate(agent: AgentLike): ActivationOutcome;
-  
 
 
 
@@ -131,19 +149,10 @@ export interface BindDispatcherLifecycleResult {
 
 
 
-
-
-
-
-
-
-
-
-  activateSpawnedDispatcher(
+  activate(
     agent: AgentLike,
-    sessionId: string,
-    generation?: number,
-  ): SpawnedActivationOutcome;
+    options?: DispatcherActivationOptions,
+  ): ActivationOutcome;
   
 
 
@@ -310,6 +319,16 @@ export function bindDispatcherLifecycle(
 
 
   const spawnGenerations = new Map<string, number>();
+  
+
+
+
+
+
+
+
+
+  const spawnTitles = new Map<string, string>();
   let activationSeq = 0;
   let unbound = false;
   const disposers: Array<() => void> = [];
@@ -317,6 +336,7 @@ export function bindDispatcherLifecycle(
   function deactivateSession(sessionId: string): void {
     if (!sessions.has(sessionId)) return;
     sessions.delete(sessionId);
+    spawnTitles.delete(sessionId);
     host.unbindParent(sessionId);
     onDeactivated?.(sessionId);
   }
@@ -346,7 +366,7 @@ export function bindDispatcherLifecycle(
         const tool = host.peerToolActivity(sessionId);
         return {
           sessionId,
-          label: readPeerLabel(peerAgent.session),
+          label: readPeerLabel(peerAgent.session) ?? spawnTitles.get(sessionId) ?? null,
           busy: multitask.wakeBus.isBusy(sessionId),
           pendingApproval: multitask.listPendingAccess(sessionId).length > 0,
           queuedWake: multitask.wakeBus.peek(sessionId) !== undefined,
@@ -460,10 +480,16 @@ export function bindDispatcherLifecycle(
     sessionId: string,
     origin: DispatcherOrigin,
     generation: number,
+    title?: string,
   ): void {
     
     
     sessions.set(sessionId, agent);
+    
+    
+    if (title !== undefined && title.length > 0) {
+      spawnTitles.set(sessionId, title);
+    }
     
     
     activationSeq += 1;
@@ -481,52 +507,51 @@ export function bindDispatcherLifecycle(
     onActivated?.(sessionId);
   }
 
-  return {
-    activate(agent: AgentLike): ActivationOutcome {
-      
-      if (unbound) {
-        return { ok: false, reason: "unbound" };
-      }
-      
-      
-      if (!isTopLevel(agent)) {
-        return { ok: false, reason: "not-top-level" };
-      }
-      const sessionId = String(agent.session.id);
-      if (sessions.has(sessionId)) {
-        return { ok: false, reason: "already-active-here" };
-      }
-      bindActivation(agent, sessionId, "user", 1);
-      return { ok: true };
-    },
+  
 
+
+
+
+  function activateSession(
+    agent: AgentLike,
+    options?: DispatcherActivationOptions,
+  ): ActivationOutcome {
     
+    if (unbound) {
+      return { ok: false, reason: "unbound" };
+    }
+    
+    
+    
+    
+    if (!isTopLevel(agent)) {
+      return { ok: false, reason: "not-top-level" };
+    }
+    const sessionId = String(agent.session.id);
+    if (sessions.has(sessionId)) {
+      return { ok: false, reason: "already-active-here" };
+    }
+    
+    
+    
+    
+    const origin = options?.origin ?? "user";
+    bindActivation(
+      agent,
+      sessionId,
+      origin,
+      options?.generation ?? 1,
+      options?.title,
+    );
+    return { ok: true };
+  }
 
-
-
-
-
-
-
-
-
-
-    activateSpawnedDispatcher(
+  return {
+    activate(
       agent: AgentLike,
-      sessionId: string,
-      generation = 2,
-    ): SpawnedActivationOutcome {
-      if (unbound) {
-        return { ok: false, reason: "unbound" };
-      }
-      if (String(agent.session.id) !== sessionId) {
-        return { ok: false, reason: "session-mismatch" };
-      }
-      if (sessions.has(sessionId)) {
-        return { ok: false, reason: "already-active-here" };
-      }
-      bindActivation(agent, sessionId, "spawned", generation);
-      return { ok: true };
+      options?: DispatcherActivationOptions,
+    ): ActivationOutcome {
+      return activateSession(agent, options);
     },
 
     wakeNotice(sessionId: string, text: string): void {

@@ -18,14 +18,18 @@ import {
 } from "../worker/report.js";
 import {
   WORKER_MAX_DEPTH,
-  dispatcherSpawnMaxDepth,
   workerSpawnMaxDepth,
   type WorkerAgentDef,
 } from "../worker/agent-def.js";
 import { applyWorkerComposition } from "../worker/preset.js";
 import { blocksToText, textBlocks, type ContentBlock } from "./content-blocks.js";
 import type { StorageDomainLike } from "./durable-marker.js";
-import { resumeWakeCueFor, wakeCueFor, wakeUserMessage } from "./wake-copy.js";
+import {
+  WAKE_SOURCE_KIND,
+  resumeWakeCueFor,
+  wakeCueFor,
+  wakeUserMessage,
+} from "./wake-copy.js";
 import type { PolicyLanguage } from "../core/policy/prompts.js";
 
 export type { WorkerAgentDef };
@@ -40,8 +44,24 @@ export interface AgentLike {
     readonly header?: {
       readonly parentSession?: unknown;
       readonly delegationDepth?: number;
+      
+
+
+
+
+
+
+
+      readonly cwd?: unknown;
     };
   };
+  
+
+
+
+
+
+  readonly options?: AgentOptionsLike;
   followup(message: unknown): void;
   
   inject?(message: unknown): void;
@@ -79,6 +99,57 @@ export interface ActivationLike {
   dispose(): Promise<void>;
 }
 
+
+
+
+
+export interface AgentOptionsLike {
+  readonly provider?: string;
+  readonly model?: string;
+  readonly [key: string]: unknown;
+}
+
+
+
+
+
+
+
+
+
+
+export interface TopLevelSessionMetaLike {
+  readonly cwd?: string;
+}
+
+
+export interface CreateAgentOptionsLike {
+  readonly sessionId: string;
+  readonly meta?: TopLevelSessionMetaLike;
+  readonly agentOptions?: AgentOptionsLike;
+  
+
+
+
+
+
+
+  readonly setup?: (
+    agentCtx: unknown,
+    agent: AgentLike,
+  ) => void | Promise<void>;
+  
+
+
+  readonly signal?: AbortSignal;
+}
+
+
+export interface AgentHandleLike {
+  readonly agent: AgentLike;
+  dispose(): Promise<void>;
+}
+
 export interface ActivationSpecLike {
   readonly provider: string;
   readonly label: string;
@@ -96,6 +167,9 @@ export interface ActivationSpecLike {
     readonly prompt: ContentBlock[];
     readonly parent: AgentLike;
     
+
+
+
 
 
 
@@ -221,7 +295,58 @@ export interface AdapterContext {
   };
   agents: {
     get(id: unknown): AgentLike | undefined;
+    
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    create?(options: CreateAgentOptionsLike): Promise<AgentHandleLike>;
   };
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  sessionController?: {
+    resolveAgent(
+      sessionId: string,
+    ): Promise<{ readonly agent: AgentLike } | { readonly error: unknown }>;
+  };
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  get?: (name: string) => unknown;
   jobs: {
     
     list(callerSessionId?: unknown): readonly JobSnapshotLike[];
@@ -357,6 +482,8 @@ export interface CordisDshHost extends DshHost {
 
   parentAgentOf(sessionId: string): AgentLike | undefined;
   
+
+
 
 
 
@@ -819,6 +946,48 @@ export class WorkerActivityRing {
   }
 }
 
+
+type SessionControllerLike = {
+  resolveAgent(
+    sessionId: string,
+  ): Promise<{ readonly agent: AgentLike } | { readonly error: unknown }>;
+};
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+function readSessionController(
+  ctx: AdapterContext,
+): SessionControllerLike | undefined {
+  if (typeof ctx.get === "function") {
+    try {
+      const service = ctx.get("sessionController");
+      if (
+        typeof service === "object" &&
+        service !== null &&
+        typeof (service as SessionControllerLike).resolveAgent === "function"
+      ) {
+        return service as SessionControllerLike;
+      }
+    } catch {
+      
+    }
+  }
+  return ctx.sessionController;
+}
+
 export function createCordisDshHost(
   ctx: AdapterContext,
   options?: CordisDshHostOptions,
@@ -892,6 +1061,7 @@ export function createCordisDshHost(
 
   const pendingSpawns = new Map<string, number>();
   
+
 
 
 
@@ -1032,6 +1202,10 @@ export function createCordisDshHost(
 
   const peerToolCalls = new Map<string, PeerToolActivity>();
   let wakeMissingLogged = false;
+  
+  let resumeDegradedLogged = false;
+  
+  let workerResumeDegradedLogged = false;
 
   
 
@@ -1097,31 +1271,61 @@ export function createCordisDshHost(
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
   function resumeDormantDispatcher(sessionId: string): void {
     if (resumeRequested.has(sessionId)) return;
-    const parentSessionId = dispatcherMarks.get(sessionId);
-    if (parentSessionId === undefined) {
-      
-      
-      return;
-    }
-    const sender = parents.get(parentSessionId);
-    if (sender === undefined) {
-      
-      
-      return;
-    }
     resumeRequested.add(sessionId);
-    const controller = new AbortController();
     void Promise.resolve()
-      .then(() =>
-        ctx.subagents.sendMessage(
+      .then(async () => {
+        const facade = readSessionController(ctx);
+        if (facade !== undefined) {
+          const found = await facade.resolveAgent(sessionId);
+          if ("error" in found) throw found.error;
+          
+          found.agent.followup(wakeUserMessage(resumeWakeCue));
+          return;
+        }
+        const parentSessionId = dispatcherMarks.get(sessionId);
+        const sender =
+          parentSessionId === undefined || parentSessionId === ""
+            ? undefined
+            : parents.get(parentSessionId);
+        if (sender === undefined) {
+          
+          resumeRequested.delete(sessionId);
+          if (!resumeDegradedLogged) {
+            resumeDegradedLogged = true;
+            try {
+              console.warn(
+                `[multitask-dispatcher] dispatcher ${sessionId} cannot be cold-resumed: ` +
+                  `no ctx.sessionController and no live spawner bound; the peer ` +
+                  `message waits in its inbox until it activates.`,
+              );
+            } catch {
+              
+            }
+          }
+          return;
+        }
+        await ctx.subagents.sendMessage(
           sender,
           sessionId,
           textBlocks(resumeWakeCue),
-          { signal: controller.signal },
-        ),
-      )
+          { signal: new AbortController().signal },
+        );
+      })
       .catch((error) => {
         
         resumeRequested.delete(sessionId);
@@ -1158,28 +1362,55 @@ export function createCordisDshHost(
 
 
 
+
+
+
+
+
   function requestDormantWorkerWake(workerId: string, message: string): void {
     parkedWorkerWakes.set(workerId, message);
     if (resumeRequested.has(workerId)) return;
-    const parentSessionId = workerSessions.get(workerId);
-    if (parentSessionId === undefined) return;
-    const sender = parents.get(parentSessionId);
-    if (sender === undefined) {
-      
-      
-      return;
-    }
     resumeRequested.add(workerId);
     const controller = new AbortController();
     void Promise.resolve()
-      .then(() =>
-        ctx.subagents.sendMessage(
+      .then(async () => {
+        const facade = readSessionController(ctx);
+        if (facade !== undefined) {
+          const found = await facade.resolveAgent(workerId);
+          if ("error" in found) throw found.error;
+          
+          found.agent.followup(wakeUserMessage(resumeWakeCue));
+          return;
+        }
+        const parentSessionId = workerSessions.get(workerId);
+        const sender =
+          parentSessionId === undefined
+            ? undefined
+            : parents.get(parentSessionId);
+        if (sender === undefined) {
+          
+          resumeRequested.delete(workerId);
+          if (!workerResumeDegradedLogged) {
+            workerResumeDegradedLogged = true;
+            try {
+              console.warn(
+                `[multitask-dispatcher] worker ${workerId} cannot be cold-resumed: ` +
+                  `no ctx.sessionController and no live spawner bound; the parked ` +
+                  `wake waits until it activates.`,
+              );
+            } catch {
+              
+            }
+          }
+          return;
+        }
+        await ctx.subagents.sendMessage(
           sender,
           workerId,
           textBlocks(resumeWakeCue),
           { signal: controller.signal },
-        ),
-      )
+        );
+      })
       .catch((error) => {
         
         
@@ -1345,13 +1576,20 @@ export function createCordisDshHost(
 
 
 
+
+
+
+
+
+
   function activateSpawnedDispatcher(
     childAgent: AgentLike,
     sessionId: string,
     generation: number = dispatcherGenerations.get(sessionId) ?? 2,
+    flushWake = true,
   ): void {
     if (onDispatcherSpawned === undefined) {
-      flushPendingWakeTurn(sessionId, childAgent);
+      if (flushWake) flushPendingWakeTurn(sessionId, childAgent);
       return;
     }
     if (dispatcherActivated.has(sessionId)) {
@@ -1359,7 +1597,7 @@ export function createCordisDshHost(
       
       
       
-      flushPendingWakeTurn(sessionId, childAgent);
+      if (flushWake) flushPendingWakeTurn(sessionId, childAgent);
       return;
     }
     dispatcherActivated.add(sessionId);
@@ -1380,7 +1618,7 @@ export function createCordisDshHost(
     
     
     
-    flushPendingWakeTurn(sessionId, childAgent);
+    if (flushWake) flushPendingWakeTurn(sessionId, childAgent);
   }
 
   
@@ -1649,24 +1887,34 @@ export function createCordisDshHost(
   ): void {
     if (onUserDispatcherResumed === undefined) return;
     if (sessionKindOfSession === undefined) return;
-    if (resumedUserDispatchers.has(sessionId)) return;
     if (sessionKindOfSession(session) !== "dispatcher") return;
-    resumedUserDispatchers.add(sessionId);
-    try {
-      onUserDispatcherResumed(agent, sessionId);
-    } catch (error) {
-      
-      
-      
+    if (!resumedUserDispatchers.has(sessionId)) {
+      resumedUserDispatchers.add(sessionId);
       try {
-        console.warn(
-          `[multitask-dispatcher] resumed dispatcher ${sessionId} could not be re-activated:`,
-          error,
-        );
-      } catch {
+        onUserDispatcherResumed(agent, sessionId);
+      } catch (error) {
         
+        
+        
+        try {
+          console.warn(
+            `[multitask-dispatcher] resumed dispatcher ${sessionId} could not be re-activated:`,
+            error,
+          );
+        } catch {
+          
+        }
       }
     }
+    
+    
+    
+    
+    
+    
+    
+    
+    flushPendingWakeTurn(sessionId, agent);
   }
 
   
@@ -2182,10 +2430,6 @@ export function createCordisDshHost(
 
 
 
-
-
-
-
     async spawnDispatcher(
       opts: DispatcherSpawnOptions,
     ): Promise<DispatcherSpawnResult> {
@@ -2203,8 +2447,24 @@ export function createCordisDshHost(
       
       
       
-      const parentDelegationDepth = parent.session.header?.delegationDepth ?? 0;
-      const maxDepth = dispatcherSpawnMaxDepth(parentDelegationDepth);
+      
+      
+      
+      
+      
+      
+      
+      
+      const summonerCwd = parent.session.header?.cwd;
+      const route = parent.options;
+      const agentOptions: AgentOptionsLike | undefined =
+        typeof route?.provider === "string" &&
+        typeof route.model === "string" &&
+        route.provider !== "" &&
+        route.model !== ""
+          ? { provider: route.provider, model: route.model }
+          : undefined;
+      
       
       
       
@@ -2234,38 +2494,72 @@ export function createCordisDshHost(
           dispatcherGenerationOf?.(opts.parentSessionId) ?? 1;
         const childGeneration = spawnerGeneration + 1;
         dispatcherGenerations.set(reservedChildId, childGeneration);
-        const activation = await ctx.subagents.startActivation({
-          provider: SPAWN_PROVIDER,
-          label: opts.title,
-          childId: reservedChildId,
-          
-          
-          request: {
-            prompt: textBlocks(opts.prompt),
-            parent,
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        const create = ctx.agents.create;
+        if (create === undefined) {
+          throw new Error(
+            "CordisDshHost: this host exposes no ctx.agents.create; cannot summon a parallel dispatcher session",
+          );
+        }
+        const handle = await create.call(ctx.agents, {
+          sessionId: reservedChildId,
+          meta: summonerCwd === undefined ? {} : { cwd: String(summonerCwd) },
+          ...(agentOptions === undefined ? {} : { agentOptions }),
+          setup: (agentCtx, agent) => {
             
-            maxDepth,
+            
+            
+            
+            
+            
+            void agentCtx;
+            
+            
+            
+            
+            activateSpawnedDispatcher(
+              agent,
+              reservedChildId,
+              childGeneration,
+              false,
+            );
           },
-          signal,
-          delivery: "parent",
+          ...(signal === undefined ? {} : { signal }),
         });
         
         
         
-        const dispatcherId = String(activation.childId);
-        
-        
-        
-        dispatcherGenerations.set(dispatcherId, childGeneration);
+        const dispatcherId = String(handle.agent.session.id ?? reservedChildId);
         spawnedId = dispatcherId;
         
         
         
         
-        const childAgent = ctx.agents.get(dispatcherId);
-        if (childAgent !== undefined) {
-          activateSpawnedDispatcher(childAgent, dispatcherId, childGeneration);
-        }
+        
+        
+        
+        handle.agent.followup({
+          id: `multitask-spawn-${randomUUID()}`,
+          role: "user",
+          content: textBlocks(opts.prompt),
+          source: { kind: WAKE_SOURCE_KIND },
+        });
+        
+        
+        
+        flushPendingWakeTurn(dispatcherId, handle.agent);
         
         
         
@@ -2319,6 +2613,18 @@ export function createCordisDshHost(
     },
 
     async sendMessage(workerId: string, message: string): Promise<void> {
+      
+      
+      
+      
+      const facade = readSessionController(ctx);
+      if (facade !== undefined) {
+        const found = await facade.resolveAgent(workerId);
+        if ("error" in found) throw found.error;
+        found.agent.followup(wakeUserMessage(message));
+        return;
+      }
+      
       
       
       const entry = workers.get(workerId);
