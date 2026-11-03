@@ -1,4 +1,3 @@
-import type { AccessRequestEvent } from "./access-types.js";
 import type { AgentMessageWakeOrigin } from "./peer-types.js";
 import type {
   DispatcherSpawnOptions,
@@ -102,11 +101,6 @@ export interface DshHost {
 
 
   requestDispatcherInterrupt?(sessionId: string): Promise<void>;
-  
-
-
-
-  onAccessRequest(cb: (event: AccessRequestEvent) => void): void;
   
 
 

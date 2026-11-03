@@ -55,11 +55,10 @@
 
 
 
-
 import { useSyncExternalStore } from "react";
 import type { ComponentType, JSX } from "react";
 import type { TranslateFn } from "./overlay.js";
-import { formatTemplate, rosterBlockedKey } from "./roster-store.js";
+import { formatTemplate } from "./roster-store.js";
 import {
   describeRowPreview,
   describeShellPanes,
@@ -134,18 +133,11 @@ export function describePresenceDot(
 
 
 
-
 export function waitingPhrase(
   t: TranslateFn,
-  waiting: Exclude<ShellWaitingMarker, null>,
+  _waiting: Exclude<ShellWaitingMarker, null>,
 ): string {
-  if (waiting.kind === "landed") return t("roster.landed");
-  const template = t(rosterBlockedKey(waiting.blocked.class));
-  const safe =
-    template === rosterBlockedKey(waiting.blocked.class)
-      ? t("roster.blocked.other")
-      : template;
-  return formatTemplate(safe, { target: waiting.blocked.target });
+  return t("roster.landed");
 }
 
 

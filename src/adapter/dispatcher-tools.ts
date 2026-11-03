@@ -30,7 +30,10 @@ import {
   type RecentActivityFn,
 } from "../core/tools.js";
 import type { ToolsLike } from "./cordis-dsh-host.js";
-import type { PolicyLanguage } from "../core/policy/prompts.js";
+import type {
+  DispatcherOrigin,
+  PolicyLanguage,
+} from "../core/policy/prompts.js";
 
 
 export interface RegisterableTool {
@@ -221,6 +224,13 @@ export interface RegisterDispatcherToolsOptions {
 
 
   readonly language?: PolicyLanguage;
+  
+
+
+
+
+
+  readonly origin?: DispatcherOrigin;
 }
 
 
@@ -250,6 +260,7 @@ export function registerDispatcherTools(
       ? { spawnDispatcher: options.spawnDispatcher }
       : {}),
     ...(options.language !== undefined ? { language: options.language } : {}),
+    ...(options.origin !== undefined ? { origin: options.origin } : {}),
   });
   const disposers: Array<() => void> = [];
   for (const def of defs) {

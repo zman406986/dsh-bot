@@ -1,6 +1,5 @@
 import type { WorkerStatus, WorkerSummary } from "./types.js";
 import { isTerminalStatus } from "./types.js";
-import { ACCESS_CLASSES, type AccessClass, type AccessTicket } from "./access-types.js";
 import type { TodoItem } from "./todo-reconciler.js";
 import { RECENT_RESULT_EXCERPT_CHARS, clampRecentResultExcerpt } from "./report-clamp.js";
 
@@ -36,9 +35,7 @@ import { RECENT_RESULT_EXCERPT_CHARS, clampRecentResultExcerpt } from "./report-
 
 
 
-
-
-export const ROSTER_SNAPSHOT_SCHEMA_VERSION = 4;
+export const ROSTER_SNAPSHOT_SCHEMA_VERSION = 5;
 
 
 
@@ -64,39 +61,9 @@ export const ROSTER_STATUS_KEYS: readonly WorkerStatus[] = [
 ];
 
 const STATUS_SET: ReadonlySet<string> = new Set(ROSTER_STATUS_KEYS);
-const ACCESS_CLASS_SET: ReadonlySet<string> = new Set(ACCESS_CLASSES);
 
 
 export const ROSTER_SETTINGS_KEY = "roster";
-
-
-
-export interface RosterSnapshotBlocked {
-  readonly class: AccessClass;
-  readonly target: string;
-}
-
-
-
-
-
-
-
-
-
-
-
-export interface RosterSnapshotPendingAsk {
-  readonly requestId: string;
-  readonly workerId: string;
-  readonly class: AccessClass;
-  readonly target: string;
-  readonly reason: string;
-  
-  readonly credentialName: string;
-  readonly parentSessionId: string;
-  readonly createdAtMs: number;
-}
 
 
 
@@ -135,8 +102,6 @@ export interface RosterSnapshotWorker {
 
 
   readonly delivered: boolean;
-  
-  readonly blocked: RosterSnapshotBlocked | null;
 }
 
 
@@ -154,13 +119,6 @@ export interface RosterSnapshot {
 
 
   readonly recentResult: RosterSnapshotRecentResult | null;
-  
-
-
-
-
-
-  readonly pendingAsks: readonly RosterSnapshotPendingAsk[];
 }
 
 
@@ -183,8 +141,6 @@ export interface RosterRecentResultSource {
 
 
 export interface RosterProjectionSources {
-  
-  readonly pendingAccess?: readonly AccessTicket[];
   
   readonly todos?: readonly TodoItem[];
   
@@ -229,23 +185,6 @@ function pickRecentResult(
 
 
 
-function projectPendingAsk(ticket: AccessTicket): RosterSnapshotPendingAsk {
-  return {
-    requestId: ticket.requestId,
-    workerId: ticket.workerId,
-    class: ticket.body.class,
-    target: ticket.body.target,
-    reason: ticket.body.reason,
-    credentialName: ticket.body.credentialName ?? "",
-    parentSessionId: ticket.parentSessionId,
-    createdAtMs: ticket.createdAtMs,
-  };
-}
-
-
-
-
-
 
 export function projectRosterSnapshot(
   dispatcherSessionId: string,
@@ -253,97 +192,32 @@ export function projectRosterSnapshot(
   publishedAtMs: number,
   sources: RosterProjectionSources = {},
 ): RosterSnapshot {
-  const pendingAccess = sources.pendingAccess ?? [];
   const todos = sources.todos ?? [];
-  const pendingAsks = pendingAccess.map(projectPendingAsk);
   const projected: RosterSnapshotWorker[] = roster.map((worker) => {
-      
-      const ask = pendingAccess.find((ticket) => ticket.workerId === worker.workerId);
-      const linkedTodo =
-        worker.todoId !== null
-          ? todos.find((todo) => todo.id === worker.todoId)
-          : undefined;
-      return {
-        kind: "worker",
-        workerId: worker.workerId,
-        title: worker.title,
-        status: worker.status,
-        todoId: worker.todoId,
-        startedAtMs: worker.startedAtMs,
-        toolCallCount: worker.toolCallCount,
-        
-        delivered: linkedTodo !== undefined ? linkedTodo.delivered : true,
-        blocked:
-          ask === undefined
-            ? null
-            : 
-              
-              { class: ask.body.class, target: ask.body.target },
-      };
-    });
+    const linkedTodo =
+      worker.todoId !== null
+        ? todos.find((todo) => todo.id === worker.todoId)
+        : undefined;
     return {
-      schemaVersion: ROSTER_SNAPSHOT_SCHEMA_VERSION,
-      dispatcherSessionId,
-      publishedAtMs,
-      workers: projected,
-      recentResult: pickRecentResult(projected, sources.recentResultOf),
-      pendingAsks,
+      kind: "worker",
+      workerId: worker.workerId,
+      title: worker.title,
+      status: worker.status,
+      todoId: worker.todoId,
+      startedAtMs: worker.startedAtMs,
+      toolCallCount: worker.toolCallCount,
+      
+      delivered: linkedTodo !== undefined ? linkedTodo.delivered : true,
     };
-  }
-
-
-
-
-
-
-
-
-
-
-
-function parsePendingAsks(
-  value: unknown,
-): readonly RosterSnapshotPendingAsk[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const asks: RosterSnapshotPendingAsk[] = [];
-  const seenWorkers = new Set<string>();
-  for (const entry of value) {
-    if (typeof entry !== "object" || entry === null) return undefined;
-    const record = entry as Record<string, unknown>;
-    if (
-      typeof record.requestId !== "string" ||
-      record.requestId.length === 0 ||
-      typeof record.workerId !== "string" ||
-      record.workerId.length === 0 ||
-      typeof record.class !== "string" ||
-      !ACCESS_CLASS_SET.has(record.class) ||
-      typeof record.target !== "string" ||
-      typeof record.reason !== "string" ||
-      typeof record.credentialName !== "string" ||
-      typeof record.parentSessionId !== "string" ||
-      record.parentSessionId.length === 0 ||
-      typeof record.createdAtMs !== "number" ||
-      !Number.isFinite(record.createdAtMs) ||
-      record.createdAtMs < 0
-    ) {
-      return undefined;
-    }
-    if (seenWorkers.has(record.workerId)) return undefined;
-    seenWorkers.add(record.workerId);
-    asks.push({
-      requestId: record.requestId,
-      workerId: record.workerId,
-      class: record.class as AccessClass,
-      target: record.target,
-      reason: record.reason,
-      credentialName: record.credentialName,
-      parentSessionId: record.parentSessionId,
-      createdAtMs: record.createdAtMs,
-    });
-  }
-  return asks;
+  });
+  return {
+    schemaVersion: ROSTER_SNAPSHOT_SCHEMA_VERSION,
+    dispatcherSessionId,
+    publishedAtMs,
+    workers: projected,
+    recentResult: pickRecentResult(projected, sources.recentResultOf),
+  };
 }
-
 
 
 
@@ -392,8 +266,6 @@ export function parseRosterSnapshot(value: unknown): RosterSnapshot | null {
       return null;
     }
     if (typeof row.delivered !== "boolean") return null;
-    const blocked = parseBlocked(row.blocked);
-    if (blocked === undefined) return null;
     workers.push({
       kind: "worker",
       workerId: row.workerId,
@@ -403,20 +275,16 @@ export function parseRosterSnapshot(value: unknown): RosterSnapshot | null {
       startedAtMs: row.startedAtMs,
       toolCallCount: row.toolCallCount,
       delivered: row.delivered,
-      blocked,
     });
   }
   const recentResult = parseRecentResult(record.recentResult);
   if (recentResult === undefined) return null;
-  const pendingAsks = parsePendingAsks(record.pendingAsks);
-  if (pendingAsks === undefined) return null;
   return {
     schemaVersion: ROSTER_SNAPSHOT_SCHEMA_VERSION,
     dispatcherSessionId: record.dispatcherSessionId,
     publishedAtMs: record.publishedAtMs,
     workers,
     recentResult,
-    pendingAsks,
   };
 }
 
@@ -446,26 +314,6 @@ function parseRecentResult(
   }
   if (record.text.length > RECENT_RESULT_EXCERPT_CHARS) return undefined;
   return { workerId: record.workerId, title: record.title, text: record.text };
-}
-
-
-
-
-
-
-
-function parseBlocked(value: unknown): RosterSnapshotBlocked | null | undefined {
-  if (value === null) return null;
-  if (typeof value !== "object") return undefined;
-  const record = value as Record<string, unknown>;
-  if (
-    typeof record.class !== "string" ||
-    !ACCESS_CLASS_SET.has(record.class) ||
-    typeof record.target !== "string"
-  ) {
-    return undefined;
-  }
-  return { class: record.class as AccessClass, target: record.target };
 }
 
 

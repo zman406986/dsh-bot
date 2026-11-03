@@ -57,7 +57,6 @@
 
 import type {
   RosterSnapshot,
-  RosterSnapshotBlocked,
   RosterSnapshotRecentResult,
 } from "../core/roster-snapshot.js";
 import { ROSTER_STALE_WINDOW_MS, parseRosterSnapshot } from "../core/roster-snapshot.js";
@@ -79,10 +78,7 @@ export interface ShellPresenceSummary {
 
 
 
-export type ShellWaitingMarker =
-  | { readonly kind: "blocked"; readonly blocked: RosterSnapshotBlocked }
-  | { readonly kind: "landed" }
-  | null;
+export type ShellWaitingMarker = { readonly kind: "landed" } | null;
 
 
 export interface ShellSessionRow {
@@ -96,9 +92,6 @@ export interface ShellSessionRow {
 
   readonly presence: ShellPresenceSummary | null;
   
-
-
-
   readonly waiting: ShellWaitingMarker;
   
 
@@ -147,11 +140,7 @@ export function describePresence(
 ): ShellPresenceSummary {
   const counters = { working: 0, needsYou: 0, finished: 0 };
   for (const worker of snapshot.workers) {
-    const section = rosterSectionFor(
-      worker.status,
-      worker.blocked,
-      worker.delivered,
-    );
+    const section = rosterSectionFor(worker.status, worker.delivered);
     if (section === "active") counters.working += 1;
     else if (section === "needs-you") counters.needsYou += 1;
     else counters.finished += 1;
@@ -163,16 +152,9 @@ export function describePresence(
 
 
 
-
-
 export function describeWaiting(
   snapshot: RosterSnapshot,
 ): ShellWaitingMarker {
-  for (const worker of snapshot.workers) {
-    if (worker.blocked !== null) {
-      return { kind: "blocked", blocked: worker.blocked };
-    }
-  }
   if (
     snapshot.workers.some(
       (worker) => isTerminalStatus(worker.status) && !worker.delivered,

@@ -54,16 +54,7 @@ export interface WorkerLivenessInput {
 
 
   readonly lastActivityAtMs: number | null;
-  
-
-
-
-
-
-  readonly blocked: boolean;
 }
-
-
 
 
 
@@ -95,7 +86,7 @@ export function deriveWorkerLiveness(
 ): WorkerLiveness {
   
   
-  if (isTerminalStatus(input.status) || input.blocked) return "quiet";
+  if (isTerminalStatus(input.status)) return "quiet";
   const referenceMs =
     input.lastActivityAtMs ??
     (input.toolCallCount > 0 ? null : input.startedAtMs);

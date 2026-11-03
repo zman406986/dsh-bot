@@ -68,21 +68,9 @@ import type {
   ScopedAgentContextLike,
   ScopedConversationLike,
 } from "./context.js";
-import type { AccessAskCard, AccessAskOptionChoice } from "./approval-cards.js";
-import type { ApprovalResolveOutcome } from "./approval-pane.js";
 
 
 export const DISPATCHER_STEER_LINE = "/dispatcher-steer";
-
-
-
-
-
-
-
-
-
-export const DISPATCHER_RESOLVE_LINE = "/dispatcher-resolve";
 
 
 
@@ -303,52 +291,5 @@ export function tryPrefillSteer(
     return { kind: "prefilled" };
   } catch {
     return { kind: "unavailable" };
-  }
-}
-
-
-
-
-
-
-
-export function dispatcherResolveLine(
-  workerId: string,
-  choice: AccessAskOptionChoice,
-): string {
-  return `${DISPATCHER_RESOLVE_LINE} ${workerId} ${choice}`;
-}
-
-
-
-
-
-
-
-
-
-
-
-
-
-export async function submitAccessResolve(
-  transport: CommandTransport,
-  card: AccessAskCard,
-  choice: AccessAskOptionChoice,
-): Promise<ApprovalResolveOutcome> {
-  if (card.parentSessionId.length === 0 || card.workerId.length === 0) {
-    return { kind: "no-channel" };
-  }
-  try {
-    const result = await transport.sendCommand(
-      card.parentSessionId,
-      dispatcherResolveLine(card.workerId, choice),
-    );
-    if (result.kind === "no-channel" || result.kind === "unresolved") {
-      return { kind: "no-channel" };
-    }
-    return { kind: "routed" };
-  } catch {
-    return { kind: "failed" };
   }
 }

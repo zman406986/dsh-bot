@@ -77,6 +77,7 @@
 
 
 
+import type { DispatcherOrigin } from "../core/policy/prompts.js";
 import {
   DISPATCHER_START_COMMAND,
   LEGACY_DISPATCHER_START_COMMAND,
@@ -123,7 +124,22 @@ export const SESSION_KIND_PROJECTION_STATE_VERSION = 1;
 export const DISPATCHER_SESSION_KIND = "dispatcher";
 
 
-export type DispatcherSessionKind = typeof DISPATCHER_SESSION_KIND;
+
+
+
+
+
+
+
+
+
+
+export const TEAM_LEADER_SESSION_KIND = "dispatcher-team-leader";
+
+
+export type DispatcherSessionKind =
+  | typeof DISPATCHER_SESSION_KIND
+  | typeof TEAM_LEADER_SESSION_KIND;
 
 
 
@@ -158,9 +174,24 @@ export interface SessionKindProjectionState {
   readonly pendingStarts: readonly string[];
   readonly pendingStops: readonly string[];
   
+
+
   readonly resolved?: boolean;
   
   readonly sessionId?: string;
+  
+
+
+
+
+
+
+
+
+
+
+
+  readonly dispatcherClass?: DispatcherOrigin;
 }
 
 
@@ -280,6 +311,14 @@ export function sessionIdOfHeader(header: unknown): string | null {
 
 
 
+
+
+
+
+
+
+
+
 function settleFromAnswer(
   state: SessionKindProjectionState,
   sessionId: string,
@@ -294,12 +333,26 @@ function settleFromAnswer(
           sessionId,
         };
   }
-  const active = answer === "dispatcher" ? true : state.active;
+  const marked = answer === "dispatcher";
   return {
-    active,
+    active: marked ? true : state.active,
     pendingStarts: state.pendingStarts,
     pendingStops: state.pendingStops,
+    ...(marked ? { dispatcherClass: "spawned" as const } : classOf(state)),
   };
+}
+
+
+
+
+
+
+function classOf(
+  state: SessionKindProjectionState,
+): { dispatcherClass?: DispatcherOrigin } {
+  return state.dispatcherClass === undefined
+    ? {}
+    : { dispatcherClass: state.dispatcherClass };
 }
 
 
@@ -453,10 +506,21 @@ export function applySessionKindProjection(
     if (startIndex >= 0) {
       
       
+      
+      
+      
+      
+      
+      
+      
+      const startedHere = outcome === "success";
       return {
         ...state,
-        active: outcome === "success" ? true : state.active,
+        active: startedHere ? true : state.active,
         pendingStarts: removeAt(state.pendingStarts, startIndex),
+        ...(startedHere && state.dispatcherClass !== "spawned"
+          ? { dispatcherClass: "user" as const }
+          : classOf(state)),
       };
     }
     const stopIndex = state.pendingStops.indexOf(commandId);
@@ -474,10 +538,19 @@ export function applySessionKindProjection(
 }
 
 
+
+
+
+
+
+
 export function viewSessionKind(
   state: SessionKindProjectionState,
 ): DispatcherSessionKind | null {
-  return state.active ? DISPATCHER_SESSION_KIND : null;
+  if (!state.active) return null;
+  return state.dispatcherClass === "spawned"
+    ? TEAM_LEADER_SESSION_KIND
+    : DISPATCHER_SESSION_KIND;
 }
 
 
@@ -521,12 +594,23 @@ export function parseSessionKindProjectionState(
       "sessionKind projection state.sessionId must be a string when present",
     );
   }
+  const dispatcherClass = record["dispatcherClass"];
+  if (
+    dispatcherClass !== undefined &&
+    dispatcherClass !== "user" &&
+    dispatcherClass !== "spawned"
+  ) {
+    throw new Error(
+      'sessionKind projection state.dispatcherClass must be "user" or "spawned" when present',
+    );
+  }
   return {
     active: record["active"],
     pendingStarts: [...(starts as string[])],
     pendingStops: [...(stops as string[])],
     ...(resolved !== undefined ? { resolved } : {}),
     ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(dispatcherClass !== undefined ? { dispatcherClass } : {}),
   };
 }
 
@@ -534,9 +618,16 @@ export function parseSessionKindProjectionState(
 export function parseDispatcherSessionKind(
   value: unknown,
 ): DispatcherSessionKind | null {
-  if (value === null || value === DISPATCHER_SESSION_KIND) return value;
+  if (
+    value === null ||
+    value === DISPATCHER_SESSION_KIND ||
+    value === TEAM_LEADER_SESSION_KIND
+  ) {
+    return value;
+  }
   throw new Error(
-    `sessionKind wire value must be "${DISPATCHER_SESSION_KIND}" or null`,
+    `sessionKind wire value must be "${DISPATCHER_SESSION_KIND}", ` +
+      `"${TEAM_LEADER_SESSION_KIND}", or null`,
   );
 }
 
@@ -605,23 +696,64 @@ export function resolveSessionProjections(
 
 
 
+
+
+
+
+
+
+
 export function sessionKindOf(
   registry: HostSessionProjectionsLike | undefined,
   session: unknown,
-): DispatcherSessionKind | null {
+): typeof DISPATCHER_SESSION_KIND | null {
+  const state = sessionKindStateOf(registry, session);
+  return state !== undefined && state.active === true
+    ? DISPATCHER_SESSION_KIND
+    : null;
+}
+
+
+function sessionKindStateOf(
+  registry: HostSessionProjectionsLike | undefined,
+  session: unknown,
+): SessionKindProjectionState | undefined {
   if (registry === undefined || typeof registry.stateOf !== "function") {
-    return null;
+    return undefined;
   }
   let state: unknown;
   try {
     state = registry.stateOf(session, SESSION_KIND_PROJECTION_KEY);
   } catch {
     
-    return null;
+    return undefined;
   }
-  if (typeof state !== "object" || state === null) return null;
-  const active = (state as { active?: unknown }).active;
-  return active === true ? DISPATCHER_SESSION_KIND : null;
+  return typeof state === "object" && state !== null
+    ? (state as SessionKindProjectionState)
+    : undefined;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export function dispatcherClassOf(
+  registry: HostSessionProjectionsLike | undefined,
+  session: unknown,
+): DispatcherOrigin | null {
+  const state = sessionKindStateOf(registry, session);
+  if (state === undefined || state.active !== true) return null;
+  return state.dispatcherClass === "spawned" ? "spawned" : "user";
 }
 
 

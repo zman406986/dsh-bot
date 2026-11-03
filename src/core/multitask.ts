@@ -9,17 +9,6 @@ import {
   type WorkerStatus,
   type WorkerSummary,
 } from "./types.js";
-import type { AccessDecision, AccessTicket } from "./access-types.js";
-import {
-  createAccessRelay,
-  createAccessPolicyTable,
-  type AccessPolicyTable,
-  type AccessRelay,
-} from "./access-relay.js";
-import {
-  createReviewPostureTable,
-  type ReviewPostureTable,
-} from "./review-posture.js";
 import {
   createSteerQueue,
   type SteerQueue,
@@ -141,16 +130,6 @@ export interface RedriveReport {
 }
 
 
-export interface MultitaskAccessOptions {
-  
-  readonly timeoutMs?: number;
-  
-  readonly now?: () => number;
-  
-  readonly schedule?: (fn: () => void, ms: number) => () => void;
-}
-
-
 
 
 
@@ -172,7 +151,6 @@ export interface MultitaskWakeOptions {
 
 
 
-
 export interface MultitaskAwaitOptions {
   
   readonly now?: () => number;
@@ -189,13 +167,10 @@ export interface MultitaskOptions {
 
   readonly durability?: DurabilityPort;
   
-  readonly access?: MultitaskAccessOptions;
-  
   readonly wake?: MultitaskWakeOptions;
   
   readonly peer?: PeerInboxOptions;
   
-
 
 
 
@@ -445,8 +420,6 @@ export interface Multitask {
 
 
 
-
-
   dispose(): void;
   
 
@@ -467,33 +440,6 @@ export interface Multitask {
   readonly peerInbox: PeerInbox;
   
   readonly todos: TodoLedger;
-  
-
-
-
-
-  resolveAccess(workerId: string, decision: AccessDecision): boolean;
-  
-  listPendingAccess(parentSessionId?: string): readonly AccessTicket[];
-  
-
-
-
-
-
-
-
-  clearSessionAccessPolicy(sessionId?: string): void;
-  
-  readonly accessPolicy: AccessPolicyTable;
-  
-
-
-
-
-
-
-  readonly reviewPosture: ReviewPostureTable;
   
 
 
@@ -605,7 +551,6 @@ export function createMultitask(
   const peerInbox: PeerInbox = createPeerInbox(options?.peer);
   
   
-  
   const wakeOptions = options?.wake;
   const wakeBus: WakeBus = createWakeBus({
     ...(wakeOptions?.coalesceWindowMs !== undefined
@@ -642,8 +587,6 @@ export function createMultitask(
       }
     },
   });
-  const accessPolicy: AccessPolicyTable = createAccessPolicyTable();
-  
   
   
   const awaits = options?.awaits;
@@ -654,49 +597,6 @@ export function createMultitask(
       ? { isAgentAlive: options.isAgentAlive }
       : {}),
   });
-  
-  
-  
-  
-  
-  const reviewPosture: ReviewPostureTable = createReviewPostureTable();
-  const accessRelay: AccessRelay = createAccessRelay({
-    ...(options?.access?.timeoutMs !== undefined
-      ? { timeoutMs: options.access.timeoutMs }
-      : {}),
-    ...(options?.access?.now !== undefined ? { now: options.access.now } : {}),
-    ...(options?.access?.schedule !== undefined
-      ? { schedule: options.access.schedule }
-      : {}),
-    lookupPolicy: (req, ctx) => {
-      const consent = accessPolicy.lookup(req, ctx);
-      if (consent !== "ask") return consent;
-      return reviewPosture.lookup(req, ctx);
-    },
-    deliver: (workerId, message) => host.sendMessage(workerId, message),
-    wakeForAsk: (notice) => {
-      wakeBus.enqueueAccessRequest({
-        parentSessionId: notice.parentSessionId,
-        workerId: notice.workerId,
-        requestId: notice.requestId,
-        title: notice.title,
-        body: notice.body,
-      });
-    },
-    onResolved: (notice, parentSessionId) => {
-      
-      
-      
-      notifyRosterChanged(parentSessionId);
-      wakeBus.enqueueAccessNotice({ parentSessionId, notice });
-    },
-    getWorkerTitle: (workerId) => workers.get(workerId)?.title ?? workerId,
-    isWorkerLive: (workerId) => {
-      const record = workers.get(workerId);
-      return record !== undefined && !isTerminalStatus(record.status);
-    },
-  });
-
   
   function notifyRosterChanged(parentSessionId: string): void {
     const observer = options?.onRosterChanged;
@@ -862,8 +762,6 @@ export function createMultitask(
   }
 
   host.onWorkerSettled((event) => {
-    
-    accessRelay.clear(event.workerId);
     const next = transition(event.workerId, {
       type: "settled",
       status: event.status,
@@ -949,22 +847,6 @@ export function createMultitask(
     return host.sendMessage(workerId, wrapParentCorrection(latest)).then(() => {
       transition(workerId, { type: "steer-injected" });
     });
-  });
-
-  
-  
-  
-  
-  
-  
-  host.onAccessRequest((event) => {
-    const record = workers.get(event.workerId);
-    if (record === undefined || isTerminalStatus(record.status)) return;
-    const pendingBefore = accessRelay.listPending(record.parentSessionId).length;
-    accessRelay.noteRequest(event, record.parentSessionId);
-    if (accessRelay.listPending(record.parentSessionId).length > pendingBefore) {
-      notifyRosterChanged(record.parentSessionId);
-    }
   });
 
   return {
@@ -1216,8 +1098,6 @@ export function createMultitask(
       
       steerQueue.clear(workerId);
       
-      accessRelay.clear(workerId);
-      
       cancelLinkedTodo(record);
       
       void durability?.deleteWorkerMarker(workerId);
@@ -1464,8 +1344,6 @@ export function createMultitask(
           sessionId,
           source: "user",
           settledWorkers: [],
-          accessRequests: [],
-          accessNotices: [],
         };
       const report = runReconcile(sessionId, effectiveWake);
       todoLedger.apply(report.mutations);
@@ -1495,8 +1373,6 @@ export function createMultitask(
         sessionId,
         source: "timer",
         settledWorkers: [],
-        accessRequests: [],
-        accessNotices: [],
       };
       const report = runReconcile(sessionId, emptyWake);
       todoLedger.apply(report.mutations);
@@ -1728,11 +1604,6 @@ export function createMultitask(
       
       
       
-      
-      
-      
-      
-      accessRelay.dispose();
       wakeBus.dispose();
     },
     todos: todoLedger,
@@ -1792,30 +1663,6 @@ export function createMultitask(
       return peerInbox.listPending(sessionId);
     },
     peerInbox,
-    resolveAccess(workerId: string, decision: AccessDecision): boolean {
-      const resolved = accessRelay.resolve(workerId, decision);
-      
-      
-      if (resolved) {
-        const record = workers.get(workerId);
-        if (record !== undefined) notifyRosterChanged(record.parentSessionId);
-      }
-      return resolved;
-    },
-    listPendingAccess(parentSessionId?: string): readonly AccessTicket[] {
-      return accessRelay.listPending(parentSessionId);
-    },
-    clearSessionAccessPolicy(sessionId?: string): void {
-      
-      
-      
-      accessPolicy.clearSession(sessionId);
-      
-      
-      reviewPosture.clearSession(sessionId);
-    },
-    accessPolicy,
-    reviewPosture,
     settleRecords,
     cancelWaits(sessionId: string): void {
       settleRecords.cancelWaits(sessionId);
@@ -1854,8 +1701,6 @@ export function createMultitask(
 }
 
 export type {
-  AccessDecision,
-  AccessTicket,
   AwaitWorkerHooks,
   AwaitReleasedReason,
   AwaitWorkerOutcome,
@@ -1866,7 +1711,6 @@ export type {
   PeerInboxOptions,
   PeerSendAck,
   ReconcileReport,
-  ReviewPostureTable,
   SettleRecord,
   SettleRecords,
   SpawnRequest,

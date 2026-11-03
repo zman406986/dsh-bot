@@ -140,6 +140,9 @@ export const SESSION_KIND_GLYPH_CSS = `
 
 
 
+
+
+
 function DispatcherPortrait(): JSX.Element {
   return (
     <svg
@@ -222,19 +225,122 @@ function DispatcherPortrait(): JSX.Element {
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+function TeamLeaderPortrait(): JSX.Element {
+  return (
+    <svg
+      className="multitask-dispatcher-kind-glyph__bot"
+      width="16"
+      height="16"
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      focusable="false"
+    >
+      {}
+      <rect
+        x="3.4"
+        y=".8"
+        width="9.2"
+        height="1.7"
+        rx=".85"
+        fill="currentColor"
+      />
+      <rect x="4.9" y="2.4" width="1.2" height="1.7" fill="currentColor" />
+      <rect x="9.9" y="2.4" width="1.2" height="1.7" fill="currentColor" />
+      {}
+      <rect
+        x="1.6"
+        y="4"
+        width="12.8"
+        height="9.5"
+        rx="1.5"
+        fill="currentColor"
+        fillOpacity=".1"
+        stroke="currentColor"
+        strokeWidth="1.2"
+      />
+      {}
+      <rect
+        className="multitask-dispatcher-kind-glyph__eye"
+        x="4.55"
+        y="7"
+        width="2.2"
+        height="2.2"
+        rx=".35"
+      />
+      <rect
+        className="multitask-dispatcher-kind-glyph__eye"
+        x="9.25"
+        y="7"
+        width="2.2"
+        height="2.2"
+        rx=".35"
+      />
+      {}
+      <line
+        x1="5.9"
+        y1="11.3"
+        x2="7.2"
+        y2="11.3"
+        stroke="currentColor"
+        strokeWidth="1.1"
+        strokeLinecap="round"
+      />
+      <line
+        x1="8.7"
+        y1="11.3"
+        x2="10"
+        y2="11.3"
+        stroke="currentColor"
+        strokeWidth="1.1"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+
+
+
+
+
 export const DISPATCHER_PROJECTION_KEY = "sessionKind";
 
 
 export const DISPATCHER_PROJECTION_VALUE = "dispatcher";
 
 
+
+
+
+
+
+
+export const TEAM_LEADER_PROJECTION_VALUE = "dispatcher-team-leader";
+
+
 export const SESSION_KIND_COPY_KEYS = {
   dispatcher: "indicator.dispatcher",
+  "team-leader": "indicator.team-leader",
   worker: "indicator.worker",
 } as const;
 
 
-export type SessionKind = "dispatcher" | "worker" | "normal";
+
+
+
+
+export type SessionKind = "dispatcher" | "team-leader" | "worker" | "normal";
 
 
 
@@ -278,6 +384,7 @@ export function resolveSessionKind(
     facts.projectionValues !== null
       ? facts.projectionValues.sessionKind
       : undefined;
+  if (kind === TEAM_LEADER_PROJECTION_VALUE) return "team-leader";
   if (kind === DISPATCHER_PROJECTION_VALUE) return "dispatcher";
   return "normal";
 }
@@ -331,25 +438,51 @@ type MarkedKind = Exclude<SessionKind, "normal">;
 
 
 
+export const DISPATCHER_KINDS = ["dispatcher", "team-leader"] as const;
+
+
+export function isDispatcherKind(kind: SessionKind): boolean {
+  return kind === "dispatcher" || kind === "team-leader";
+}
+
+
+
+
+
+
+
+
+
+
 function SessionKindMark(props: {
   readonly kind: MarkedKind;
-  readonly label: string;
+  readonly t: TranslateFn;
 }): JSX.Element {
+  const label = props.t(SESSION_KIND_COPY_KEYS[props.kind]);
+  const drawn =
+    props.kind === "dispatcher" ? (
+      <DispatcherPortrait />
+    ) : props.kind === "team-leader" ? (
+      <TeamLeaderPortrait />
+    ) : (
+      WORKER_GLYPH
+    );
   const mark = (
     <span
       className="multitask-dispatcher-kind-glyph"
       data-session-kind={props.kind}
       role="img"
-      aria-label={props.label}
-      title={props.label}
+      aria-label={label}
+      title={label}
     >
-      {props.kind === "dispatcher" ? <DispatcherPortrait /> : WORKER_GLYPH}
+      {drawn}
     </span>
   );
   
   
   
-  if (props.kind !== "dispatcher") return mark;
+  
+  if (!isDispatcherKind(props.kind)) return mark;
   return (
     <>
       <style>{SESSION_KIND_GLYPH_CSS}</style>
@@ -365,18 +498,22 @@ function SessionKindMark(props: {
 
 
 function KindGlyphBody(props: {
-  readonly kind: MarkedKind;
-  readonly label: string;
+  readonly t: TranslateFn;
   readonly sessionId: string;
   readonly useSessions: UseSessionsLike;
   readonly resolve: (facts: SessionKindFactsLike | undefined) => SessionKind;
+  readonly accepts: (resolved: SessionKind) => boolean;
 }): JSX.Element | null {
   const resolved = props.useSessions((state) =>
     props.resolve(state?.byId?.[props.sessionId]),
   );
-  if (resolved !== props.kind) return null;
-  return <SessionKindMark kind={props.kind} label={props.label} />;
+  if (!props.accepts(resolved)) return null;
+  return <SessionKindMark kind={resolved as MarkedKind} t={props.t} />;
 }
+
+
+
+
 
 
 
@@ -393,16 +530,31 @@ export function createSessionKindGlyph(
   kind: MarkedKind,
   t: TranslateFn,
 ): (props: SessionKindGlyphProps) => JSX.Element | null {
-  return createKindGlyph(kind, t, resolveSessionKind);
+  const accepts = (resolved: SessionKind): boolean => resolved === kind;
+  return createKindGlyph(t, resolveSessionKind, accepts);
+}
+
+
+
+
+
+
+
+
+
+
+export function createDispatcherClassGlyph(
+  t: TranslateFn,
+): (props: SessionKindGlyphProps) => JSX.Element | null {
+  return createKindGlyph(t, resolveSessionKind, isDispatcherKind);
 }
 
 
 function createKindGlyph(
-  kind: MarkedKind,
   t: TranslateFn,
   resolve: (facts: SessionKindFactsLike | undefined) => SessionKind,
+  accepts: (resolved: SessionKind) => boolean,
 ): (props: SessionKindGlyphProps) => JSX.Element | null {
-  const label = t(SESSION_KIND_COPY_KEYS[kind]);
   return function SessionKindGlyph(
     props: SessionKindGlyphProps,
   ): JSX.Element | null {
@@ -416,11 +568,11 @@ function createKindGlyph(
     }
     return (
       <KindGlyphBody
-        kind={kind}
-        label={label}
+        t={t}
         sessionId={sessionId}
         useSessions={useSessions}
         resolve={resolve}
+        accepts={accepts}
       />
     );
   };

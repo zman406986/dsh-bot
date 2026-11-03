@@ -65,7 +65,6 @@ import {
 } from "./overlay.js";
 import {
   bindCommandTransport,
-  submitAccessResolve,
   tryPrefillSteer,
   type SteerPrefillOutcome,
 } from "./actions.js";
@@ -103,18 +102,9 @@ import {
 } from "./conversation-store.js";
 import { bindConversationFeed, requestOlder } from "./conversation-feed.js";
 import {
-  createApprovalCardsStore,
-  type ApprovalCardsStore,
-} from "./approval-cards.js";
-import {
-  createApprovalRelayFeed,
-  type ApprovalRelayFeed,
-} from "./approval-feed.js";
-import {
   createShellMirrorFeed,
   type ShellMirrorFeed,
 } from "./shell-mirror-feed.js";
-import type { ApprovalCardActions } from "./approval-pane.js";
 import {
   createConversationPane,
   type ConversationSendOutcome,
@@ -125,7 +115,7 @@ import {
 } from "./onboarding.js";
 import { createOnboardingPane } from "./onboarding-pane.js";
 import {
-  createSessionKindGlyph,
+  createDispatcherClassGlyph,
   dispatcherGlyphRegistration,
 } from "./session-kind.js";
 
@@ -183,10 +173,7 @@ export function apply(ctx: ClientContext): void {
 
 
 
-
-
 export interface ClientModuleComposition {
-  readonly approvalsFeed: ApprovalRelayFeed;
   
   readonly mirrorsFeed: ShellMirrorFeed;
   readonly mounts: readonly ShellPageMount[];
@@ -222,7 +209,6 @@ export function applyClientModule(
   
   
   
-  const approvalFeed = createApprovalRelayFeed();
   
 
 
@@ -305,13 +291,18 @@ export function applyClientModule(
   
   
   
+  
+  
+  
+  
+  
   ctx.slots.inject(
     dispatcherGlyphRegistration().name,
     () => {
       const t = ctx.locale.bind(LOCALE_NAMESPACE);
       return ctx.slots.register(
         dispatcherGlyphRegistration(),
-        createSessionKindGlyph("dispatcher", t),
+        createDispatcherClassGlyph(t),
       );
     },
   );
@@ -344,7 +335,7 @@ export function applyClientModule(
   
   
 
-  return { approvalsFeed: approvalFeed, mirrorsFeed, mounts };
+  return { mirrorsFeed, mounts };
 }
 
 
@@ -379,14 +370,6 @@ export interface ShellPageMount {
   
   readonly conversation: ConversationStore;
   
-
-
-
-
-
-
-  readonly approvals: ApprovalCardsStore;
-  
   readonly hosts: ShellHosts;
 }
 
@@ -407,50 +390,21 @@ export interface ShellOnboardingWiring {
 
 
 
-export interface ShellApprovalFeedWiring {
-  readonly approvalsFeed?: ApprovalRelayFeed;
-}
-
-
-
-
-
-
-
 export interface ShellMirrorFeedWiring {
   readonly mirrorsFeed?: ShellMirrorFeed;
 }
 
 export function mountShellPage(
   ctx: ClientContext,
-  wiring?: ShellOnboardingWiring &
-    ShellApprovalFeedWiring &
-    ShellMirrorFeedWiring,
+  wiring?: ShellOnboardingWiring & ShellMirrorFeedWiring,
 ): ShellPageMount {
   const onboarding = wiring && wiring.store ? wiring : undefined;
-  const approvals =
-    wiring && wiring.approvalsFeed !== undefined ? wiring : undefined;
   const mirrors =
     wiring && wiring.mirrorsFeed !== undefined ? wiring : undefined;
   const store = createDispatcherShellStore();
   const seat = createRosterStore();
   const conversation = createConversationStore();
-  
-  
-  
-  
-  const approvalsStore = createApprovalCardsStore();
   let binding: ShellFeedBinding | undefined;
-
-  
-  
-  
-  
-  ctx.effect(() => {
-    const feed = approvals?.approvalsFeed;
-    if (feed === undefined) return () => {};
-    return feed.attach(approvalsStore);
-  }, "multitask-dispatcher: shell approval relay feed");
 
   
   
@@ -504,18 +458,6 @@ export function mountShellPage(
 
   
   
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  const approvalActions: ApprovalCardActions = {
-    onResolve: (card, choice) => submitAccessResolve(sendTransport, card, choice),
-  };
   const conversationPane = createConversationPane(
     ctx.locale.bind(LOCALE_NAMESPACE),
     conversation,
@@ -532,7 +474,6 @@ export function mountShellPage(
       },
       onLoadOlder: (sessionId) => requestOlder(ctx.sessions, sessionId),
     },
-    { cards: approvalsStore, actions: approvalActions },
   );
 
   
@@ -626,5 +567,5 @@ export function mountShellPage(
     onboarding: onboardingPane,
   };
 
-  return { store, seat, conversation, approvals: approvalsStore, hosts };
+  return { store, seat, conversation, hosts };
 }

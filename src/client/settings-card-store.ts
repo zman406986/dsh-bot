@@ -236,11 +236,6 @@ export const SETTINGS_CARD_FIELDS: readonly SettingsCardFieldSpec[] = [
     "settings.card.field.enabled.hint",
   ),
   numberFieldSpec(
-    "accessRequestTimeoutMs",
-    "settings.card.field.accessRequestTimeoutMs.label",
-    "settings.card.field.accessRequestTimeoutMs.hint",
-  ),
-  numberFieldSpec(
     "wakeCoalesceWindowMs",
     "settings.card.field.wakeCoalesceWindowMs.label",
     "settings.card.field.wakeCoalesceWindowMs.hint",

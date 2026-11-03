@@ -11,6 +11,7 @@ import {
 import type { WorkerLiveness } from "./liveness.js";
 import type { AwaitWorkerOutcome } from "./settle-records.js";
 import type { TerminalWorkerStatus, WorkerStatus, WorkerSummary } from "./types.js";
+import type { WorkerStage } from "./worker-stage.js";
 
 
 export interface WorkerCheckRow {
@@ -32,6 +33,13 @@ export interface WorkerCheckRow {
 
 
   readonly liveness: WorkerLiveness | null;
+  
+
+
+
+
+
+  readonly stage: WorkerStage | null;
 }
 
 export type SpawnWorkerToolResult =
@@ -41,23 +49,12 @@ export type SpawnWorkerToolResult =
       readonly stream_key: string;
       readonly title: string;
       
-
-
-
-
-
-
-
-
-      readonly gated?: true;
-      
       readonly ack: string;
     }
   | {
       readonly ok: false;
       readonly reason:
         | "duplicate-stream-key"
-        | "auto-review-refused"
         
         | "unknown-todo-id"
         
@@ -405,6 +402,7 @@ export function toCheckRow(
   summary: WorkerSummary,
   recentActivity: string | null = null,
   liveness: WorkerLiveness | null = null,
+  stage: WorkerStage | null = null,
 ): WorkerCheckRow {
   return {
     worker_id: summary.workerId,
@@ -417,6 +415,7 @@ export function toCheckRow(
     todo_id: summary.todoId,
     recent_activity: clampActivity(recentActivity),
     liveness,
+    stage,
   };
 }
 
@@ -441,6 +440,8 @@ export function formatCheckRowLine(row: WorkerCheckRow): string {
   );
   
   if (row.liveness !== null) parts.push(`liveness: ${row.liveness}`);
+  
+  if (row.stage !== null) parts.push(`stage: ${row.stage}`);
   let line = parts.join(" · ");
   if (row.recent_activity !== null) {
     line += `\n  activity: ${row.recent_activity}`;

@@ -17,6 +17,7 @@ import {
   deriveWorkerLiveness,
   type WorkerLiveness,
 } from "./liveness.js";
+import { deriveWorkerStage, type WorkerStage } from "./worker-stage.js";
 import {
   assembleTurnReminder,
 } from "./policy/assembler.js";
@@ -31,6 +32,7 @@ import {
   SPAWN_DISPATCHER_TOOL,
   TOOL_DESCRIPTIONS,
   toolDescriptionsFor,
+  type DispatcherOrigin,
   type PolicyLanguage,
 } from "./policy/prompts.js";
 import { AWAIT_INVALID_TIMEOUT_DETAIL } from "./settle-records.js";
@@ -154,33 +156,6 @@ export type DeliverToUserFn = (
 
 export type RecentActivityFn = (workerId: string) => string | null;
 
-
-
-
-
-
-
-export type DispatchApprovalOutcome =
-  | "allowed-once"
-  | "rejected"
-  | "cancelled"
-  | "unavailable";
-
-
-export interface DispatchApprovalRequest {
-  readonly title: string;
-  readonly streamKey: string;
-}
-
-
-
-
-
-
-export type DispatchApprovalFn = (
-  request: DispatchApprovalRequest,
-) => Promise<DispatchApprovalOutcome>;
-
 export interface DispatcherToolDeps {
   readonly multitask: Multitask;
   
@@ -207,13 +182,6 @@ export interface DispatcherToolDeps {
 
 
 
-  readonly requestDispatchApproval?: DispatchApprovalFn;
-  
-
-
-
-
-
 
 
 
@@ -233,6 +201,18 @@ export interface DispatcherToolDeps {
 
 
   readonly language?: PolicyLanguage;
+  
+
+
+
+
+
+
+
+
+
+
+  readonly origin?: DispatcherOrigin;
 }
 
 
@@ -332,7 +312,6 @@ export const SEND_PEER_TEXT_MAX_CHARS = 8000;
 
 
 export const PEER_DIRECT_CONVERSATION_ID = "direct";
-
 
 
 
@@ -696,6 +675,12 @@ export function registerWorkerLocalTools(
 
 
 
+
+
+
+
+
+
 export function createDispatcherTools(
   deps: DispatcherToolDeps,
 ): DispatcherToolDef[] {
@@ -703,6 +688,14 @@ export function createDispatcherTools(
   const nowMs = deps.now ?? (() => Date.now());
   
   const descriptions = toolDescriptionsFor(deps.language ?? "en");
+  
+
+
+
+
+
+
+  const maySummonDispatchers = (deps.origin ?? "user") !== "spawned";
   
 
 
@@ -794,52 +787,6 @@ export function createDispatcherTools(
       
       
       
-      
-      
-      let postureGated = false;
-      const posture = multitask.reviewPosture.lookupDispatch(title, {
-        parentSessionId,
-      });
-      if (posture !== undefined) {
-        if (posture.kind === "deny") {
-          return {
-            ok: false,
-            reason: "auto-review-refused",
-            detail: posture.detail,
-          };
-        }
-        const seam = deps.requestDispatchApproval;
-        if (seam === undefined) {
-          return {
-            ok: false,
-            reason: "auto-review-refused",
-            detail:
-              `dispatch "${title}" is gated by the auto-review posture, ` +
-              `but no approval answerer is available; refusing (fail-closed)`,
-          };
-        }
-        const outcome = await seam({ title, streamKey });
-        if (outcome !== "allowed-once") {
-          return {
-            ok: false,
-            reason: "auto-review-refused",
-            detail:
-              `dispatch "${title}" was not approved ` +
-              `(approval outcome: ${outcome}); re-plan without this dispatch`,
-          };
-        }
-        
-        
-        
-        postureGated = true;
-      }
-
-      
-      
-      
-      
-      
-      
       let createdTodoId: string | null = null;
       if (todoId === undefined) {
         createdTodoId = multitask.createTodo({
@@ -883,7 +830,6 @@ export function createDispatcherTools(
         worker_id: result.workerId,
         stream_key: streamKey,
         title,
-        ...(postureGated ? { gated: true as const } : {}),
         ack: formatSpawnAck({
           title,
           workerId: result.workerId,
@@ -915,14 +861,6 @@ export function createDispatcherTools(
       const activity = deps.recentActivity;
       const lastActivityAtMs = deps.lastActivityAtMs;
       
-      
-      
-      const blockedWorkerIds = new Set(
-        multitask
-          .listPendingAccess(parentSessionId)
-          .map((ticket) => ticket.workerId),
-      );
-      
 
 
 
@@ -936,11 +874,25 @@ export function createDispatcherTools(
             startedAtMs: summary.startedAtMs,
             toolCallCount: summary.toolCallCount,
             lastActivityAtMs: lastActivityAtMs(summary.workerId) ?? null,
-            blocked: blockedWorkerIds.has(summary.workerId),
           },
           Date.now(),
         );
       };
+      
+
+
+
+
+
+      const todosById = new Map(
+        multitask.listTodos(parentSessionId).map((t) => [t.id, t]),
+      );
+      const stageOf = (summary: WorkerSummary): WorkerStage =>
+        deriveWorkerStage({
+          status: summary.status,
+          linkedTodo:
+            summary.todoId !== null ? todosById.get(summary.todoId) : undefined,
+        });
 
       if (workerId !== undefined) {
         const record = multitask.getWorker(workerId);
@@ -967,6 +919,7 @@ export function createDispatcherTools(
           summary,
           activity?.(workerId) ?? null,
           livenessOf(summary),
+          stageOf(summary),
         );
         return {
           ok: true,
@@ -981,6 +934,7 @@ export function createDispatcherTools(
           summary,
           activity?.(summary.workerId) ?? null,
           livenessOf(summary),
+          stageOf(summary),
         ),
       );
       return {
@@ -1542,7 +1496,9 @@ export function createDispatcherTools(
     },
   };
 
-  return [
+  
+  
+  const tools: DispatcherToolDef[] = [
     spawnWorker,
     checkWorkers,
     steerWorker,
@@ -1550,8 +1506,9 @@ export function createDispatcherTools(
     deliverResult,
     messageAgent,
     awaitAgent,
-    spawnDispatcher,
   ];
+  if (maySummonDispatchers) tools.push(spawnDispatcher);
+  return tools;
 }
 
 

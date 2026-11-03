@@ -47,19 +47,15 @@
 
 
 
-
-
 import {
   ROSTER_SETTINGS_KEY,
   ROSTER_STALE_WINDOW_MS,
   isRosterSnapshotStale,
   parseRosterSnapshot,
   type RosterSnapshot,
-  type RosterSnapshotBlocked,
   type RosterSnapshotWorker,
 } from "../core/roster-snapshot.js";
 import { isTerminalStatus, type WorkerStatus } from "../core/types.js";
-import type { AccessClass } from "../core/access-types.js";
 
 
 export const ROSTER_STALE_RECHECK_MS = 10_000;
@@ -196,15 +192,11 @@ export interface RosterRowView {
   
   readonly todoId: string | null;
   
-  readonly blocked: RosterSnapshotBlocked | null;
-  
 
 
 
-  readonly marker:
-    | { readonly kind: "blocked"; readonly blocked: RosterSnapshotBlocked }
-    | { readonly kind: "landed" }
-    | null;
+
+  readonly marker: { readonly kind: "landed" } | null;
   
   readonly finished: boolean;
   
@@ -387,14 +379,10 @@ export function formatRosterStartTime(ms: number): string {
 
 
 
-
-
 export function rosterSectionFor(
   status: WorkerStatus,
-  blocked: RosterSnapshotBlocked | null,
   delivered: boolean,
 ): RosterSectionId {
-  if (blocked !== null) return "needs-you";
   if (isTerminalStatus(status)) return delivered ? "finished" : "needs-you";
   return "active";
 }
@@ -421,11 +409,7 @@ export function describeRosterPanel(
   const rows = state.snapshot.workers.map((worker): RosterRowView => {
     const finished = isTerminalStatus(worker.status);
     const landed = finished && !worker.delivered;
-    const section = rosterSectionFor(
-      worker.status,
-      worker.blocked,
-      worker.delivered,
-    );
+    const section = rosterSectionFor(worker.status, worker.delivered);
     return {
       workerId: worker.workerId,
       title:
@@ -436,13 +420,7 @@ export function describeRosterPanel(
       statusLabel: rosterStatusLabel(worker.status),
       visual: rosterStatusVisual(worker.status),
       todoId: worker.todoId,
-      blocked: worker.blocked,
-      marker:
-        worker.blocked !== null
-          ? { kind: "blocked", blocked: worker.blocked }
-          : landed
-            ? { kind: "landed" }
-            : null,
+      marker: landed ? { kind: "landed" } : null,
       finished,
       section,
       
@@ -466,13 +444,4 @@ export function describeRosterPanel(
       };
     }),
   };
-}
-
-
-
-
-
-
-export function rosterBlockedKey(accessClass: AccessClass): string {
-  return `roster.blocked.${accessClass}`;
 }

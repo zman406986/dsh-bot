@@ -1,11 +1,11 @@
 import type { DshHost } from "../core/dsh-host.js";
-import type { DurabilityPort } from "../core/durability.js";
-import type { AccessRequestEvent } from "../core/access-types.js";
+import type {
+  DurableDispatcherMarkAnswer,
+  DurabilityPort,
+} from "../core/durability.js";
 import type { AgentMessageWakeOrigin } from "../core/peer-types.js";
 import { randomUUID } from "node:crypto";
 import { clampActivity, clampRecentResultExcerpt } from "../core/report-clamp.js";
-import type { UserQuestionsLike } from "./access-prompt.js";
-import type { HostApprovalServiceLike } from "./dispatch-approval.js";
 import type { SettledEvent, SpawnOptions, TerminalWorkerStatus } from "../core/types.js";
 import type {
   DispatcherSpawnOptions,
@@ -30,7 +30,7 @@ import {
   wakeCueFor,
   wakeUserMessage,
 } from "./wake-copy.js";
-import type { PolicyLanguage } from "../core/policy/prompts.js";
+import type { DispatcherOrigin, PolicyLanguage } from "../core/policy/prompts.js";
 
 export type { WorkerAgentDef };
 
@@ -267,22 +267,6 @@ export interface AdapterContext {
 
 
   commands?: CommandsLike;
-  
-
-
-
-
-
-  userQuestions?: UserQuestionsLike;
-  
-
-
-
-
-
-
-
-  approval?: HostApprovalServiceLike;
   subagents: {
     startActivation(spec: ActivationSpecLike): Promise<ActivationLike>;
     interrupt(targetSessionId: unknown, authority: unknown): void;
@@ -431,7 +415,15 @@ export interface CordisDshHostOptions {
 
 
 
-  onUserDispatcherResumed?: (agent: AgentLike, sessionId: string) => void;
+
+
+
+
+  onUserDispatcherResumed?: (
+    agent: AgentLike,
+    sessionId: string,
+    origin: DispatcherOrigin,
+  ) => void;
   
 
 
@@ -446,6 +438,21 @@ export interface CordisDshHostOptions {
 
 
   sessionKindOf?: (session: unknown) => "dispatcher" | null;
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+  dispatcherClassOf?: (session: unknown) => DispatcherOrigin | null;
   
 
 
@@ -499,6 +506,19 @@ export interface CordisDshHost extends DshHost {
 
 
   spawnDispatcher(opts: DispatcherSpawnOptions): Promise<DispatcherSpawnResult>;
+  
+
+
+
+
+
+
+
+
+
+
+
+  recordDispatcherClass(sessionId: string, origin: DispatcherOrigin): void;
   
   listLiveJobs(callerSessionId?: string): readonly JobSnapshotLike[];
   
@@ -650,11 +670,6 @@ export interface CordisDshHost extends DshHost {
   emitStepBoundary(workerId: string): void;
   
   onWorkerTurnStarted?: (workerId: string) => void;
-  
-
-
-
-  emitAccessRequest(event: AccessRequestEvent): void;
   dispose(): void;
 }
 
@@ -988,6 +1003,28 @@ function readSessionController(
   return ctx.sessionController;
 }
 
+
+
+
+
+
+
+
+
+function readDispatcherClass(
+  reader: ((session: unknown) => DispatcherOrigin | null) | undefined,
+  session: unknown,
+): DispatcherOrigin | null {
+  if (reader === undefined) return null;
+  let answer: unknown;
+  try {
+    answer = reader(session);
+  } catch {
+    return null;
+  }
+  return answer === "user" || answer === "spawned" ? answer : null;
+}
+
 export function createCordisDshHost(
   ctx: AdapterContext,
   options?: CordisDshHostOptions,
@@ -1005,6 +1042,7 @@ export function createCordisDshHost(
   const onWorkerReattachedRaw = options?.onWorkerReattached;
   const onUserDispatcherResumed = options?.onUserDispatcherResumed;
   const sessionKindOfSession = options?.sessionKindOf;
+  const dispatcherClassOfSession = options?.dispatcherClassOf;
 
   
 
@@ -1110,6 +1148,25 @@ export function createCordisDshHost(
 
 
 
+
+
+
+  const dispatcherClasses = new Map<string, DispatcherOrigin>();
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
   const dispatcherGenerations = new Map<string, number>();
   
 
@@ -1156,7 +1213,6 @@ export function createCordisDshHost(
   const parkedWorkerWakes = new Map<string, string>();
   const settledCallbacks: Array<(event: SettledEvent) => void> = [];
   const stepBoundaryCallbacks: Array<(workerId: string) => void | Promise<void>> = [];
-  const accessRequestCallbacks: Array<(event: AccessRequestEvent) => void> = [];
   
   
   const toolCallCallbacks: Array<(workerId: string) => void> = [];
@@ -1588,6 +1644,13 @@ export function createCordisDshHost(
     generation: number = dispatcherGenerations.get(sessionId) ?? 2,
     flushWake = true,
   ): void {
+    
+    
+    
+    
+    
+    
+    dispatcherClasses.set(sessionId, "spawned");
     if (onDispatcherSpawned === undefined) {
       if (flushWake) flushPendingWakeTurn(sessionId, childAgent);
       return;
@@ -1880,6 +1943,66 @@ export function createCordisDshHost(
 
 
 
+
+
+
+
+  function dispatcherClassForSummon(sessionId: string): DispatcherOrigin {
+    const recorded = dispatcherClasses.get(sessionId);
+    if (recorded !== undefined) return recorded;
+    const generation = dispatcherGenerations.get(sessionId);
+    if (generation !== undefined) return generation >= 2 ? "spawned" : "user";
+    if (dispatcherMarks.has(sessionId)) return "spawned";
+    const store = markers;
+    if (store === undefined || store.peekDispatcherMark === undefined) {
+      
+      
+      
+      
+      
+      return "user";
+    }
+    let kind: DurableDispatcherMarkAnswer["kind"] = "unknown";
+    try {
+      kind = store.peekDispatcherMark(sessionId).kind;
+    } catch {
+      
+      
+    }
+    if (kind === "not-dispatcher") return "user";
+    
+    
+    return "spawned";
+  }
+
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
   function resumeUserStartedDispatcher(
     session: unknown,
     agent: AgentLike,
@@ -1888,10 +2011,22 @@ export function createCordisDshHost(
     if (onUserDispatcherResumed === undefined) return;
     if (sessionKindOfSession === undefined) return;
     if (sessionKindOfSession(session) !== "dispatcher") return;
+    
+    
+    
+    
+    
+    const origin: DispatcherOrigin =
+      readDispatcherClass(dispatcherClassOfSession, session) ?? "user";
+    
+    
+    
+    
+    dispatcherClasses.set(sessionId, origin);
     if (!resumedUserDispatchers.has(sessionId)) {
       resumedUserDispatchers.add(sessionId);
       try {
-        onUserDispatcherResumed(agent, sessionId);
+        onUserDispatcherResumed(agent, sessionId, origin);
       } catch (error) {
         
         
@@ -2051,6 +2186,15 @@ export function createCordisDshHost(
 
     isDurablyMarkedDispatcher(sessionId: string): boolean {
       return dispatcherMarks.has(sessionId);
+    },
+
+    recordDispatcherClass(sessionId: string, origin: DispatcherOrigin): void {
+      
+      
+      
+      
+      if (dispatcherClasses.get(sessionId) === "spawned") return;
+      dispatcherClasses.set(sessionId, origin);
     },
 
     dispatcherMarkAnswer(
@@ -2250,16 +2394,6 @@ export function createCordisDshHost(
       }
     },
 
-    emitAccessRequest(event: AccessRequestEvent): void {
-      for (const cb of [...accessRequestCallbacks]) {
-        cb(event);
-      }
-    },
-
-    onAccessRequest(cb: (event: AccessRequestEvent) => void): void {
-      accessRequestCallbacks.push(cb);
-    },
-
     
     
     
@@ -2433,6 +2567,24 @@ export function createCordisDshHost(
     async spawnDispatcher(
       opts: DispatcherSpawnOptions,
     ): Promise<DispatcherSpawnResult> {
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      if (dispatcherClassForSummon(opts.parentSessionId) === "spawned") {
+        throw new Error(
+          `CordisDshHost: session ${opts.parentSessionId} is a dispatched team leader; it cannot summon another dispatcher. Report what is needed to the dispatcher that summoned it — that dispatcher spawns.`,
+        );
+      }
       
       
       const parent = parents.get(opts.parentSessionId);
@@ -2702,7 +2854,6 @@ export function createCordisDshHost(
       peerToolCalls.clear();
       settledCallbacks.length = 0;
       stepBoundaryCallbacks.length = 0;
-      accessRequestCallbacks.length = 0;
       toolCallCallbacks.length = 0;
       userMessageCallbacks.length = 0;
       parents.clear();
