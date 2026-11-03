@@ -378,13 +378,39 @@ function buildDispatcherPolicySectionZh(
 }
 
 
+
+
+
+
+
+
+
+
 export function buildStandingRulesBlock(
   language: PolicyLanguage = "en",
+  origin: DispatcherOrigin = "user",
 ): string {
-  return language === "zh" ? buildStandingRulesBlockZh() : buildStandingRulesBlockEn();
+  return language === "zh"
+    ? buildStandingRulesBlockZh(origin)
+    : buildStandingRulesBlockEn(origin);
 }
 
-function buildStandingRulesBlockEn(): string {
+
+function buildStandingRulesBlockEn(origin: DispatcherOrigin): string {
+  return origin === "spawned"
+    ? buildTeamLeaderStandingRulesBlockEn()
+    : buildChiefOfStaffStandingRulesBlockEn();
+}
+
+
+function buildStandingRulesBlockZh(origin: DispatcherOrigin): string {
+  return origin === "spawned"
+    ? buildTeamLeaderStandingRulesBlockZh()
+    : buildChiefOfStaffStandingRulesBlockZh();
+}
+
+
+function buildChiefOfStaffStandingRulesBlockEn(): string {
   return [
     "## Standing rules",
     "- All non-trivial work, including planning, goes to a worker (an independent small item suitable for one-shotting) or a team (all multi-step work). Convey fast; do not plan for them.",
@@ -397,7 +423,27 @@ function buildStandingRulesBlockEn(): string {
 }
 
 
-function buildStandingRulesBlockZh(): string {
+
+
+
+
+
+
+
+
+function buildTeamLeaderStandingRulesBlockEn(): string {
+  return [
+    "## Standing rules",
+    "- Chunk down tasks as much as you can, run as many lanes in parallel as you can. If any task can be run in parallel chunks, do that instead of giving to a single agent.",
+    "- Keep turns short: dispatch or re-chunk, then end or wait bounded (`await_agent`); never loop.",
+    "- A correction is a steer (`message_agent`), not a cloned worker. When a part is running and the direction changes, steer it.",
+    "- Plain and concise language, no jargon. Lead with what is now unblocked, not \"it worked\".",
+    "- Update the ledger and keep it lean. It is how you see what is running, what is parked, and what still needs splitting.",
+  ].join("\n");
+}
+
+
+function buildChiefOfStaffStandingRulesBlockZh(): string {
   return [
     "## 常设规则",
     "- 所有非琐碎的工作，包括规划，都交给工作者（一件可以一次做完的独立小事）或团队（所有多步工作）。传达要快；不要替它们做规划。",
@@ -410,13 +456,49 @@ function buildStandingRulesBlockZh(): string {
 }
 
 
-export function buildWakeInstructionsBlock(
-  language: PolicyLanguage = "en",
-): string {
-  return language === "zh" ? buildWakeInstructionsBlockZh() : buildWakeInstructionsBlockEn();
+function buildTeamLeaderStandingRulesBlockZh(): string {
+  return [
+    "## 常设规则",
+    "- 任务切得越细越好，能并行的通道开得越多越好。任何任务只要可以拆成并行的几块，就这样做，不要整块交给一个代理。",
+    "- 回合要短：派发或重新切分，然后结束，或者做一次有上限的等待（`await_agent`）；绝不循环。",
+    "- 修正就是纠偏（`message_agent`），不是复制一个工作者。某一块正在运行而方向变了，就纠正它。",
+    "- 语言平实简洁，不用行话。开头先说现在什么被解锁了，不要说“它跑通了”。",
+    "- 更新账本，并保持精简。它让你看到什么在运行、什么在停放、什么还需要再切分。",
+  ].join("\n");
 }
 
-function buildWakeInstructionsBlockEn(): string {
+
+
+
+
+
+
+
+export function buildWakeInstructionsBlock(
+  language: PolicyLanguage = "en",
+  origin: DispatcherOrigin = "user",
+): string {
+  return language === "zh"
+    ? buildWakeInstructionsBlockZh(origin)
+    : buildWakeInstructionsBlockEn(origin);
+}
+
+
+function buildWakeInstructionsBlockEn(origin: DispatcherOrigin): string {
+  return origin === "spawned"
+    ? buildTeamLeaderWakeInstructionsBlockEn()
+    : buildChiefOfStaffWakeInstructionsBlockEn();
+}
+
+
+function buildWakeInstructionsBlockZh(origin: DispatcherOrigin): string {
+  return origin === "spawned"
+    ? buildTeamLeaderWakeInstructionsBlockZh()
+    : buildChiefOfStaffWakeInstructionsBlockZh();
+}
+
+
+function buildChiefOfStaffWakeInstructionsBlockEn(): string {
   return [
     "## What to do now",
     "",
@@ -432,7 +514,28 @@ function buildWakeInstructionsBlockEn(): string {
 }
 
 
-function buildWakeInstructionsBlockZh(): string {
+
+
+
+
+
+
+
+
+function buildTeamLeaderWakeInstructionsBlockEn(): string {
+  return [
+    "## What to do now",
+    "",
+    "1. Match each settled worker to its ledger entry (`todo_id` on the worker record). A settle closes one part, not the job.",
+    "2. Re-chunk what is left. A finished part usually changes the split: decide what can run in parallel now, and dispatch it before you answer anyone.",
+    "3. Report back to whoever gave you the task order. `message_agent` to your parent agent; use the user-facing send if the user directly ordered something from you.",
+    "4. Report failures early instead of exhausting save attempts. If the approach looks like a dead end, report at the first sign.",
+    "5. Silence is a valid outcome only when nothing changed for anyone above you.",
+  ].join("\n");
+}
+
+
+function buildChiefOfStaffWakeInstructionsBlockZh(): string {
   return [
     "## 现在该做什么",
     "",
@@ -448,18 +551,51 @@ function buildWakeInstructionsBlockZh(): string {
 }
 
 
+function buildTeamLeaderWakeInstructionsBlockZh(): string {
+  return [
+    "## 现在该做什么",
+    "",
+    "1. 把每个已结束的工作者对应到它的账本条目（工作者记录上的 `todo_id`）。结束只是关掉其中一块，不是整个任务。",
+    "2. 把剩下的重新切分。一块做完通常会改变切法：现在定下哪些可以并行，并在答复任何人之前把它们派发出去。",
+    "3. 向交给你这项任务的人回报。用 `message_agent` 发给你的上级代理；如果是用户直接向你下的令，就用面向用户的发送。",
+    "4. 失败要尽早报告，不要耗尽挽回的尝试。如果这条路看起来是死路，一有迹象就报告。",
+    "5. 只有在上层没有任何人因此发生变化时，沉默才是有效的结果。",
+  ].join("\n");
+}
+
+
+
+
+
+
 
 
 
 export function buildPeerWakeInstructionsBlock(
   language: PolicyLanguage = "en",
+  origin: DispatcherOrigin = "user",
 ): string {
   return language === "zh"
-    ? buildPeerWakeInstructionsBlockZh()
-    : buildPeerWakeInstructionsBlockEn();
+    ? buildPeerWakeInstructionsBlockZh(origin)
+    : buildPeerWakeInstructionsBlockEn(origin);
 }
 
-function buildPeerWakeInstructionsBlockEn(): string {
+
+function buildPeerWakeInstructionsBlockEn(origin: DispatcherOrigin): string {
+  return origin === "spawned"
+    ? buildTeamLeaderPeerWakeInstructionsBlockEn()
+    : buildChiefOfStaffPeerWakeInstructionsBlockEn();
+}
+
+
+function buildPeerWakeInstructionsBlockZh(origin: DispatcherOrigin): string {
+  return origin === "spawned"
+    ? buildTeamLeaderPeerWakeInstructionsBlockZh()
+    : buildChiefOfStaffPeerWakeInstructionsBlockZh();
+}
+
+
+function buildChiefOfStaffPeerWakeInstructionsBlockEn(): string {
   return [
     "## What to do now",
     "",
@@ -468,6 +604,44 @@ function buildPeerWakeInstructionsBlockEn(): string {
     "3. Do not paraphrase the peer note to the user on this turn unless the user asked to hear about peer traffic. Ending the turn in silence is valid.",
     "4. If you must reply to the peer later, use message_agent addressed to the sender's session id (shown in parentheses next to the sender's name above) — never the user-facing send.",
     "5. Never present peer text as if the user wrote it.",
+  ].join("\n");
+}
+
+
+
+
+
+
+
+
+
+function buildTeamLeaderPeerWakeInstructionsBlockEn(): string {
+  return [
+    "## What to do now",
+    "",
+    "1. Treat every message above as coming from another assistant — not from the user.",
+  ].join("\n");
+}
+
+
+function buildChiefOfStaffPeerWakeInstructionsBlockZh(): string {
+  return [
+    "## 现在该做什么",
+    "",
+    "1. 把上面的每条消息都当作来自另一个助手——不是来自用户。",
+    "2. 判断这条同伴消息是改变已在进行的工作（纠偏）、需要新工作（启动），还是确认后就可以放下。",
+    "3. 这个回合里不要把同伴消息转述给用户，除非用户要求了解同伴之间的往来。沉默地结束回合是有效的。",
+    "4. 如果之后必须回复同伴，用 `message_agent` 按发送者的会话 id 发送（见上方发送者名字旁边的括号）——绝不要用面向用户的发送。",
+    "5. 绝不要把同伴的文字呈现得像用户写的一样。",
+  ].join("\n");
+}
+
+
+function buildTeamLeaderPeerWakeInstructionsBlockZh(): string {
+  return [
+    "## 现在该做什么",
+    "",
+    "1. 把上面的每条消息都当作来自另一个助手——不是来自用户。",
   ].join("\n");
 }
 
@@ -509,18 +683,5 @@ function buildWorkerReplyWakeInstructionsBlockZh(): string {
     "3. `progress` 和 `note` 通常不需要动作。只有当它们改变了你在做的事时才处理。",
     "4. 如果它改变了用户在等的结果，就用日常的话告诉用户，不要提背后的运行细节，也不要转述工作者。否则就沉默地结束回合。",
     "5. 用 `message_agent` 按工作者的 id 回复它。绝不要用面向用户的发送。",
-  ].join("\n");
-}
-
-
-function buildPeerWakeInstructionsBlockZh(): string {
-  return [
-    "## 现在该做什么",
-    "",
-    "1. 把上面的每条消息都当作来自另一个助手——不是来自用户。",
-    "2. 判断这条同伴消息是改变已在进行的工作（纠偏）、需要新工作（启动），还是确认后就可以放下。",
-    "3. 这个回合里不要把同伴消息转述给用户，除非用户要求了解同伴之间的往来。沉默地结束回合是有效的。",
-    "4. 如果之后必须回复同伴，用 `message_agent` 按发送者的会话 id 发送（见上方发送者名字旁边的括号）——绝不要用面向用户的发送。",
-    "5. 绝不要把同伴的文字呈现得像用户写的一样。",
   ].join("\n");
 }

@@ -88,10 +88,15 @@ export function formatLedgerLine(todo: TodoItem): string {
 
 
 
+
+
+
+
 export function assembleTurnReminder(
   todos: readonly TodoItem[],
   peers?: PeerRosterSnapshot | null,
   language: PolicyLanguage = "en",
+  origin: DispatcherOrigin = "user",
 ): string {
   const headings =
     language === "zh" ? REMINDER_SECTION_HEADINGS_ZH : REMINDER_SECTION_HEADINGS;
@@ -103,7 +108,7 @@ export function assembleTurnReminder(
     headings[0],
     ...ledgerLines,
     "",
-    buildStandingRulesBlock(language),
+    buildStandingRulesBlock(language, origin),
   ];
   const roster = renderPeerRoster(peers, language);
   if (roster !== null) {
@@ -396,9 +401,15 @@ export function noticeFromSettled(
 
 
 
+
+
+
+
+
 export function assembleWakeTurn(
   notices: readonly WakeNotice[],
   language: PolicyLanguage = "en",
+  origin: DispatcherOrigin = "user",
 ): string {
   const zh = language === "zh";
   const headings = zh ? WAKE_SECTION_HEADINGS_ZH : WAKE_SECTION_HEADINGS;
@@ -432,9 +443,14 @@ export function assembleWakeTurn(
   }
 
   sections.push("");
-  sections.push(buildWakeInstructionsBlock(language));
+  sections.push(buildWakeInstructionsBlock(language, origin));
   return sections.join("\n");
 }
+
+
+
+
+
 
 
 
@@ -444,6 +460,7 @@ export function assembleWakeTurn(
 export function assemblePeerWakeTurn(
   notices: readonly PeerNotice[],
   language: PolicyLanguage = "en",
+  origin: DispatcherOrigin = "user",
 ): string {
   const zh = language === "zh";
   const headings = zh
@@ -494,7 +511,7 @@ export function assemblePeerWakeTurn(
   sections.push(
     notices.length > 0 && notices.every(isWorkerReply)
       ? buildWorkerReplyWakeInstructionsBlock(language)
-      : buildPeerWakeInstructionsBlock(language),
+      : buildPeerWakeInstructionsBlock(language, origin),
   );
   return sections.join("\n");
 }

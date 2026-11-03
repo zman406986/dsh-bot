@@ -289,21 +289,35 @@ export function assembleActivityDigest(
 
 
 
+
+
+
+
+
+
+
 export function composeWakeText(
   multitask: Multitask,
   sessionId: string,
   recentActivities?: WakeActivitySource,
   language: PolicyLanguage = "en",
+  originOf?: (sessionId: string) => DispatcherOrigin | null,
 ): string | null {
   const drained = multitask.drainWake(sessionId);
   if (drained === undefined) return null;
+  const origin: DispatcherOrigin =
+    originOf?.(sessionId) ?? "user";
 
   
   if (
     drained.wake.source === "peer" &&
     (drained.wake.peerMessages ?? []).length > 0
   ) {
-    return assemblePeerWakeTurn(drained.wake.peerMessages ?? [], language);
+    return assemblePeerWakeTurn(
+      drained.wake.peerMessages ?? [],
+      language,
+      origin,
+    );
   }
 
   const roster = multitask.listWorkers(sessionId);
@@ -350,8 +364,9 @@ export function composeWakeText(
     multitask.listTodos(sessionId),
     null,
     language,
+    origin,
   );
-  const wake = assembleWakeTurn(notices, language);
+  const wake = assembleWakeTurn(notices, language, origin);
   const inboxSection =
     externalJobs.length > 0
       ? [
@@ -646,11 +661,18 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       
       
+      
+      
+      
+      
+      
+      
       return composeWakeText(
         multitaskRef,
         sessionId,
         (workerId, n) => host.recentActivities(workerId, n),
         language,
+        (id) => lifecycle.dispatcherOrigin(id),
       );
     },
     

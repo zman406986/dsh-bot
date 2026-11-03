@@ -114,6 +114,7 @@ export interface DispatcherActivationOptions {
 
 
 
+
   readonly origin?: DispatcherOrigin;
   
 
@@ -195,6 +196,17 @@ export interface BindDispatcherLifecycleResult {
 
 
   dispatcherGeneration(sessionId: string): number | null;
+  
+
+
+
+
+
+
+
+
+
+  dispatcherOrigin(sessionId: string): DispatcherOrigin | null;
   
   dispatcherSessionIds(): readonly string[];
   
@@ -329,6 +341,21 @@ export function bindDispatcherLifecycle(
 
 
   const spawnTitles = new Map<string, string>();
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+  const origins = new Map<string, DispatcherOrigin>();
   let activationSeq = 0;
   let unbound = false;
   const disposers: Array<() => void> = [];
@@ -337,6 +364,7 @@ export function bindDispatcherLifecycle(
     if (!sessions.has(sessionId)) return;
     sessions.delete(sessionId);
     spawnTitles.delete(sessionId);
+    origins.delete(sessionId);
     host.unbindParent(sessionId);
     onDeactivated?.(sessionId);
   }
@@ -425,6 +453,11 @@ export function bindDispatcherLifecycle(
                 multitask.listTodos(agentSessionId),
                 peerRosterFor(agentSessionId),
                 policyLanguage,
+                
+                
+                
+                
+                origins.get(agentSessionId) ?? "user",
               ),
             );
           }
@@ -474,6 +507,10 @@ export function bindDispatcherLifecycle(
 
 
 
+
+
+
+
   function bindActivation(
     agent: AgentLike,
     sessionId: string,
@@ -484,6 +521,8 @@ export function bindDispatcherLifecycle(
     
     
     sessions.set(sessionId, agent);
+    
+    origins.set(sessionId, origin);
     
     
     if (title !== undefined && title.length > 0) {
@@ -530,6 +569,7 @@ export function bindDispatcherLifecycle(
     if (sessions.has(sessionId)) {
       return { ok: false, reason: "already-active-here" };
     }
+    
     
     
     
@@ -583,6 +623,14 @@ export function bindDispatcherLifecycle(
       
       if (!sessions.has(sessionId)) return null;
       return spawnGenerations.get(sessionId) ?? null;
+    },
+
+    dispatcherOrigin(sessionId: string): DispatcherOrigin | null {
+      
+      
+      
+      if (!sessions.has(sessionId)) return null;
+      return origins.get(sessionId) ?? null;
     },
 
     dispatcherSessionIds(): readonly string[] {
