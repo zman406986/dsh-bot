@@ -86,27 +86,6 @@ export function workerSpawnMaxDepth(
 }
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-export function dispatcherSpawnMaxDepth(parentDelegationDepth: number): number {
-  return parentDelegationDepth + 2;
-}
-
-
 export function createWorkerAgentDef(
   language: WorkerPromptLanguage = "en",
 ): WorkerAgentDef {

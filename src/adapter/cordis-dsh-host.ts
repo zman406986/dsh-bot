@@ -382,10 +382,30 @@ export interface CordisDshHostOptions {
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
   onDispatcherSpawned?: (
     agent: AgentLike,
     sessionId: string,
     generation: number,
+    title?: string,
   ) => void;
   
 
@@ -983,6 +1003,15 @@ type SessionControllerLike = {
 
 
 
+
+
+
+
+
+
+
+
+
 function readSessionController(
   ctx: AdapterContext,
 ): SessionControllerLike | undefined {
@@ -1000,7 +1029,14 @@ function readSessionController(
       
     }
   }
-  return ctx.sessionController;
+  try {
+    return ctx.sessionController;
+  } catch {
+    
+    
+    
+    return undefined;
+  }
 }
 
 
@@ -1176,6 +1212,13 @@ export function createCordisDshHost(
 
   const resumeRequested = new Set<string>();
   
+
+
+
+
+
+
+
 
 
 
@@ -1638,11 +1681,20 @@ export function createCordisDshHost(
 
 
 
-  function activateSpawnedDispatcher(
+
+
+
+
+
+
+
+
+  function activateSummonedDispatcher(
     childAgent: AgentLike,
     sessionId: string,
     generation: number = dispatcherGenerations.get(sessionId) ?? 2,
     flushWake = true,
+    title?: string,
   ): void {
     
     
@@ -1665,7 +1717,7 @@ export function createCordisDshHost(
     }
     dispatcherActivated.add(sessionId);
     try {
-      onDispatcherSpawned(childAgent, sessionId, generation);
+      onDispatcherSpawned(childAgent, sessionId, generation, title);
     } catch (error) {
       try {
         console.warn(
@@ -1797,7 +1849,7 @@ export function createCordisDshHost(
         
         const generation = mark.generation ?? 2;
         dispatcherGenerations.set(sessionId, generation);
-        activateSpawnedDispatcher(childAgent, sessionId, generation);
+        activateSummonedDispatcher(childAgent, sessionId, generation);
       })
       .catch((error) => {
         
@@ -2122,7 +2174,7 @@ export function createCordisDshHost(
     ) {
       
       
-      activateSpawnedDispatcher(child as AgentLike, childSessionId);
+      activateSummonedDispatcher(child as AgentLike, childSessionId);
       return;
     }
     
@@ -2153,6 +2205,30 @@ export function createCordisDshHost(
       
       buildWorkerLocalTools(child.session?.id),
     );
+  });
+
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  const offAgentDisposed = ctx.on("agent/disposed", (payload: never) => {
+    const record = payload as {
+      agent?: { session?: { id?: unknown } };
+    } | null;
+    const sessionId = record?.agent?.session?.id;
+    if (sessionId === undefined || sessionId === null) return;
+    resumedUserDispatchers.delete(String(sessionId));
   });
 
   const host: CordisDshHost = {
@@ -2608,6 +2684,19 @@ export function createCordisDshHost(
       
       
       const summonerCwd = parent.session.header?.cwd;
+      
+      
+      
+      
+      
+      
+      
+      
+      if (typeof summonerCwd !== "string" || summonerCwd === "") {
+        throw new Error(
+          `CordisDshHost: session ${opts.parentSessionId} has no cwd, so a dispatcher summoned from it could never be cold-resumed (the host's cross-session route refuses a session without one). Nothing was created. Start the summoning chat in a directory and summon again.`,
+        );
+      }
       const route = parent.options;
       const agentOptions: AgentOptionsLike | undefined =
         typeof route?.provider === "string" &&
@@ -2642,8 +2731,22 @@ export function createCordisDshHost(
         
         
         
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
         const spawnerGeneration =
-          dispatcherGenerationOf?.(opts.parentSessionId) ?? 1;
+          dispatcherGenerations.get(opts.parentSessionId) ??
+          dispatcherGenerationOf?.(opts.parentSessionId) ??
+          1;
         const childGeneration = spawnerGeneration + 1;
         dispatcherGenerations.set(reservedChildId, childGeneration);
         
@@ -2667,7 +2770,7 @@ export function createCordisDshHost(
         }
         const handle = await create.call(ctx.agents, {
           sessionId: reservedChildId,
-          meta: summonerCwd === undefined ? {} : { cwd: String(summonerCwd) },
+          meta: { cwd: summonerCwd },
           ...(agentOptions === undefined ? {} : { agentOptions }),
           setup: (agentCtx, agent) => {
             
@@ -2681,11 +2784,17 @@ export function createCordisDshHost(
             
             
             
-            activateSpawnedDispatcher(
+            
+            
+            
+            
+            
+            activateSummonedDispatcher(
               agent,
               reservedChildId,
               childGeneration,
               false,
+              opts.title,
             );
           },
           ...(signal === undefined ? {} : { signal }),
@@ -2829,12 +2938,14 @@ export function createCordisDshHost(
       offSubagentEnd();
       offSessionEvent();
       offAgentCreated();
+      offAgentDisposed();
       pendingSpawns.clear();
       reservedDispatcherIds.clear();
       dispatcherActivated.clear();
       dispatcherMarks.clear();
       dispatcherGenerations.clear();
       resumeRequested.clear();
+      resumedUserDispatchers.clear();
       pendingWakeTurns.clear();
       workerSessions.clear();
       parkedWorkerWakes.clear();

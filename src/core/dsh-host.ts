@@ -34,7 +34,6 @@ export interface DshHost {
 
 
 
-
   spawnDispatcher(opts: DispatcherSpawnOptions): Promise<DispatcherSpawnResult>;
   
   interruptWorker(workerId: string): Promise<void>;

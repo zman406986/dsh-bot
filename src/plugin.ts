@@ -56,7 +56,7 @@ import {
   type RacoonsMountHandle,
 } from "./adapter/racoons-mount.js";
 import { clampActivity, clampReport } from "./core/report-clamp.js";
-import { createWorkerLocalToolDefs } from "./core/tools.js";
+import { createWorkerLocalToolDefs, withholdHostSpawnTools } from "./core/tools.js";
 import { createWorkerAgentDef } from "./worker/agent-def.js";
 import { resolveHostPolicyLanguage } from "./adapter/locale-preference.js";
 
@@ -628,26 +628,6 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
 
 
 
-
-
-
-
-  const spawnTitlesInFlight: Array<{ readonly title: string }> = [];
-  
-
-
-
-
-
-
-
-
-
-
-
-
-
-
   const dispatcherClassBySession = new Map<string, DispatcherOrigin>();
   const host: CordisDshHost = createCordisDshHost(ctx, {
     markers,
@@ -715,8 +695,11 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     
     
     
-    onDispatcherSpawned: (agent, sessionId, generation) => {
-      const pending = spawnTitlesInFlight.shift();
+    
+    
+    
+    
+    onDispatcherSpawned: (agent, sessionId, generation, title) => {
       
       
       
@@ -730,7 +713,7 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       lifecycle.activate(agent, {
         generation,
         origin: "spawned",
-        ...(pending === undefined ? {} : { title: pending.title }),
+        ...(title === undefined ? {} : { title }),
       });
     },
     
@@ -902,17 +885,8 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       
       
-      
-      spawnDispatcher: async (opts: DispatcherSpawnOptions) => {
-        const pendingTitle = { title: opts.title };
-        spawnTitlesInFlight.push(pendingTitle);
-        try {
-          return await host.spawnDispatcher(opts);
-        } finally {
-          const index = spawnTitlesInFlight.indexOf(pendingTitle);
-          if (index >= 0) spawnTitlesInFlight.splice(index, 1);
-        }
-      },
+      spawnDispatcher: (opts: DispatcherSpawnOptions) =>
+        host.spawnDispatcher(opts),
       
       language,
       
@@ -929,10 +903,33 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     
     
     const scopedTools = agent?.ctx?.tools;
-    const disposers =
+    const scopedSurface =
       scopedTools !== undefined && typeof scopedTools.register === "function"
-        ? registerDispatcherTools({ ctx: { tools: scopedTools }, ...toolDeps })
+        ? scopedTools
+        : undefined;
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    const withholdDisposer =
+      scopedSurface !== undefined
+        ? withholdHostSpawnTools(scopedSurface, agent)
+        : null;
+    const disposers =
+      scopedSurface !== undefined
+        ? registerDispatcherTools({ ctx: { tools: scopedSurface }, ...toolDeps })
         : registerDispatcherTools({ ctx, ...toolDeps });
+    if (withholdDisposer !== null) disposers.push(withholdDisposer);
     
     
     
@@ -940,12 +937,7 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     
     if (racoonsMount !== null) {
       disposers.push(
-        racoonsMount.recallTools(
-          scopedTools !== undefined && typeof scopedTools.register === "function"
-            ? scopedTools
-            : ctx.tools,
-          sessionId,
-        ),
+        racoonsMount.recallTools(scopedSurface ?? ctx.tools, sessionId),
       );
     }
     sessionToolDisposers.set(sessionId, disposers);

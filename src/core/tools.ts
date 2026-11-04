@@ -681,6 +681,100 @@ export function registerWorkerLocalTools(
 
 
 
+
+
+
+
+
+export const HOST_SPAWN_TOOL_CANDIDATES: readonly string[] = [
+  "subagent",
+  "subagent_fork",
+  "list_subagent_models",
+];
+
+
+
+
+
+export interface DispatcherScopedToolSurface {
+  
+  schemas(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
+  
+
+
+
+  restrict?(filter: {
+    readonly allow?: readonly string[];
+    readonly deny?: readonly string[];
+  }): () => void;
+}
+
+
+
+
+
+
+
+
+
+export function withheldHostSpawnTools(
+  knownToolNames: ReadonlySet<string>,
+): string[] {
+  return HOST_SPAWN_TOOL_CANDIDATES.filter((name) =>
+    knownToolNames.has(name),
+  );
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export function withholdHostSpawnTools(
+  surface: DispatcherScopedToolSurface,
+  scope?: unknown,
+): (() => void) | null {
+  if (typeof surface.restrict !== "function") return null;
+  let known: ReadonlySet<string>;
+  try {
+    known = new Set(surface.schemas(scope).map((schema) => schema.name));
+  } catch {
+    
+    
+    return null;
+  }
+  const deny = withheldHostSpawnTools(known);
+  if (deny.length === 0) return null;
+  return surface.restrict({ deny });
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
 export function createDispatcherTools(
   deps: DispatcherToolDeps,
 ): DispatcherToolDef[] {
@@ -1387,6 +1481,9 @@ export function createDispatcherTools(
   };
 
   
+
+
+
 
 
 
