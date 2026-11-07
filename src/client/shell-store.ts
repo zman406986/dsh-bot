@@ -55,6 +55,7 @@
 
 
 
+
 import type {
   RosterSnapshot,
   RosterSnapshotRecentResult,
@@ -317,6 +318,7 @@ export interface DispatcherShellStore {
 
 
 
+
   applySessionMirror(sessionId: string, value: unknown): void;
   
   markPresenceUnavailable(sessionId: string): void;
@@ -501,9 +503,14 @@ export function createDispatcherShellStore(): DispatcherShellStore {
         return;
       }
       const snapshot = parseRosterSnapshot(value);
+      
+      
+      
+      const mismatch =
+        snapshot !== null && snapshot.dispatcherSessionId !== sessionId;
       applyMirror(
         sessionId,
-        snapshot === null
+        snapshot === null || mismatch
           ? { kind: "unavailable" }
           : { kind: "snapshot", snapshot },
       );
