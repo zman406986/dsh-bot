@@ -185,6 +185,13 @@ export interface ReconcileInput {
 
 
   readonly maxRedrives?: number;
+  
+
+
+
+
+
+  readonly redriveTurn?: boolean;
 }
 
 const DEFAULT_COMPLETED_RETENTION_MS = 60 * 60 * 1000;
@@ -332,6 +339,10 @@ export function reconcileTodos(input: ReconcileInput): ReconcileReport {
     
     
     if (todo.workerId !== null && settledNow.has(todo.workerId)) continue;
+    
+    
+    
+    if (input.redriveTurn === true) continue;
     if (todo.redriveAttempts >= maxRedrives) {
       const escalated = setStatus(todo, "lost", "max-redrives");
       mutations.push({

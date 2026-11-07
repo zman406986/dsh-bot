@@ -1030,6 +1030,9 @@ export function createMultitask(
       wake,
       todos: todoLedger.list(sessionId),
       maxRedrives: options?.maxRedrives ?? MAX_DELIVERY_REDRIVES,
+      
+      
+      redriveTurn: wake.deliveryRedrive === true,
       workers: [...workers.values()]
         .filter((worker) => worker.parentSessionId === sessionId)
         .map((worker) => ({

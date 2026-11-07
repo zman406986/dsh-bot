@@ -78,6 +78,15 @@ export interface WakeEvent {
 
 
   readonly externalJobs?: readonly ExternalJobNotice[];
+  
+
+
+
+
+
+
+
+  readonly deliveryRedrive?: boolean;
 }
 
 export interface EnqueueSettledInput {
@@ -618,11 +627,16 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
     state.pending = [];
     state.pendingExternalJobs = [];
     const source = sourceFor(settledWorkers, externalJobs);
+    
+    
+    
+    const subsumesRedrive = state.pendingRedrive;
     setReady(state, {
       sessionId,
       source,
       settledWorkers,
       externalJobs,
+      ...(subsumesRedrive ? { deliveryRedrive: true } : {}),
     });
     
     
@@ -705,6 +719,8 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
         sessionId,
         source: "timer",
         settledWorkers: [],
+        
+        deliveryRedrive: true,
       });
       state.pendingOwner = "worker-settled";
       notifyReady(sessionId, state);
@@ -743,6 +759,12 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
     state.pendingExternalJobs.unshift(
       ...(state.ready.externalJobs ?? []),
     );
+    
+    
+    
+    if (state.ready.deliveryRedrive === true) {
+      state.pendingRedrive = true;
+    }
     
     
     
@@ -942,6 +964,12 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
         
         
         state.pendingRedrive = !isBackground(state.ready.source);
+        if (isBackground(state.ready.source)) {
+          
+          
+          
+          state.ready = { ...state.ready, deliveryRedrive: true };
+        }
         
         
         
@@ -952,6 +980,8 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
         sessionId,
         source: "timer",
         settledWorkers: [],
+        
+        deliveryRedrive: true,
       });
       state.pendingOwner = "worker-settled";
       notifyReady(sessionId, state);
