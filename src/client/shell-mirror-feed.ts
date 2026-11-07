@@ -96,6 +96,13 @@ export function createShellMirrorFeed(): ShellMirrorFeed {
     readonly value: unknown;
   }[] = [];
   let hasTruth = false;
+  
+
+
+
+
+
+  let publication = 0;
 
   return {
     attach(store) {
@@ -114,8 +121,10 @@ export function createShellMirrorFeed(): ShellMirrorFeed {
       if (mirrors === null) return;
       hasTruth = true;
       lastMirrors = mirrors;
+      const accepted = ++publication;
       for (const store of [...stores]) {
         for (const mirror of mirrors) {
+          if (accepted !== publication) return;
           store.applySessionMirror(mirror.sessionId, mirror.value);
         }
       }
