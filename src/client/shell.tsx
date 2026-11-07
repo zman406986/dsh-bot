@@ -213,13 +213,23 @@ export interface ShellHosts {
 }
 
 
-function defaultCopyToClipboard(text: string): void {
+
+
+
+
+
+
+function containCopy(write: () => void | Promise<void>): void {
   try {
-    void navigator.clipboard?.writeText(text);
+    void Promise.resolve(write()).catch(() => {});
   } catch {
     
-    
   }
+}
+
+
+function defaultCopyToClipboard(text: string): void {
+  containCopy(() => navigator.clipboard?.writeText(text));
 }
 
 
@@ -412,8 +422,10 @@ export function createDispatcherShell(
                     hosts.onSelectSession?.(sessionId);
                   }}
                   onCopyId={(sessionId) => {
-                    void (hosts.copyToClipboard ?? defaultCopyToClipboard)(
-                      sessionId,
+                    containCopy(() =>
+                      (hosts.copyToClipboard ?? defaultCopyToClipboard)(
+                        sessionId,
+                      ),
                     );
                   }}
                 />
