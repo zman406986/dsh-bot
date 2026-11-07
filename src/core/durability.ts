@@ -1,4 +1,4 @@
-import type { WorkerRecord, WorkerStatus } from "./types.js";
+import type { ModelRoute, WorkerRecord, WorkerStatus } from "./types.js";
 import type { TodoExternalOrigin } from "./todo-reconciler.js";
 
 
@@ -150,6 +150,17 @@ export interface DurableDispatcherMark {
 
 
   readonly generation?: number;
+  
+
+
+
+
+
+
+
+
+
+  readonly workerModel?: ModelRoute;
 }
 
 

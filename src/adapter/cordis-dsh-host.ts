@@ -2792,6 +2792,7 @@ export function createCordisDshHost(
     sessionId: string,
     parentSessionId?: string,
     generation?: number,
+    workerModel?: ModelRoute,
   ): Promise<void> {
     
     
@@ -2802,6 +2803,16 @@ export function createCordisDshHost(
     
     if (generation !== undefined) {
       dispatcherGenerations.set(sessionId, generation);
+    }
+    
+    
+    
+    
+    
+    
+    const defaultWorkerModel = usableRoute(workerModel);
+    if (defaultWorkerModel !== undefined) {
+      workerModelDefaults.set(sessionId, defaultWorkerModel);
     }
     const store = markers;
     if (store === undefined || store.writeDispatcherMark === undefined) return;
@@ -2816,6 +2827,9 @@ export function createCordisDshHost(
         sessionId,
         ...(parentSessionId !== undefined ? { parentSessionId } : {}),
         ...(generation !== undefined ? { generation } : {}),
+        ...(defaultWorkerModel !== undefined
+          ? { workerModel: defaultWorkerModel }
+          : {}),
         origin: "top-level",
       } as DurableDispatcherMark);
     } catch (error) {
@@ -3526,6 +3540,16 @@ export function createCordisDshHost(
           
           if (!dispatcherGenerations.has(mark.sessionId)) {
             dispatcherGenerations.set(mark.sessionId, mark.generation ?? 2);
+          }
+          
+          
+          
+          
+          if (!workerModelDefaults.has(mark.sessionId)) {
+            const restoredDefault = usableRoute(mark.workerModel);
+            if (restoredDefault !== undefined) {
+              workerModelDefaults.set(mark.sessionId, restoredDefault);
+            }
           }
         }
       } catch (error) {
@@ -4384,6 +4408,9 @@ export function createCordisDshHost(
             dispatcherId,
             opts.parentSessionId,
             childGeneration,
+            
+            
+            opts.workerModel,
           ),
           `dispatcher mark for ${dispatcherId}`,
         );
@@ -4497,6 +4524,10 @@ export function createCordisDshHost(
         for (const id of phantomIds) {
           dispatcherMarks.delete(id);
           dispatcherGenerations.delete(id);
+          
+          
+          
+          workerModelDefaults.delete(id);
           dispatcherClasses.delete(id);
           dispatcherActivations.delete(id);
           reservedDispatcherIds.delete(id);
