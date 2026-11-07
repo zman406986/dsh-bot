@@ -73,6 +73,15 @@
 
 
 
+
+
+
+
+
+
+
+
+
 import { describeToolview, type ToolviewModel } from "./toolviews.js";
 import { SPAWN_WORKER_TOOL } from "../core/policy/prompts.js";
 import {
@@ -116,6 +125,18 @@ export interface ConversationSourceLike {
 
 export type ConversationItem =
   | { readonly kind: "user"; readonly seq: number; readonly text: string }
+  
+
+
+
+
+  | {
+      readonly kind: "peer";
+      readonly seq: number;
+      readonly text: string;
+      
+      readonly senderSessionId: string | null;
+    }
   | {
       readonly kind: "assistant";
       readonly seq: number;
@@ -193,15 +214,27 @@ function textOfContent(content: unknown): string {
       parts.push(record.text);
     }
   }
-  return parts.join("");
+  
+  return parts.join("\n\n");
 }
 
 
-function toolResultIsError(message: unknown): boolean {
+
+
+
+
+
+function toolResultIsError(
+  message: unknown,
+  data?: Record<string, unknown> | null,
+): boolean {
   const record = asRecord(message);
-  if (record === null || !Array.isArray(record.content)) return false;
-  const first = asRecord(record.content[0]);
-  return first?.isError === true;
+  if (record?.isError === true) return true;
+  const first = Array.isArray(record?.content)
+    ? asRecord((record.content as unknown[])[0])
+    : null;
+  if (first?.isError === true) return true;
+  return data?.error !== undefined && data.error !== null;
 }
 
 
@@ -282,6 +315,12 @@ function sourceKind(source: unknown): string | null {
   return typeof kind === "string" ? kind : null;
 }
 
+
+function sourceSender(source: unknown): string | null {
+  const sender = asRecord(source)?.senderSessionId;
+  return typeof sender === "string" && sender.length > 0 ? sender : null;
+}
+
 type ToolItem = Extract<ConversationItem, { kind: "tool" }>;
 type StreamingItem = Extract<ConversationItem, { kind: "assistant-streaming" }>;
 
@@ -290,9 +329,13 @@ type StreamingItem = Extract<ConversationItem, { kind: "assistant-streaming" }>;
 
 
 
+
+
+
 export function reduceConversationWindow(
-  window: ConversationWindowLike,
+  window: ConversationWindowLike | null | undefined,
 ): ConversationTranscript | null {
+  if (typeof window !== "object" || window === null) return null;
   const entries = window.entries;
   if (!Array.isArray(entries)) return null;
 
@@ -355,12 +398,27 @@ export function reduceConversationWindow(
     switch (event.type) {
       case "user/message": {
         
-        if (data === null || sourceKind(data.source) !== "user") continue;
-        items.push({
-          kind: "user",
-          seq: event.seq,
-          text: textOfContent(data.content),
-        });
+        if (data === null) continue;
+        const kind = sourceKind(data.source);
+        if (kind === "user") {
+          items.push({
+            kind: "user",
+            seq: event.seq,
+            text: textOfContent(data.content),
+          });
+          break;
+        }
+        
+        
+        if (kind === "agent-message" || kind === "relay") {
+          items.push({
+            kind: "peer",
+            seq: event.seq,
+            text: textOfContent(data.content),
+            senderSessionId: sourceSender(data.source),
+          });
+        }
+        
         break;
       }
       case "assistant/message": {
@@ -425,9 +483,7 @@ export function reduceConversationWindow(
                   result: resultRecord,
                 })
               : null,
-          failed:
-            toolResultIsError(data.message) ||
-            (data.error !== undefined && data.error !== null),
+          failed: toolResultIsError(data.message, data),
           settled: true,
         };
         toolCalls.set(callId, { item: updated, args: call.args });
@@ -474,6 +530,12 @@ export interface ConversationStore {
 
   applyWindow(sessionId: string, window: ConversationWindowLike): void;
   
+
+
+
+
+  markWaiting(sessionId: string): void;
+  
   markUnavailable(sessionId: string): void;
   
   stateFor(sessionId: string): ConversationState;
@@ -490,7 +552,15 @@ export function createConversationStore(): ConversationStore {
   function emit(next: Map<string, ConversationState>): void {
     version += 1;
     box = { state: { transcripts: next, version } };
-    for (const listener of [...listeners]) listener();
+    
+    
+    for (const listener of [...listeners]) {
+      try {
+        listener();
+      } catch {
+        
+      }
+    }
   }
 
   return {
@@ -513,6 +583,16 @@ export function createConversationStore(): ConversationStore {
           ? ({ kind: "unavailable" } as const)
           : ({ kind: "ready", transcript } as const),
       );
+      emit(next);
+    },
+    markWaiting(sessionId) {
+      if (typeof sessionId !== "string" || sessionId.length === 0) return;
+      
+      
+      const current = box.state.transcripts.get(sessionId);
+      if (current === undefined || current.kind === "waiting") return;
+      const next = new Map(box.state.transcripts);
+      next.set(sessionId, { kind: "waiting" });
       emit(next);
     },
     markUnavailable(sessionId) {

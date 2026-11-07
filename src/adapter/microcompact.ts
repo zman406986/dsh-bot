@@ -108,6 +108,7 @@ export type MicrocompactSkipReason =
   | "nothing-eligible"
   | "insufficient-saving"
   | "invalid-keep"
+  | "boundary-read-failed"
   | "threw";
 
 
@@ -424,6 +425,22 @@ export async function runMicrocompactPass(
   
   
   
+  
+  let previous: CompactionBoundary | undefined;
+  try {
+    previous = await store.readCompactionBoundary(sessionId);
+  } catch {
+    return declined("boundary-read-failed");
+  }
+  const passSeq =
+    options.nextPassSeq !== undefined
+      ? options.nextPassSeq(previous)
+      : (previous?.passSeq ?? 0) + 1;
+
+  
+  
+  
+  
   const now = options.now ?? Date.now;
   const clearedSeqs: number[] = [];
   const replacementSeqs: number[] = [];
@@ -487,13 +504,6 @@ export async function runMicrocompactPass(
   
   
   
-  const previous = await Promise.resolve(
-    store.readCompactionBoundary(sessionId),
-  ).catch(() => undefined);
-  const passSeq =
-    options.nextPassSeq !== undefined
-      ? options.nextPassSeq(previous)
-      : (previous?.passSeq ?? 0) + 1;
   const boundary: CompactionBoundary = {
     sessionId,
     passSeq,

@@ -49,7 +49,6 @@ export interface ShellFeedRowLike {
 export interface ShellFeedSnapshotLike {
   readonly ids?: readonly string[];
   readonly byId?: Readonly<Record<string, ShellFeedRowLike>>;
-  readonly current?: string;
 }
 
 
@@ -90,6 +89,8 @@ export interface ShellFeedBindingHooks {
 
 
 
+
+
   readonly onOpen?: (sessionId: string) => void;
 }
 
@@ -116,7 +117,12 @@ export function bindShellSessionsFeed(
   hooks: ShellFeedBindingHooks = {},
 ): ShellFeedBinding {
   const sync = (): void => {
-    const snapshot = sessions.list.getSnapshot();
+    let snapshot: ShellFeedSnapshotLike;
+    try {
+      snapshot = sessions.list.getSnapshot();
+    } catch {
+      return; 
+    }
     const ids = snapshot.ids;
     if (!Array.isArray(ids)) return; 
     store.upsertSessions(sessionsFeedInputs(snapshot));
@@ -126,10 +132,13 @@ export function bindShellSessionsFeed(
   };
 
   sync();
-  const disposeFeed =
-    sessions.list.subscribe !== undefined
-      ? sessions.list.subscribe(() => sync())
-      : () => {};
+  
+  
+  let disposeFeed: () => void = () => {};
+  if (typeof sessions.list.subscribe === "function") {
+    const unsubscribe = sessions.list.subscribe(() => sync());
+    if (typeof unsubscribe === "function") disposeFeed = unsubscribe;
+  }
 
   return {
     open(sessionId) {

@@ -31,15 +31,22 @@ export function textBlocks(text: string): ContentBlock[] {
 
 
 
+
+
+
+
+
+
 export function blocksToText(blocks: readonly ContentBlock[] | undefined): string {
-  if (blocks === undefined || blocks.length === 0) return "";
+  if (!Array.isArray(blocks) || blocks.length === 0) return "";
   const parts: string[] = [];
   for (const block of blocks) {
-    if (block.type === "text") {
-      const text = (block as TextBlock).text;
-      if (typeof text === "string" && text.length > 0) {
-        parts.push(text);
-      }
+    if (typeof block !== "object" || block === null) continue;
+    const record = block as { readonly type?: unknown; readonly text?: unknown };
+    if (record.type !== "text") continue;
+    const text = record.text;
+    if (typeof text === "string" && text.length > 0) {
+      parts.push(text);
     }
   }
   return parts.join("\n\n");

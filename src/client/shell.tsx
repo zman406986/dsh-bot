@@ -55,10 +55,18 @@
 
 
 
-import { useSyncExternalStore } from "react";
-import type { ComponentType, JSX } from "react";
+
+
+
+
+
+import { Component, useEffect, useState, useSyncExternalStore } from "react";
+import type { ComponentType, JSX, ReactNode } from "react";
 import type { TranslateFn } from "./overlay.js";
-import { formatTemplate } from "./roster-store.js";
+import {
+  ROSTER_STALE_RECHECK_MS,
+  formatCount,
+} from "./roster-store.js";
 import {
   describeRowPreview,
   describeShellPanes,
@@ -101,14 +109,16 @@ export const SHELL_CSS = `
 .multitask-dispatcher-shell__chip--waiting{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 6px;border-radius:8px;border:1px solid currentColor;color:var(--dsw-alias-state-warn-primary)}
 .multitask-dispatcher-shell__row-preview{display:none;opacity:.6;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .multitask-dispatcher-shell__row:hover .multitask-dispatcher-shell__row-preview,.multitask-dispatcher-shell__row:focus-visible .multitask-dispatcher-shell__row-preview{display:block}
-.multitask-dispatcher-shell__row-copy{display:none;align-self:flex-start;margin:2px 8px 0;padding:0;border:none;background:transparent;color:inherit;font:inherit;font-size:11px;opacity:.55;cursor:pointer;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.multitask-dispatcher-shell__row-copy{position:absolute;width:1px;height:1px;margin:-1px;padding:0;border:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;background:transparent;color:inherit;font:inherit;font-size:11px;cursor:pointer}
 .multitask-dispatcher-shell__row-copy:hover{opacity:.9;text-decoration:underline}
-.multitask-dispatcher-shell__list li:hover .multitask-dispatcher-shell__row-copy,.multitask-dispatcher-shell__row-copy:focus-visible{display:block}
+.multitask-dispatcher-shell__list li:hover .multitask-dispatcher-shell__row-copy,.multitask-dispatcher-shell__list li:focus-within .multitask-dispatcher-shell__row-copy{position:static;width:auto;height:auto;max-width:100%;margin:2px 8px 0;padding:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;clip:auto;clip-path:none;opacity:.55}
+.multitask-dispatcher-shell__list li:hover .multitask-dispatcher-shell__row-copy:hover,.multitask-dispatcher-shell__list li:focus-within .multitask-dispatcher-shell__row-copy:hover{opacity:.9;text-decoration:underline}
 .multitask-dispatcher-shell__main{display:flex;flex-direction:column;min-width:0;min-height:0}
 .multitask-dispatcher-shell__main-header{padding:10px 14px;border-bottom:1px solid var(--dsw-alias-border-l3);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .multitask-dispatcher-shell__conversation-pending{padding:14px;opacity:.6}
 .multitask-dispatcher-shell__noselection{margin:auto;opacity:.6;padding:14px}
 .multitask-dispatcher-shell__right{min-height:0;overflow-y:auto;border-left:1px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-3);padding:10px}
+.multitask-dispatcher-shell__seat-failed{margin:auto;padding:14px;opacity:.7;color:var(--dsw-alias-state-error-primary)}
 `;
 
 
@@ -177,6 +187,8 @@ export interface ShellHosts {
 
 
 
+
+
   readonly onSelectSession?: (sessionId: string) => void;
   
 
@@ -237,6 +249,7 @@ function ShellRow(props: {
         data-dispatcher={row.dispatcher ? "true" : "false"}
         data-selected={row.selected ? "true" : "false"}
         data-presence={dot}
+        aria-current={row.selected ? "true" : undefined}
         onClick={() => onSelect(row.sessionId)}
       >
         <span className={`${SHELL_CLASS}__row-head`}>
@@ -256,23 +269,17 @@ function ShellRow(props: {
             <>
               {presence.working > 0 ? (
                 <span className={`${SHELL_CLASS}__chip--working`}>
-                  {formatTemplate(t("shell.row.working"), {
-                    count: String(presence.working),
-                  })}
+                  {formatCount(t, "shell.row.working", presence.working)}
                 </span>
               ) : null}
               {presence.needsYou > 0 ? (
                 <span className={`${SHELL_CLASS}__chip--needs-you`}>
-                  {formatTemplate(t("shell.row.needs-you"), {
-                    count: String(presence.needsYou),
-                  })}
+                  {formatCount(t, "shell.row.needs-you", presence.needsYou)}
                 </span>
               ) : null}
               {presence.finished > 0 ? (
                 <span className={`${SHELL_CLASS}__chip--finished`}>
-                  {formatTemplate(t("shell.row.finished"), {
-                    count: String(presence.finished),
-                  })}
+                  {formatCount(t, "shell.row.finished", presence.finished)}
                 </span>
               ) : null}
               {row.waiting !== null ? (
@@ -300,7 +307,7 @@ function ShellRow(props: {
           type="button"
           className={`${SHELL_CLASS}__row-copy`}
           data-copy-id={row.sessionId}
-          aria-label={t("shell.row.copy-id")}
+          aria-label={`${t("shell.row.copy-id")}: ${row.sessionId}`}
           title={row.sessionId}
           onClick={() => onCopyId(row.sessionId)}
         >
@@ -316,6 +323,42 @@ function ShellRow(props: {
 
 
 
+
+
+
+
+
+export class ShellSeatBoundary extends Component<
+  { readonly t: TranslateFn; readonly children?: ReactNode },
+  { readonly failed: boolean }
+> {
+  state = { failed: false };
+
+  static getDerivedStateFromError(): { readonly failed: boolean } {
+    return { failed: true };
+  }
+
+  componentDidCatch(): void {
+    
+  }
+
+  render(): ReactNode {
+    if (this.state.failed) {
+      return (
+        <div className={`${SHELL_CLASS}__seat-failed`} role="status">
+          {this.props.t("shell.seat.failed")}
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+
+
+
+
+
 export function createDispatcherShell(
   t: TranslateFn,
   store: DispatcherShellStore,
@@ -323,7 +366,19 @@ export function createDispatcherShell(
 ): () => JSX.Element {
   return () => {
     const box = useSyncExternalStore(store.subscribe, store.getBox);
-    const sidebar = describeShellSidebar(box.state, Date.now());
+    
+    
+    
+    
+    const [clock, setClock] = useState(() => Date.now());
+    useEffect(() => {
+      const handle = setInterval(
+        () => setClock(Date.now()),
+        ROSTER_STALE_RECHECK_MS,
+      );
+      return () => clearInterval(handle);
+    }, []);
+    const sidebar = describeShellSidebar(box.state, clock);
     const panes = describeShellPanes(box.state);
 
     const selectedTitle = (() => {
@@ -374,7 +429,9 @@ export function createDispatcherShell(
               
               
               
-              <hosts.onboarding />
+              <ShellSeatBoundary t={t} key="onboarding">
+                <hosts.onboarding />
+              </ShellSeatBoundary>
             ) : (
               <div className={`${SHELL_CLASS}__noselection`}>
                 {t("shell.noselection")}
@@ -390,19 +447,26 @@ export function createDispatcherShell(
 
 
 }
-              {hosts.conversation ? (
-                <hosts.conversation sessionId={panes.main.sessionId} />
-              ) : (
-                <div className={`${SHELL_CLASS}__conversation-pending`}>
-                  {t("shell.conversation.pending")}
-                </div>
-              )}
+              <ShellSeatBoundary
+                t={t}
+                key={`conversation:${panes.main.sessionId}`}
+              >
+                {hosts.conversation ? (
+                  <hosts.conversation sessionId={panes.main.sessionId} />
+                ) : (
+                  <div className={`${SHELL_CLASS}__conversation-pending`}>
+                    {t("shell.conversation.pending")}
+                  </div>
+                )}
+              </ShellSeatBoundary>
             </>
           )}
         </section>
         <aside className={`${SHELL_CLASS}__right`} data-pane="right">
           {panes.right.kind === "hosted-roster" && hosts.rosterPanel ? (
-            <hosts.rosterPanel sessionId={panes.right.sessionId} />
+            <ShellSeatBoundary t={t} key={`roster:${panes.right.sessionId}`}>
+              <hosts.rosterPanel sessionId={panes.right.sessionId} />
+            </ShellSeatBoundary>
           ) : null}
         </aside>
       </div>

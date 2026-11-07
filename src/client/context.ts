@@ -129,7 +129,18 @@ export type SettingsPathOpLike =
 
 export interface ConfigPageFormLike {
   
+
+
+
+
   readonly state: ConfigFormSnapshotLike;
+  
+
+
+
+
+
+  getSnapshot?(): ConfigFormSnapshotLike;
   
   mutate(
     ops: readonly SettingsPathOpLike[],
@@ -259,18 +270,13 @@ export interface ClientSessionSummaryLike {
 
 
 
+
+
+
 export interface ClientSessionsFeedSnapshotLike {
   readonly ids?: readonly string[];
   readonly byId?: Readonly<Record<string, ClientSessionSummaryLike>>;
-  readonly current?: string;
 }
-
-
-
-
-
-
-
 
 
 
@@ -283,13 +289,52 @@ export interface ClientSessionBindingLike {
   readonly eventSource?: ConversationSourceLike;
 }
 
+
+
+
+
+
+
+export interface ClientSessionReferenceLike {
+  readonly sessionId?: string;
+  
+  readonly binding?: ClientSessionBindingLike;
+  
+  readonly ready?: Promise<unknown>;
+  
+  release?(): void;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 export interface ClientSessionsLike {
   list: {
     getSnapshot(): ClientSessionsFeedSnapshotLike;
     subscribe?(listener: () => void): () => void;
   };
   scope(id: string): ScopedAgentContextLike | undefined;
-  open?(id: string): void;
+  retain?(
+    target: string,
+    options: { readonly source: string },
+  ): ClientSessionReferenceLike;
   binding?(id: string): ClientSessionBindingLike | undefined;
 }
 
@@ -304,6 +349,8 @@ export interface ClientConversationLike {
     for(actx: unknown): { setDraft(text: string): void };
   };
 }
+
+
 
 
 
@@ -333,9 +380,34 @@ export interface ClientRemoteLike {
 
 
 
+
+
+
 export interface ClientContext extends ClientEffectContext {
+  
   slots: SlotsServiceLike;
+  
   locale: LocaleServiceLike;
+  
+
+
+
+
+
+
+  get?(name: string): unknown;
+  
+
+
+
+
+
+
+
+  inject?(
+    deps: readonly string[],
+    callback: (ctx: ClientContext) => unknown,
+  ): unknown;
   remote?: ClientRemoteLike;
   sessions?: ClientSessionsLike;
   conversation?: ClientConversationLike;

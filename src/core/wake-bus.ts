@@ -166,6 +166,18 @@ export interface WakeBus {
 
 
 
+
+
+
+
+
+  cancelTurn(sessionId: string): void;
+  
+
+
+
+
+
   dispose(): void;
   
   drain(sessionId: string): WakeEvent | undefined;
@@ -201,6 +213,23 @@ interface SessionWakeState {
 
 
 
+
+  deliveryFailed: boolean;
+  
+
+
+
+
+
+
+  readyVersion: number;
+  
+  deliveryInFlightVersion: number | null;
+  
+
+
+
+
   pendingRedrive: boolean;
   
 
@@ -225,13 +254,21 @@ export interface WakeBusOptions {
 
 
 
-  onDeliver: (sessionId: string, origin?: AgentMessageWakeOrigin) => void;
+
+
+
+
+
+  onDeliver: (
+    sessionId: string,
+    origin?: AgentMessageWakeOrigin,
+  ) => void | Promise<void>;
   
 
 
 
 
-  onInterrupt?: (sessionId: string) => void;
+  onInterrupt?: (sessionId: string) => void | Promise<void>;
   
   onDrain?: (event: WakeEvent) => void;
   
@@ -258,6 +295,12 @@ export interface WakeBusOptions {
 
   coalesceFailBudget?: number;
   
+
+
+
+
+
+
   onDegraded?: (info: WakeBusDegradedInfo) => void;
 }
 
@@ -340,6 +383,9 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
         normalPeers: [],
         pendingExternalJobs: [],
         ready: null,
+        deliveryFailed: false,
+        readyVersion: 0,
+        deliveryInFlightVersion: null,
         pendingRedrive: false,
         coalescing: null,
       };
@@ -392,20 +438,164 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
 
 
 
-  function runCoalescedDrain(sessionId: string, state: SessionWakeState): void {
-    try {
-      tryFlush(sessionId, state);
-      coalesceFailures = 0;
-    } catch (error) {
-      coalesceFailures += 1;
-      if (degraded) return;
-      if (coalesceFailures >= coalesceFailBudget) {
-        degraded = true;
-        onDegraded?.({
+
+
+
+  function reportDeliveryFailure(error: unknown): void {
+    coalesceFailures += 1;
+    if (degraded) return;
+    if (coalesceFailures >= coalesceFailBudget) {
+      degraded = true;
+      if (onDegraded === undefined) return;
+      try {
+        const result: unknown = onDegraded({
           consecutiveFailures: coalesceFailures,
           lastError: error,
         });
+        if (result !== undefined) {
+          void Promise.resolve(result).catch(() => {
+            
+          });
+        }
+      } catch {
+        
       }
+    }
+  }
+
+  
+
+
+
+
+
+
+
+
+
+
+  function invokeDelivery(
+    run: () => void | Promise<void>,
+    onOutcome?: (ok: boolean) => void,
+  ): void {
+    let result: void | Promise<void>;
+    try {
+      result = run();
+    } catch (error) {
+      reportDeliveryFailure(error);
+      onOutcome?.(false);
+      return;
+    }
+    if (result === undefined) {
+      
+      coalesceFailures = 0;
+      onOutcome?.(true);
+      return;
+    }
+    void Promise.resolve(result).then(
+      () => {
+        coalesceFailures = 0;
+        onOutcome?.(true);
+      },
+      (error: unknown) => {
+        reportDeliveryFailure(error);
+        onOutcome?.(false);
+      },
+    );
+  }
+
+  
+
+
+
+
+
+
+  function invokeInterrupt(sessionId: string): void {
+    if (onInterrupt === undefined) return;
+    let result: void | Promise<void>;
+    try {
+      result = onInterrupt(sessionId);
+    } catch {
+      return;
+    }
+    if (result !== undefined) {
+      void Promise.resolve(result).catch(() => {
+        
+        
+      });
+    }
+  }
+
+  
+
+
+
+
+  function setReady(state: SessionWakeState, wake: WakeEvent | null): void {
+    state.ready = wake;
+    state.readyVersion += 1;
+    state.deliveryFailed = false;
+    state.deliveryInFlightVersion = null;
+  }
+
+  
+
+
+
+
+
+
+  function notifyReady(
+    sessionId: string,
+    state: SessionWakeState,
+    origin?: AgentMessageWakeOrigin,
+  ): void {
+    if (state.ready === null) return;
+    const version = state.readyVersion;
+    if (state.deliveryInFlightVersion === version) return;
+    state.deliveryInFlightVersion = version;
+    state.deliveryFailed = false;
+    invokeDelivery(
+      () => onDeliver(sessionId, origin),
+      (ok) => {
+        if (state.deliveryInFlightVersion === version) {
+          state.deliveryInFlightVersion = null;
+        }
+        if (state.readyVersion !== version || state.ready === null) return;
+        state.deliveryFailed = !ok;
+      },
+    );
+  }
+
+  
+  function retryFailedDelivery(
+    sessionId: string,
+    state: SessionWakeState,
+  ): void {
+    if (!state.deliveryFailed || state.ready === null) return;
+    if (state.ready.source === "user") {
+      
+      state.deliveryFailed = false;
+      return;
+    }
+    notifyReady(sessionId, state, state.ready.messageOrigin);
+  }
+
+  
+
+
+
+
+
+
+  function runCoalescedDrain(sessionId: string, state: SessionWakeState): void {
+    
+    
+    try {
+      tryFlush(sessionId, state);
+    } catch (error) {
+      reportDeliveryFailure(error);
     }
   }
 
@@ -428,17 +618,17 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
     state.pending = [];
     state.pendingExternalJobs = [];
     const source = sourceFor(settledWorkers, externalJobs);
-    state.ready = {
+    setReady(state, {
       sessionId,
       source,
       settledWorkers,
       externalJobs,
-    };
+    });
     
     
     state.pendingRedrive = false;
     state.pendingOwner = ownerForSource(source);
-    onDeliver(sessionId);
+    notifyReady(sessionId, state);
   }
 
   
@@ -491,18 +681,18 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
       const peerMessages = state.priorityPeers;
       state.priorityPeers = [];
       const wake = makePeerWake(sessionId, peerMessages);
-      state.ready = wake;
+      setReady(state, wake);
       state.pendingOwner = "peer";
-      onDeliver(sessionId, wake.messageOrigin);
+      notifyReady(sessionId, state, wake.messageOrigin);
       return;
     }
     if (state.normalPeers.length > 0) {
       const peerMessages = state.normalPeers;
       state.normalPeers = [];
       const wake = makePeerWake(sessionId, peerMessages);
-      state.ready = wake;
+      setReady(state, wake);
       state.pendingOwner = "peer";
-      onDeliver(sessionId, wake.messageOrigin);
+      notifyReady(sessionId, state, wake.messageOrigin);
       return;
     }
     
@@ -511,13 +701,13 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
     if (state.ready !== null) return;
     if (state.pendingRedrive) {
       state.pendingRedrive = false;
-      state.ready = {
+      setReady(state, {
         sessionId,
         source: "timer",
         settledWorkers: [],
-      };
+      });
       state.pendingOwner = "worker-settled";
-      onDeliver(sessionId);
+      notifyReady(sessionId, state);
     }
   }
 
@@ -552,7 +742,10 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
     } else {
       state.pending.unshift(...state.ready.settledWorkers);
     }
-    state.ready = null;
+    
+    
+    
+    setReady(state, null);
   }
 
   
@@ -567,7 +760,7 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
     reclaimReadyNonUser(state);
     const peerMessages = [notice, ...state.priorityPeers];
     state.priorityPeers = [];
-    state.ready = makePeerWake(sessionId, peerMessages);
+    setReady(state, makePeerWake(sessionId, peerMessages));
     state.pendingOwner = "peer";
   }
 
@@ -589,6 +782,10 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
           settledWorkers: [...state.ready.settledWorkers, notice],
           source: "worker-settled",
         };
+        
+        
+        
+        retryFailedDelivery(input.parentSessionId, state);
         return;
       }
       state.pending.push(notice);
@@ -623,8 +820,12 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
       ) {
         if (effectivePriority) {
           becomeReadyPriorityPeer(input.sessionId, state, notice);
-          onInterrupt?.(input.sessionId);
-          onDeliver(input.sessionId, state.ready?.messageOrigin);
+          invokeInterrupt(input.sessionId);
+          notifyReady(
+            input.sessionId,
+            state,
+            state.ready?.messageOrigin,
+          );
         } else {
           state.normalPeers.push(notice);
         }
@@ -644,7 +845,11 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
           becomeReadyPriorityPeer(input.sessionId, state, notice);
           
           
-          onDeliver(input.sessionId, state.ready?.messageOrigin);
+          notifyReady(
+            input.sessionId,
+            state,
+            state.ready?.messageOrigin,
+          );
         } else {
           
           state.normalPeers.push(notice);
@@ -679,6 +884,9 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
               ? state.ready.source
               : "external-event",
         };
+        
+        
+        retryFailedDelivery(input.sessionId, state);
         return;
       }
       state.pendingExternalJobs.push(input.job);
@@ -705,11 +913,11 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
       
       reclaimReadyNonUser(state);
       
-      state.ready = {
+      setReady(state, {
         sessionId,
         source: "user",
         settledWorkers: [],
-      };
+      });
       state.pendingOwner = "user";
     },
 
@@ -733,15 +941,19 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
         
         
         state.pendingRedrive = !isBackground(state.ready.source);
+        
+        
+        
+        retryFailedDelivery(sessionId, state);
         return;
       }
-      state.ready = {
+      setReady(state, {
         sessionId,
         source: "timer",
         settledWorkers: [],
-      };
+      });
       state.pendingOwner = "worker-settled";
-      onDeliver(sessionId);
+      notifyReady(sessionId, state);
     },
 
     noteTurnStarted(sessionId: string, owner?: TurnOwner): void {
@@ -767,7 +979,32 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
       }
       if (state.ready === null) {
         tryFlush(sessionId, state);
+        return;
       }
+      
+      
+      
+      
+      retryFailedDelivery(sessionId, state);
+    },
+
+    cancelTurn(sessionId: string): void {
+      const state = sessions.get(sessionId);
+      
+      
+      if (state === undefined) return;
+      state.busy = false;
+      state.currentTurn = null;
+      state.pendingOwner = null;
+      state.pendingRedrive = false;
+      
+      
+      
+      cancelCoalescedDrain(state);
+      
+      
+      
+      setReady(state, null);
     },
 
     dispose(): void {
@@ -784,7 +1021,9 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
       const state = sessions.get(sessionId);
       if (state === undefined || state.ready === null) return undefined;
       const event = state.ready;
-      state.ready = null;
+      
+      
+      setReady(state, null);
       onDrain?.(event);
       return event;
     },

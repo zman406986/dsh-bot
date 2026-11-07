@@ -5,7 +5,9 @@
 
 
 import {
+  abortedReportBody,
   clampActivity,
+  formatWakeReportBody,
   TOOL_RESULT_SUMMARY_MAX_ROWS,
 } from "./report-clamp.js";
 import type { WorkerLiveness } from "./liveness.js";
@@ -76,7 +78,19 @@ export type CheckWorkersToolResult =
     };
 
 export type SteerWorkerToolResult =
-  | { readonly ok: true; readonly note: string }
+  | {
+      readonly ok: true;
+      readonly note: string;
+      
+
+
+
+
+      readonly worker_id: string;
+      readonly title?: string;
+      
+      readonly dormant?: true;
+    }
   | {
       readonly ok: false;
       readonly reason: "unknown-worker" | "not-running";
@@ -84,19 +98,125 @@ export type SteerWorkerToolResult =
     };
 
 export type StopWorkerToolResult =
-  | { readonly ok: true; readonly note: string }
+  | {
+      readonly ok: true;
+      readonly note: string;
+      
+      readonly worker_id: string;
+      readonly title?: string;
+      
+
+
+
+
+      readonly mode: "stopped" | "released-hold";
+    }
   | {
       readonly ok: false;
-      readonly reason: "already-settled";
+      
+
+
+
+
+
+      readonly reason: "already-settled" | "hold-release-failed";
       readonly detail: string;
     };
 
-export type DeliverResultToolResult = {
-  readonly ok: boolean;
-  readonly delivered: boolean;
-  readonly todo_completed: string | null;
-  readonly detail?: string;
-};
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export type DeliverResultToolResult =
+  | {
+      readonly ok: true;
+      readonly delivered: true;
+      
+      readonly channel: "send" | "reply";
+      readonly todo_completed: string | null;
+      
+      readonly todo_title?: string;
+      
+
+
+
+      readonly attachments_not_sent?: number;
+      readonly detail?: string;
+    }
+  | {
+      readonly ok: false;
+      readonly delivered: false;
+      readonly todo_completed: null;
+      readonly reason?: "unknown-target" | "send-failed";
+      readonly detail?: string;
+    };
+
+
+
+
+
+
+export function formatDeliverResultRecorded(input: {
+  readonly todoId?: string | null;
+  readonly todoTitle?: string | null;
+  readonly attachmentsNotSent?: number;
+}): string {
+  const parts = [
+    "Result recorded — say it in your reply, which is how the user receives it.",
+  ];
+  const todoRef =
+    typeof input.todoTitle === "string" && input.todoTitle.length > 0
+      ? `"${input.todoTitle}"`
+      : typeof input.todoId === "string" && input.todoId.length > 0
+        ? deliverTodoDisplayRef(input.todoId)
+        : null;
+  if (todoRef !== null) {
+    parts.push(`todo ${todoRef} marked done.`);
+  }
+  const attachments = input.attachmentsNotSent ?? 0;
+  if (attachments > 0) {
+    const noun = attachments === 1 ? "attachment path" : "attachment paths";
+    const verb = attachments === 1 ? "was" : "were";
+    parts.push(
+      `${attachments} ${noun} ${verb} not sent — this build has no file channel.`,
+    );
+  }
+  return parts.join(" ");
+}
+
+
+export function deliverTodoDisplayRef(todoId: string): string {
+  const stripped = todoId.replace(/^todo[-_]/i, "");
+  return stripped.length > 0 ? stripped : todoId;
+}
+
+
+
+
+
+
+export function formatDeliverResultUnknownTarget(todoId: string): string {
+  return `No todo entry "${todoId}" in this session — nothing was delivered and nothing was marked completed.`;
+}
+
+
+
+
+
+export function formatUnknownWorkerDetail(workerId: string): string {
+  return `unknown worker: ${workerId}`;
+}
 
 
 
@@ -139,13 +259,15 @@ export type SpawnDispatcherToolResult =
 
 
 
+
+
 export function formatSpawnDispatcherNote(input: {
   title: string;
   dispatcherId: string;
 }): string {
   return [
-    `Summoned "${input.title}" as a peer dispatcher (session ${input.dispatcherId}).`,
-    "It runs with the same dispatcher tools and policy as you, its own workers, its own ledger, and its own inbox, and it works from the prompt it was given — it does not see this conversation.",
+    `Summoned "${input.title}" as a peer dispatcher — a team-leader dispatcher with its own workers, ledger, inbox and user, working from the prompt it was given; it does not see this conversation.`,
+    "It cannot summon further dispatchers.",
     `Message it with message_agent addressed to ${input.dispatcherId}; its answer arrives later as its own message on a fresh turn. It is a dispatcher in its own chat with its own user and answers that user directly; what it sends you answers what you asked.`,
     "Do not wait on it: a dispatcher is not awaitable (await_agent is workers-only). Tell the user what is underway if they need to know, then end the turn or move to other work.",
   ].join(" ");
@@ -166,6 +288,12 @@ export type MessageAgentToolResult =
       
       readonly delivered_as: "steer" | "peer";
       readonly message_id: string;
+      
+
+
+
+
+      readonly dormant?: true;
       
       readonly note: string;
     }
@@ -292,6 +420,26 @@ export type AwaitAgentToolResult =
 
 
 
+
+
+
+function normalizeSettledResult(
+  status: TerminalWorkerStatus,
+  result: string,
+): string {
+  return status === "completed"
+    ? result
+    : formatWakeReportBody(status, result);
+}
+
+
+
+
+
+
+
+
+
 export function formatAwaitNote(
   target: string,
   outcome:
@@ -305,16 +453,33 @@ export function formatAwaitNote(
     | { readonly status: "released"; readonly reason: "user-message" | "stopped" },
 ): string {
   switch (outcome.status) {
-    case "settled":
+    case "settled": {
+      const body = normalizeSettledResult(outcome.workerStatus, outcome.result);
+      
+      
+      
+      
+      if (outcome.workerStatus === "aborted") {
+        if (body === abortedReportBody()) {
+          return [
+            `Worker "${target}" settled: aborted.`,
+            "It was stopped before it produced a report, so there is no result text to read. That is not a successful finish; decide what the user needs to know.",
+          ].join("\n");
+        }
+        return [
+          `Worker "${target}" settled: aborted.`,
+          `Result:\n${body}`,
+          "That report is partial — the worker was stopped before finishing, so it is not a completed deliverable. Decide what the user needs to know.",
+        ].join("\n");
+      }
       return [
         `Worker "${target}" settled: ${outcome.workerStatus}.`,
-        outcome.result.length > 0
-          ? `Result:\n${outcome.result}`
-          : "It produced no report text.",
+        body.length > 0 ? `Result:\n${body}` : "It produced no report text.",
         outcome.workerStatus === "completed"
           ? "Continue from this result."
           : "That is not a successful finish; decide what the user needs to know.",
       ].join("\n");
+    }
     case "still-running":
       return `Worker "${target}" is still running — nothing is lost. Its result will arrive later on its own. Do not wait again in this turn; answer or end the turn.`;
     case "gone":
@@ -346,13 +511,22 @@ export function toAwaitAgentToolResult(
     return { ok: false, reason: outcome.reason, detail };
   }
   switch (outcome.status) {
-    case "settled":
+    case "settled": {
+      
+      
+      
+      
+      
+      const result = normalizeSettledResult(
+        outcome.workerStatus,
+        outcome.result,
+      );
       return {
         ok: true,
         status: "settled",
         target,
         worker_status: outcome.workerStatus,
-        result: outcome.result,
+        result,
         settled_at_ms: outcome.settledAtMs,
         waited_ms: outcome.waitedMs,
         summary: formatAwaitNote(target, {
@@ -361,6 +535,7 @@ export function toAwaitAgentToolResult(
           result: outcome.result,
         }),
       };
+    }
     case "still-running":
     case "gone":
       return {
@@ -518,6 +693,18 @@ export function formatStopUnknownStateNote(
   streamKey: string,
 ): string {
   return `Released the stream held by ${workerId}. That worker was never reachable — its state has been unknown since the restart and nothing was interrupted, so if it survived it is still running. Stream "${streamKey}" can be dispatched onto again, but only do that if you know that worker is gone; otherwise use a new stream key. Any result the old worker produces is dropped, and the user has not been told anything.`;
+}
+
+
+
+
+
+
+
+
+
+export function formatStopHoldReleaseFailedNote(workerId: string): string {
+  return `Could not release the hold — the store did not confirm. ${workerId} still holds its stream key; nothing was released, so retry when the store responds.`;
 }
 
 

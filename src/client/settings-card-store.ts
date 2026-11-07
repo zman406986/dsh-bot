@@ -33,6 +33,13 @@
 
 
 
+
+
+
+
+
+
+
 import { CLIENT_MODULE_ID } from "./wrapper.js";
 import type {
   ConfigFormSnapshotLike,
@@ -229,6 +236,7 @@ function stringFieldSpec(
 
 
 
+
 export const SETTINGS_CARD_FIELDS: readonly SettingsCardFieldSpec[] = [
   booleanFieldSpec(
     "enabled",
@@ -244,6 +252,11 @@ export const SETTINGS_CARD_FIELDS: readonly SettingsCardFieldSpec[] = [
     "inboxEnabled",
     "settings.card.field.inboxEnabled.label",
     "settings.card.field.inboxEnabled.hint",
+  ),
+  booleanFieldSpec(
+    "racoonsEnabled",
+    "settings.card.field.racoonsEnabled.label",
+    "settings.card.field.racoonsEnabled.hint",
   ),
   booleanFieldSpec(
     "racoonsRecordOnly",
@@ -474,10 +487,104 @@ export interface SettingsCardStore {
 
 
 
+
+
   save(): Promise<void>;
 }
 
 const IDLE_VIEW: SettingsCardView = UNAVAILABLE_VIEW;
+
+
+
+
+
+
+
+
+
+
+interface PendingVerification {
+  readonly writes: readonly SettingsCardWrite[];
+  readonly stale: ConfigFormSnapshotLike;
+  readonly drafts: ReadonlyMap<string, string>;
+}
+
+
+const UNAVAILABLE_SNAPSHOT: ConfigFormSnapshotLike = { status: "unavailable" };
+
+
+function asSnapshot(value: unknown): ConfigFormSnapshotLike | undefined {
+  return typeof value === "object" && value !== null
+    ? (value as ConfigFormSnapshotLike)
+    : undefined;
+}
+
+
+
+
+
+
+function readFormState(candidate: ConfigPageFormLike): {
+  readonly snapshot: ConfigFormSnapshotLike;
+  readonly live: boolean;
+} {
+  const reader = (candidate as { getSnapshot?: unknown }).getSnapshot;
+  if (typeof reader === "function") {
+    try {
+      const snapshot = asSnapshot(
+        (reader as () => unknown).call(candidate),
+      );
+      if (snapshot !== undefined) {
+        return { snapshot, live: true };
+      }
+    } catch {
+      
+    }
+  }
+  let state: unknown;
+  try {
+    state = candidate.state;
+  } catch {
+    
+    state = undefined;
+  }
+  return { snapshot: asSnapshot(state) ?? UNAVAILABLE_SNAPSHOT, live: false };
+}
+
+
+
+
+
+
+
+
+function isFreshReadBack(
+  readBack: { readonly snapshot: ConfigFormSnapshotLike; readonly live: boolean },
+  before: ConfigFormSnapshotLike,
+): boolean {
+  const identityFresh = readBack.live || readBack.snapshot !== before;
+  const beforeRevision = before.revision;
+  const nextRevision = readBack.snapshot.revision;
+  const revisionFresh =
+    beforeRevision !== undefined &&
+    nextRevision !== undefined &&
+    nextRevision !== beforeRevision;
+  return identityFresh && revisionFresh;
+}
+
+
+function writeSetMissing(
+  landed: ConfigFormSnapshotLike | undefined,
+  writes: readonly SettingsCardWrite[],
+): boolean {
+  const section = asRecord(landed?.value);
+  return writes.some((write) => {
+    if (write.kind === "set") {
+      return section === null ? false : section[write.field] !== write.value;
+    }
+    return carries(landed?.user, write.field);
+  });
+}
 
 
 export function createSettingsCardStore(): SettingsCardStore {
@@ -486,6 +593,15 @@ export function createSettingsCardStore(): SettingsCardStore {
   let view: SettingsCardView = IDLE_VIEW;
   let saving = false;
   let failed = false;
+  let pending: PendingVerification | null = null;
+  
+
+
+
+
+  let generation = 0;
+  
+  let savingOwner: number | null = null;
   let version = 0;
   let box: SettingsCardBox = {
     view,
@@ -499,20 +615,62 @@ export function createSettingsCardStore(): SettingsCardStore {
   function publish(): void {
     version += 1;
     box = { view, dirty: staged.size > 0, saving, failed, version };
+    
+    
     for (const listener of [...listeners]) {
-      listener();
+      try {
+        listener();
+      } catch {
+        
+      }
+    }
+  }
+
+  
+
+
+
+
+
+  function reconcilePending(): void {
+    if (pending === null || form === null) return;
+    const readBack = readFormState(form);
+    if (!isFreshReadBack(readBack, pending.stale)) return;
+    const held = pending;
+    pending = null;
+    if (writeSetMissing(readBack.snapshot, held.writes)) {
+      failed = true;
+      for (const [field, draft] of held.drafts) staged.set(field, draft);
     }
   }
 
   function read(): void {
     if (form === null) return;
-    const next = describeSettingsCard(form.state, staged);
+    reconcilePending();
+    const next = describeSettingsCard(readFormState(form).snapshot, staged);
     
     
     view =
       next.available && typeof form.mutate !== "function"
         ? { ...next, writable: false }
         : next;
+    publish();
+  }
+
+  
+
+
+
+
+  function unbind(): void {
+    generation += 1;
+    form = null;
+    pending = null;
+    staged.clear();
+    saving = false;
+    savingOwner = null;
+    failed = false;
+    view = UNAVAILABLE_VIEW;
     publish();
   }
 
@@ -527,38 +685,42 @@ export function createSettingsCardStore(): SettingsCardStore {
       };
     },
     attach(next: ConfigPageFormLike | undefined) {
-      form = next ?? null;
-      if (form === null) {
-        view = UNAVAILABLE_VIEW;
-        publish();
+      if (next === undefined) {
+        unbind();
         return;
       }
+      
+      
+      
+      
+      if (form === next) {
+        read();
+        return;
+      }
+      generation += 1;
+      form = next;
       read();
     },
     attachUnavailable() {
-      form = null;
-      view = UNAVAILABLE_VIEW;
-      publish();
+      unbind();
     },
     detach() {
-      form = null;
-      staged.clear();
-      saving = false;
-      failed = false;
-      view = UNAVAILABLE_VIEW;
-      publish();
+      unbind();
     },
     edit(field: string, text: string) {
+      pending = null; 
       staged.set(field, text);
       failed = false;
       read();
     },
     reset(field: string) {
+      pending = null;
       staged.set(field, "");
       failed = false;
       read();
     },
     discard() {
+      pending = null;
       staged.clear();
       failed = false;
       read();
@@ -572,21 +734,29 @@ export function createSettingsCardStore(): SettingsCardStore {
       if (plan.kind === "invalid") return Promise.resolve();
       if (plan.writes.length === 0) return Promise.resolve();
       const writes = plan.writes;
-      const revision = bound.state.revision;
+      const before = readFormState(bound).snapshot;
+      const revision = before.revision;
+      const drafts = new Map(staged);
       const ops: SettingsPathOpLike[] = writes.map((write) =>
         write.kind === "set"
           ? { op: "set", path: [write.field], value: write.value }
           : { op: "unset", path: [write.field] },
       );
+      const token = generation;
 
       saving = true;
+      savingOwner = token;
       failed = false;
+      pending = null;
       publish();
       return (async () => {
         try {
           
           
           const accepted = await bound.mutate(ops, revision);
+          
+          
+          if (token !== generation || form !== bound) return;
           if (!accepted) {
             failed = true;
             return;
@@ -595,26 +765,38 @@ export function createSettingsCardStore(): SettingsCardStore {
           
           
           
-          const landed = form === null ? null : form.state;
-          const section = asRecord(landed?.value);
-          const mismatch = writes.some((write) => {
-            if (write.kind === "set") {
-              return section === null
-                ? false
-                : section[write.field] !== write.value;
-            }
-            return carries(landed?.user, write.field);
-          });
-          if (mismatch) {
-            failed = true;
-          } else {
+          
+          
+          
+          failed = false;
+          const readBack = readFormState(bound);
+          const fresh = isFreshReadBack(readBack, before);
+          if (!fresh) {
             staged.clear();
+            pending = { writes, stale: before, drafts };
+            return;
           }
+          
+          
+          if (writeSetMissing(readBack.snapshot, writes)) {
+            failed = true;
+            return;
+          }
+          staged.clear();
         } catch {
-          failed = true;
+          if (token === generation && form === bound) failed = true;
         } finally {
-          saving = false;
-          read();
+          if (token === generation) {
+            saving = false;
+            savingOwner = null;
+            read();
+          } else if (savingOwner === token) {
+            
+            
+            saving = false;
+            savingOwner = null;
+            publish();
+          }
         }
       })();
     },

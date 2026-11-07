@@ -56,6 +56,28 @@ import {
   type RosterSnapshotWorker,
 } from "../core/roster-snapshot.js";
 import { isTerminalStatus, type WorkerStatus } from "../core/types.js";
+import {
+  formatDuration,
+  shortRef,
+  statusWordKey,
+} from "./status-format.js";
+
+
+
+
+
+
+export {
+  FACT_SEPARATOR,
+  displaySubject,
+  formatCount,
+  formatDuration,
+  formatFacts,
+  formatTemplate,
+  shortRef,
+  statusWord,
+  statusWordKey,
+} from "./status-format.js";
 
 
 export const ROSTER_STALE_RECHECK_MS = 10_000;
@@ -188,6 +210,13 @@ export interface RosterRowView {
   
   readonly statusLabel: string;
   
+
+
+
+  readonly statusWordKey: string;
+  
+  readonly shortRef: string;
+  
   readonly visual: RosterStatusVisual;
   
   readonly todoId: string | null;
@@ -271,6 +300,7 @@ export function rosterViewCopyKey(view: RosterPanelView): string | null {
 
 
 
+
 export function rosterStatusLabel(status: WorkerStatus): string {
   return status;
 }
@@ -308,30 +338,7 @@ export function rosterStatusVisual(status: WorkerStatus): RosterStatusVisual {
 
 
 
-export function formatTemplate(
-  template: string,
-  values: Readonly<Record<string, string>>,
-): string {
-  return template.replace(/\{([a-z]+)\}/g, (match, key: string) =>
-    key in values ? (values[key] as string) : match,
-  );
-}
-
-
-
-
-
-export function formatRosterElapsed(ms: number): string {
-  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
-  const days = Math.floor(totalSeconds / 86_400);
-  const hours = Math.floor((totalSeconds % 86_400) / 3_600);
-  const minutes = Math.floor((totalSeconds % 3_600) / 60);
-  const seconds = totalSeconds % 60;
-  if (days > 0) return `${days}d ${hours}h`;
-  if (hours > 0) return `${hours}h ${minutes}m`;
-  if (minutes > 0) return `${minutes}m ${seconds}s`;
-  return `${seconds}s`;
-}
+export const formatRosterElapsed = formatDuration;
 
 
 
@@ -353,7 +360,9 @@ export function rosterGenericTitle(
   kind: RosterSnapshotWorker["kind"],
   workerId: string,
 ): string {
-  return `${rosterKindLabel(kind)} ${workerId}`;
+  const label = rosterKindLabel(kind);
+  const ref = shortRef(workerId, label);
+  return ref === label || ref.startsWith(`${label} `) ? ref : `${label} ${ref}`;
 }
 
 
@@ -418,6 +427,8 @@ export function describeRosterPanel(
           : rosterGenericTitle(worker.kind, worker.workerId),
       kindLabel: rosterKindLabel(worker.kind),
       statusLabel: rosterStatusLabel(worker.status),
+      statusWordKey: statusWordKey(worker.status) ?? "status.working",
+      shortRef: shortRef(worker.workerId, rosterKindLabel(worker.kind)),
       visual: rosterStatusVisual(worker.status),
       todoId: worker.todoId,
       marker: landed ? { kind: "landed" } : null,

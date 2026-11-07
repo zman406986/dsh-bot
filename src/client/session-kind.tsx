@@ -78,6 +78,17 @@
 
 
 
+
+
+
+
+
+
+
+
+
+
+
 import type { JSX } from "react";
 import { LOCALE_NAMESPACE, type TranslateFn } from "./overlay.js";
 
@@ -85,7 +96,14 @@ import { LOCALE_NAMESPACE, type TranslateFn } from "./overlay.js";
 
 
 
-export const SIDEBAR_LEADING_SLOT = "sidebar.session.row.leading";
+
+
+
+
+
+export const SIDEBAR_TRAILING_SLOT = "sidebar.session.row.trailing";
+
+
 
 
 
@@ -105,7 +123,6 @@ export const DISPATCHER_GLYPH_ENTRY_ID = "multitask-dispatcher-kind";
 
 
 export const WORKER_GLYPH = "↳";
-
 
 
 
@@ -409,9 +426,12 @@ export interface SessionKindGlyphRegistrationOptions {
 
 
 
+
+
+
 export function dispatcherGlyphRegistration(): SessionKindGlyphRegistrationOptions {
   return {
-    name: SIDEBAR_LEADING_SLOT,
+    name: SIDEBAR_TRAILING_SLOT,
     id: DISPATCHER_GLYPH_ENTRY_ID,
     order: DISPATCHER_GLYPH_ORDER,
     locale: LOCALE_NAMESPACE,
@@ -473,7 +493,6 @@ function SessionKindMark(props: {
       data-session-kind={props.kind}
       role="img"
       aria-label={label}
-      title={label}
     >
       {drawn}
     </span>
@@ -533,6 +552,7 @@ export function createSessionKindGlyph(
   const accepts = (resolved: SessionKind): boolean => resolved === kind;
   return createKindGlyph(t, resolveSessionKind, accepts);
 }
+
 
 
 

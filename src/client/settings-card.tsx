@@ -146,6 +146,14 @@ function FieldControl(props: {
 }): JSX.Element {
   const { t, box, disabled, onEdit, onReset } = props;
   const id = `${CARD_CLASS}-field-${box.field}`;
+  
+
+
+
+
+
+
+  const hintId = `${id}-hint`;
   const inputRef = useRef<HTMLInputElement>(null);
 
   
@@ -187,6 +195,8 @@ function FieldControl(props: {
             className={`${CARD_CLASS}__checkbox`}
             checked={box.checked === true}
             disabled={disabled}
+            aria-describedby={hintId}
+            aria-invalid={box.invalid ? "true" : undefined}
             onChange={(event) => onEdit(event.target.checked ? "true" : "false")}
           />
         ) : box.kind === "string" ? (
@@ -196,6 +206,8 @@ function FieldControl(props: {
             className={`${CARD_CLASS}__input`}
             value={box.text}
             disabled={disabled}
+            aria-describedby={hintId}
+            aria-invalid={box.invalid ? "true" : undefined}
             onChange={(event) => onEdit(event.target.value)}
           />
         ) : (
@@ -206,14 +218,18 @@ function FieldControl(props: {
             className={`${CARD_CLASS}__input`}
             value={box.text}
             disabled={disabled}
+            aria-describedby={hintId}
+            aria-invalid={box.invalid ? "true" : undefined}
             onChange={(event) => onEdit(event.target.value)}
           />
         )}
       </div>
       {
 
+
 }
       <p
+        id={hintId}
         className={`${CARD_CLASS}__hint`}
         data-invalid={box.invalid ? "true" : "false"}
       >
@@ -222,6 +238,11 @@ function FieldControl(props: {
     </div>
   );
 }
+
+
+
+
+
 
 
 
@@ -242,10 +263,22 @@ export function createPluginSettingsCard(
     const [open, setOpen] = useState(false);
     const { view } = box;
     const form = props.form;
+    const isPage = props.view === "page";
 
+    
+    
     useEffect(() => {
+      if (!isPage) return;
       store.attach(form);
-    }, [store, form?.state]);
+    }, [store, isPage, form?.state]);
+
+    
+    
+    
+    useEffect(() => {
+      if (!isPage) return;
+      return () => store.detach();
+    }, [store, isPage]);
 
     if (props.view === "summary") {
       return <>{t(SETTINGS_CARD_DESCRIPTION_KEY)}</>;
@@ -260,7 +293,7 @@ export function createPluginSettingsCard(
           type="button"
           className={`${CARD_CLASS}__header`}
           aria-expanded={open}
-          aria-label={`${t(open ? SETTINGS_CARD_COLLAPSE_KEY : SETTINGS_CARD_EXPAND_KEY)}: ${t(SETTINGS_CARD_TITLE_KEY)}`}
+          aria-label={`${t(open ? SETTINGS_CARD_COLLAPSE_KEY : SETTINGS_CARD_EXPAND_KEY)}: ${t(SETTINGS_CARD_TITLE_KEY)}${box.dirty ? ` — ${t(SETTINGS_CARD_UNSAVED_KEY)}` : ""}`}
           onClick={() => setOpen(!open)}
         >
           <span className={`${CARD_CLASS}__head-text`}>

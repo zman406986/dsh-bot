@@ -90,6 +90,8 @@ export type CommandSendResult =
   
   | { readonly kind: "unresolved" }
   
+  | { readonly kind: "failed" }
+  
   | { readonly kind: "no-channel" };
 
 
@@ -196,6 +198,22 @@ export function scopedConversation(
 
 
 
+function scopedConversationFor(
+  sessions: ClientSessionsLike,
+  sessionId: string,
+): ScopedConversationLike | undefined {
+  try {
+    return scopedConversation(sessions.scope(sessionId));
+  } catch {
+    return undefined;
+  }
+}
+
+
+
+
+
+
 
 export function bindCommandTransport(sources: TransportSources): CommandTransport {
   return {
@@ -221,6 +239,14 @@ export function bindCommandTransport(sources: TransportSources): CommandTranspor
       const result = await remote.commands.execute(sessionId, line, []);
       
       
+      
+      
+      if (typeof result === "object" && result !== null) {
+        const reply = result as { readonly ok?: unknown; readonly value?: unknown };
+        if (reply.ok === false) return { kind: "failed" };
+        if (reply.value === undefined) return { kind: "unresolved" };
+        return { kind: "executed" };
+      }
       return result === undefined
         ? { kind: "unresolved" }
         : { kind: "executed" };
@@ -228,7 +254,7 @@ export function bindCommandTransport(sources: TransportSources): CommandTranspor
     async sendPrompt(sessionId, text) {
       const sessions = sources.sessions();
       if (sessions === undefined) return { kind: "no-channel" };
-      const sink = scopedConversation(sessions.scope(sessionId));
+      const sink = scopedConversationFor(sessions, sessionId);
       if (sink === undefined || typeof sink.send !== "function") {
         return { kind: "no-channel" };
       }
@@ -259,9 +285,16 @@ export const ROSTER_STEER_COPY_FALLBACK_KEY = "roster.steer.copy-fallback";
 
 
 
+
+
+
+
+
 export interface SteerPrefillSources {
   sessions(): ClientSessionsLike | undefined;
   conversation(): ClientConversationLike | undefined;
+  
+  currentSessionId?(): string | undefined;
 }
 
 
@@ -282,11 +315,16 @@ export function tryPrefillSteer(
   if (sessions === undefined || conversation === undefined) {
     return { kind: "unavailable" };
   }
-  const sessionId = sessions.list.getSnapshot().current;
-  if (sessionId === undefined) return { kind: "unavailable" };
-  const actx = sessions.scope(sessionId);
-  if (actx == null) return { kind: "unavailable" };
+  const sessionId = sources.currentSessionId?.();
+  if (typeof sessionId !== "string" || sessionId.length === 0) {
+    return { kind: "unavailable" };
+  }
   try {
+    
+    
+    
+    const actx = sessions.scope(sessionId);
+    if (actx == null) return { kind: "unavailable" };
     conversation.input.for(actx).setDraft(steerCommandPrefill(workerId));
     return { kind: "prefilled" };
   } catch {

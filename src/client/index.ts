@@ -56,9 +56,18 @@
 
 
 
+
+
+
+
 import { createElement } from "react";
 import type { JSX } from "react";
-import type { ClientContext } from "./context.js";
+import type {
+  ClientContext,
+  ClientConversationLike,
+  ClientRemoteLike,
+  ClientSessionsLike,
+} from "./context.js";
 import {
   LOCALE_NAMESPACE,
   localeDictionary,
@@ -131,15 +140,14 @@ import {
 
 
 
-export const inject: readonly string[] = [
-  "slots",
-  "locale",
-  "sessions",
-  "remote",
-  "conversation",
-  "remote.commands",
-  "configForms",
-];
+
+
+
+
+
+
+
+export const inject: readonly string[] = ["slots", "locale"];
 
 
 
@@ -296,6 +304,11 @@ export function applyClientModule(
   
   
   
+  
+  
+  
+  
+  
   ctx.slots.inject(
     dispatcherGlyphRegistration().name,
     () => {
@@ -363,6 +376,9 @@ export function applyClientModule(
 
 
 
+
+
+
 export interface ShellPageMount {
   readonly store: DispatcherShellStore;
   
@@ -394,6 +410,37 @@ export interface ShellMirrorFeedWiring {
   readonly mirrorsFeed?: ShellMirrorFeed;
 }
 
+
+
+
+
+
+
+
+
+
+
+export function resolveShellService<T>(
+  ctx: ClientContext,
+  name: string,
+): T | undefined {
+  const get = (ctx as { get?: unknown }).get;
+  if (typeof get === "function") {
+    try {
+      const value = (get as (name: string) => unknown).call(ctx, name);
+      if (value !== undefined) return value as T;
+    } catch {
+      
+    }
+  }
+  try {
+    const value = (ctx as unknown as Record<string, unknown>)[name];
+    return value === undefined ? undefined : (value as T);
+  } catch {
+    return undefined;
+  }
+}
+
 export function mountShellPage(
   ctx: ClientContext,
   wiring?: ShellOnboardingWiring & ShellMirrorFeedWiring,
@@ -405,6 +452,56 @@ export function mountShellPage(
   const seat = createRosterStore();
   const conversation = createConversationStore();
   let binding: ShellFeedBinding | undefined;
+
+  
+
+
+
+
+
+  const bindSessionFeeds = (sessions: ClientSessionsLike): (() => void) => {
+    const shellFeed = bindShellSessionsFeed(store, sessions);
+    binding = shellFeed;
+    const conversationFeed = bindConversationFeed(
+      conversation,
+      sessions,
+      store,
+    );
+    return () => {
+      conversationFeed.dispose();
+      shellFeed.dispose();
+      if (binding === shellFeed) binding = undefined;
+    };
+  };
+
+  
+  
+  
+  
+  const sessionsOf = (): ClientSessionsLike | undefined =>
+    resolveShellService<ClientSessionsLike>(ctx, "sessions");
+  const conversationServiceOf = (): ClientConversationLike | undefined =>
+    resolveShellService<ClientConversationLike>(ctx, "conversation");
+  
+
+
+
+
+
+  const remoteOf = (): ClientRemoteLike | undefined => {
+    const commands = resolveShellService<ClientRemoteLike["commands"]>(
+      ctx,
+      "remote.commands",
+    );
+    if (
+      commands !== undefined &&
+      commands !== null &&
+      typeof commands.execute === "function"
+    ) {
+      return { commands };
+    }
+    return resolveShellService<ClientRemoteLike>(ctx, "remote");
+  };
 
   
   
@@ -426,34 +523,72 @@ export function mountShellPage(
   
   
   
-  ctx.effect(() => {
-    if (ctx.sessions === undefined) return () => {};
-    const bound = bindShellSessionsFeed(store, ctx.sessions, {
-      onOpen: (sessionId) => ctx.sessions?.open?.(sessionId),
-    });
-    binding = bound;
-    return bound.dispose;
-  }, "multitask-dispatcher: shell sessions feed binding");
+  
+  
+  
+  
+  
+  
+  
+  
+  const watchSessions = (): boolean => {
+    const inject = ctx.inject;
+    if (typeof inject !== "function") return false;
+    try {
+      ctx.effect(() => {
+        const fiber = inject.call(ctx, ["sessions"], (injected) => {
+          const sessions = resolveShellService<ClientSessionsLike>(
+            injected,
+            "sessions",
+          );
+          if (sessions === undefined) return () => {};
+          return bindSessionFeeds(sessions);
+        }) as { dispose?: unknown } | undefined;
+        return () => {
+          const dispose = fiber?.dispose;
+          if (typeof dispose === "function") void dispose.call(fiber);
+        };
+      }, "multitask-dispatcher: shell sessions dependency");
+      return true;
+    } catch {
+      return false; 
+    }
+  };
 
-  
-  
-  
-  
-  
-  
-  ctx.effect(() => {
-    if (ctx.sessions === undefined) return () => {};
-    const bound = bindConversationFeed(conversation, ctx.sessions, store);
-    return bound.dispose;
-  }, "multitask-dispatcher: shell conversation window binding");
+  if (!watchSessions()) {
+    ctx.effect(() => {
+      let disposeFeeds: (() => void) | undefined;
+      
+      
+      let bindingNow = false;
+      const bindIfReady = (): void => {
+        if (disposeFeeds !== undefined || bindingNow) return;
+        const sessions = sessionsOf();
+        if (sessions === undefined) return;
+        bindingNow = true;
+        try {
+          disposeFeeds = bindSessionFeeds(sessions);
+        } finally {
+          bindingNow = false;
+        }
+      };
+      bindIfReady();
+      const unsubscribe = store.subscribe(bindIfReady);
+      return () => {
+        unsubscribe();
+        disposeFeeds?.();
+        disposeFeeds = undefined;
+      };
+    }, "multitask-dispatcher: shell sessions feed binding");
+  }
 
   
   
   
   
   const sendTransport = bindCommandTransport({
-    remote: () => ctx.remote,
-    sessions: () => ctx.sessions,
+    remote: remoteOf,
+    sessions: sessionsOf,
   });
 
   
@@ -472,17 +607,24 @@ export function mountShellPage(
           return { kind: "failed" };
         }
       },
-      onLoadOlder: (sessionId) => requestOlder(ctx.sessions, sessionId),
+      onLoadOlder: (sessionId) => requestOlder(sessionsOf(), sessionId),
     },
   );
 
   
   
+  
+  
+  const currentSessionId = (): string | undefined => {
+    const selection = store.getBox().state.selection;
+    return selection.kind === "session" ? selection.sessionId : undefined;
+  };
   const onRowSteer = (workerId: string): SteerPrefillOutcome =>
     tryPrefillSteer(
       {
-        sessions: () => ctx.sessions,
-        conversation: () => ctx.conversation,
+        sessions: sessionsOf,
+        conversation: conversationServiceOf,
+        currentSessionId,
       },
       workerId,
     );

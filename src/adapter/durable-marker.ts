@@ -163,6 +163,15 @@ export interface InboxJobCheckpoint {
 
 
 
+const WORKER_STATUSES: readonly string[] = [
+  "spawned",
+  "running",
+  "steering",
+  "completed",
+  "error",
+  "aborted",
+];
+
 function parseWorkerMarker(value: unknown): DurableWorkerMarker {
   if (typeof value !== "object" || value === null) {
     throw new Error("worker marker must be an object");
@@ -180,14 +189,49 @@ function parseWorkerMarker(value: unknown): DurableWorkerMarker {
   if (typeof m.title !== "string") {
     throw new Error("worker marker.title must be a string");
   }
-  if (typeof m.status !== "string") {
-    throw new Error("worker marker.status must be a string");
+  
+  
+  
+  if (typeof m.status !== "string" || !WORKER_STATUSES.includes(m.status)) {
+    throw new Error("worker marker.status must be a known worker status");
   }
   if (m.transcriptRef !== null && typeof m.transcriptRef !== "string") {
     throw new Error("worker marker.transcriptRef must be string or null");
   }
   if (m.todoId !== null && typeof m.todoId !== "string") {
     throw new Error("worker marker.todoId must be string or null");
+  }
+  
+  
+  if (
+    m.redriveAttempts !== undefined &&
+    (typeof m.redriveAttempts !== "number" ||
+      !Number.isFinite(m.redriveAttempts))
+  ) {
+    throw new Error("worker marker.redriveAttempts must be a finite number");
+  }
+  
+  
+  
+  if (m.external !== undefined) {
+    const external = m.external;
+    if (typeof external !== "object" || external === null) {
+      throw new Error("worker marker.external must be an object");
+    }
+    const e = external as Record<string, unknown>;
+    if (e.kind !== "inbox") {
+      throw new Error("worker marker.external.kind must be 'inbox'");
+    }
+    if (typeof e.jobId !== "string" || e.jobId.length === 0) {
+      throw new Error(
+        "worker marker.external.jobId must be a non-empty string",
+      );
+    }
+    if (typeof e.jobDir !== "string" || e.jobDir.length === 0) {
+      throw new Error(
+        "worker marker.external.jobDir must be a non-empty string",
+      );
+    }
   }
   if (typeof m.startedAtMs !== "number") {
     throw new Error("worker marker.startedAtMs must be a number");
@@ -305,6 +349,25 @@ function parseCompactionBoundary(value: unknown): CompactionBoundary {
       throw new Error(`compaction boundary.${field} must be a number array`);
     }
   }
+  
+  
+  
+  
+  const clearedSeqs = b.clearedSeqs as readonly number[];
+  const replacementSeqs = b.replacementSeqs as readonly number[];
+  if (clearedSeqs.length !== replacementSeqs.length) {
+    throw new Error(
+      "compaction boundary.clearedSeqs and replacementSeqs must have equal length",
+    );
+  }
+  if (replacementSeqs.length === 0) {
+    throw new Error("compaction boundary.replacementSeqs must not be empty");
+  }
+  if (b.boundarySeq !== replacementSeqs[replacementSeqs.length - 1]) {
+    throw new Error(
+      "compaction boundary.boundarySeq must be the last replacement seq",
+    );
+  }
   return value as CompactionBoundary;
 }
 
@@ -392,6 +455,25 @@ export function markerDomainSpec(): unknown {
     
     layout: "per-record",
     compatibleVersions: DOMAIN_LEGACY_VERSIONS,
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    invalidRecords: "backup-and-skip",
     tables: {
       [MARKER_TABLE_NAME]: {
         valueSchema: markerValueSchema,
@@ -438,6 +520,16 @@ export interface StorageDomainDurability
 
 
 
+const DOMAIN_OPEN_RETRY_BASE_MS = 100;
+const DOMAIN_OPEN_RETRY_MAX_MS = 30_000;
+
+
+
+
+
+
+
+
 
 
 
@@ -454,18 +546,91 @@ export function createStorageDomainDurability(
 
   let openedDomain: DomainLike | null = null;
   let disposed = false;
+  
+
+
+
+
+
+
+  let openFailures = 0;
+  let retryOpenAtMs = 0;
+  let lastOpenError: unknown = null;
+  
+  let inFlight = 0;
+  let idleWaiters: Array<() => void> = [];
+  let disposePromise: Promise<void> | null = null;
+
+  function finishOperation(): void {
+    inFlight -= 1;
+    if (inFlight > 0) return;
+    const waiters = idleWaiters;
+    idleWaiters = [];
+    for (const resolve of waiters) resolve();
+  }
+
+  async function trackOperation<T>(operation: () => Promise<T>): Promise<T> {
+    inFlight += 1;
+    try {
+      return await operation();
+    } finally {
+      finishOperation();
+    }
+  }
+
+  function whenIdle(): Promise<void> {
+    if (inFlight === 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      idleWaiters.push(resolve);
+    });
+  }
+
+  function openDomain(): Promise<DomainLike> {
+    
+    
+    const attempt = Promise.resolve()
+      .then(() => storageDomain.open(markerDomainSpec()))
+      .then(
+        (domain) => {
+          openedDomain = domain;
+          openFailures = 0;
+          retryOpenAtMs = 0;
+          lastOpenError = null;
+          return domain;
+        },
+        (error: unknown) => {
+          openFailures += 1;
+          const backoffMs = Math.min(
+            DOMAIN_OPEN_RETRY_BASE_MS * 2 ** Math.min(openFailures - 1, 20),
+            DOMAIN_OPEN_RETRY_MAX_MS,
+          );
+          retryOpenAtMs = Date.now() + backoffMs;
+          lastOpenError = error;
+          
+          
+          domainPromise = null;
+          throw error;
+        },
+      );
+    domainPromise = attempt;
+    return attempt;
+  }
 
   function ensureDomain(): Promise<DomainLike> {
     if (disposed) {
       return Promise.reject(new Error("marker store disposed"));
     }
-    if (domainPromise === null) {
-      domainPromise = storageDomain.open(markerDomainSpec()).then((domain) => {
-        openedDomain = domain;
-        return domain;
-      });
+    if (domainPromise !== null) return domainPromise;
+    if (openFailures > 0 && Date.now() < retryOpenAtMs) {
+      
+      
+      return Promise.reject(
+        lastOpenError instanceof Error
+          ? lastOpenError
+          : new Error("marker store open failed; retry is backing off"),
+      );
     }
-    return domainPromise;
+    return openDomain();
   }
 
   function ensureTable(): Promise<KvTableLike<DurableWorkerMarker>> {
@@ -515,22 +680,28 @@ export function createStorageDomainDurability(
 
   const inbox: InboxCheckpointStore = {
     async record(entry: InboxJobCheckpoint): Promise<void> {
-      const table = await ensureInboxTable();
-      await table.put(entry.jobId, entry);
+      return trackOperation(async () => {
+        const table = await ensureInboxTable();
+        await table.put(entry.jobId, entry);
+      });
     },
 
     async get(jobId: string): Promise<InboxJobCheckpoint | undefined> {
-      const table = await ensureInboxTable();
-      return table.get(jobId);
+      return trackOperation(async () => {
+        const table = await ensureInboxTable();
+        return table.get(jobId);
+      });
     },
 
     async list(): Promise<readonly InboxJobCheckpoint[]> {
-      const table = await ensureInboxTable();
-      const out: InboxJobCheckpoint[] = [];
-      for (const [, entry] of table.entries()) {
-        out.push(entry);
-      }
-      return out;
+      return trackOperation(async () => {
+        const table = await ensureInboxTable();
+        const out: InboxJobCheckpoint[] = [];
+        for (const [, entry] of table.entries()) {
+          out.push(entry);
+        }
+        return out;
+      });
     },
   };
 
@@ -538,26 +709,32 @@ export function createStorageDomainDurability(
     inbox,
 
     async writeWorkerMarker(marker: DurableWorkerMarker): Promise<void> {
-      const table = await ensureTable();
-      await table.put(marker.workerId, marker);
+      return trackOperation(async () => {
+        const table = await ensureTable();
+        await table.put(marker.workerId, marker);
+      });
     },
 
     async readWorkerMarkers(
       parentSessionId: string,
     ): Promise<readonly DurableWorkerMarker[]> {
-      const table = await ensureTable();
-      const out: DurableWorkerMarker[] = [];
-      for (const [, marker] of table.entries()) {
-        if (marker.parentSessionId === parentSessionId) {
-          out.push(marker);
+      return trackOperation(async () => {
+        const table = await ensureTable();
+        const out: DurableWorkerMarker[] = [];
+        for (const [, marker] of table.entries()) {
+          if (marker.parentSessionId === parentSessionId) {
+            out.push(marker);
+          }
         }
-      }
-      return out;
+        return out;
+      });
     },
 
     async deleteWorkerMarker(workerId: string): Promise<void> {
-      const table = await ensureTable();
-      await table.delete(workerId);
+      return trackOperation(async () => {
+        const table = await ensureTable();
+        await table.delete(workerId);
+      });
     },
 
     
@@ -566,41 +743,51 @@ export function createStorageDomainDurability(
     async writeCompactionBoundary(
       boundary: CompactionBoundary,
     ): Promise<void> {
-      const table = await ensureBoundaryTable();
-      await table.put(boundary.sessionId, boundary);
+      return trackOperation(async () => {
+        const table = await ensureBoundaryTable();
+        await table.put(boundary.sessionId, boundary);
+      });
     },
 
     async readCompactionBoundary(
       sessionId: string,
     ): Promise<CompactionBoundary | undefined> {
-      const table = await ensureBoundaryTable();
-      return table.get(sessionId);
+      return trackOperation(async () => {
+        const table = await ensureBoundaryTable();
+        return table.get(sessionId);
+      });
     },
 
     
     
     async writeDispatcherMark(mark: DurableDispatcherMark): Promise<void> {
-      const table = await ensureDispatcherTable();
-      await table.put(mark.sessionId, mark);
+      return trackOperation(async () => {
+        const table = await ensureDispatcherTable();
+        await table.put(mark.sessionId, mark);
+      });
     },
 
     async readDispatcherMark(
       sessionId: string,
     ): Promise<DurableDispatcherMark | undefined> {
-      const table = await ensureDispatcherTable();
-      return table.get(sessionId);
+      return trackOperation(async () => {
+        const table = await ensureDispatcherTable();
+        return table.get(sessionId);
+      });
     },
 
     
     
     
     async listDispatcherMarks(): Promise<readonly DurableDispatcherMark[]> {
-      const table = await ensureDispatcherTable();
-      const out: DurableDispatcherMark[] = [];
-      for (const [, mark] of table.entries()) {
-        out.push(mark);
-      }
-      return out;
+      return trackOperation(async () => {
+        const table = await ensureDispatcherTable();
+        const out: DurableDispatcherMark[] = [];
+        for (const [, mark] of table.entries()) {
+          out.push(mark);
+        }
+        return out;
+      });
     },
 
     
@@ -637,40 +824,79 @@ export function createStorageDomainDurability(
     
     
     async writeWorkerSession(session: DurableWorkerSession): Promise<void> {
-      const table = await ensureWorkerSessionTable();
-      await table.put(session.sessionId, session);
+      return trackOperation(async () => {
+        const table = await ensureWorkerSessionTable();
+        await table.put(session.sessionId, session);
+      });
     },
 
     async readWorkerSession(
       workerId: string,
     ): Promise<DurableWorkerSession | undefined> {
-      const table = await ensureWorkerSessionTable();
-      return table.get(workerId);
+      return trackOperation(async () => {
+        const table = await ensureWorkerSessionTable();
+        return table.get(workerId);
+      });
     },
 
     async deleteWorkerSession(workerId: string): Promise<void> {
-      const table = await ensureWorkerSessionTable();
-      await table.delete(workerId);
+      return trackOperation(async () => {
+        const table = await ensureWorkerSessionTable();
+        await table.delete(workerId);
+      });
     },
 
     
     
     async listWorkerSessions(): Promise<readonly DurableWorkerSession[]> {
-      const table = await ensureWorkerSessionTable();
-      const out: DurableWorkerSession[] = [];
-      for (const [, session] of table.entries()) {
-        out.push(session);
-      }
-      return out;
+      return trackOperation(async () => {
+        const table = await ensureWorkerSessionTable();
+        const out: DurableWorkerSession[] = [];
+        for (const [, session] of table.entries()) {
+          out.push(session);
+        }
+        return out;
+      });
     },
 
-    async dispose(): Promise<void> {
-      if (disposed) return;
-      disposed = true;
+    dispose(): Promise<void> {
+      
+      
+      if (disposePromise === null) {
+        disposePromise = closeDomain();
+      }
+      return disposePromise;
+    },
+  };
+
+  async function closeDomain(): Promise<void> {
+    disposed = true;
+    
+    
+    openedDomain = null;
+    try {
+      
+      
+      
+      await whenIdle();
       if (domainPromise !== null) {
         const domain = await domainPromise;
         await domain.close();
       }
-    },
-  };
+    } catch (error) {
+      
+      
+      
+      try {
+        console.warn(
+          "[multitask-dispatcher] marker store dispose failed:",
+          error,
+        );
+      } catch {
+        
+      }
+    } finally {
+      domainPromise = null;
+    }
+  }
 }

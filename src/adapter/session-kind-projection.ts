@@ -118,6 +118,17 @@ export const SESSION_KIND_PROJECTION_KEY = "sessionKind";
 
 
 
+
+
+
+
+
+
+
+
+
+
+
 export const SESSION_KIND_PROJECTION_STATE_VERSION = 1;
 
 
@@ -232,12 +243,40 @@ export interface SessionProjectionDefinitionLike<S> {
 
 
 
+export interface ProjectionHandleLike<S> {
+  stateOf(session: unknown): S;
+  dispose?(): Promise<void> | void;
+}
+
+
+
+
+
+
+
+
+export type SessionProjectionRegistrationLike =
+  | (() => void)
+  | ProjectionHandleLike<SessionKindProjectionState>
+  | PromiseLike<ProjectionHandleLike<SessionKindProjectionState>>;
+
+
+
+
+
+
+
+
+
+
 
 
 
 
 export interface SessionProjectionsRegistryLike {
-  register(definition: SessionProjectionDefinitionLike<SessionKindProjectionState>): () => void;
+  register(
+    definition: SessionProjectionDefinitionLike<SessionKindProjectionState>,
+  ): SessionProjectionRegistrationLike;
   stateOf?(
     session: unknown,
     key: string,
@@ -399,6 +438,34 @@ export function initSessionKindProjection(
   }
   return settleFromAnswer(INITIAL_SESSION_KIND_STATE, sessionId, answer);
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -637,8 +704,15 @@ export function parseDispatcherSessionKind(
 
 
 
+
+
+
+
+
+
 export interface HostSessionProjectionsLike {
   stateOf?(session: unknown, key: string): unknown;
+  snapshot?(session: unknown, keys?: readonly string[]): unknown;
 }
 
 
@@ -686,6 +760,124 @@ export function resolveSessionProjections(
 
 
 
+const CORDIS_ORIGINAL_SYMBOL = Symbol.for("cordis.original");
+
+function projectionHandleOwner(registry: unknown): object | undefined {
+  if (
+    (typeof registry !== "object" && typeof registry !== "function") ||
+    registry === null
+  ) {
+    return undefined;
+  }
+  try {
+    const original = (registry as Record<symbol, unknown>)[
+      CORDIS_ORIGINAL_SYMBOL
+    ];
+    if (typeof original === "object" && original !== null) return original;
+    if (typeof original === "function") return original;
+  } catch {
+    
+  }
+  return registry;
+}
+
+
+
+
+
+
+const projectionHandles = new WeakMap<
+  object,
+  Map<string, ProjectionHandleLike<SessionKindProjectionState>>
+>();
+
+function rememberProjectionHandle(
+  registry: unknown,
+  key: string,
+  handle: ProjectionHandleLike<SessionKindProjectionState>,
+): void {
+  const owner = projectionHandleOwner(registry);
+  if (owner === undefined) return;
+  let handles = projectionHandles.get(owner);
+  if (handles === undefined) {
+    handles = new Map();
+    projectionHandles.set(owner, handles);
+  }
+  handles.set(key, handle);
+}
+
+function forgetProjectionHandle(registry: unknown, key: string): void {
+  const owner = projectionHandleOwner(registry);
+  if (owner === undefined) return;
+  projectionHandles.get(owner)?.delete(key);
+}
+
+function rememberedProjectionHandle(
+  registry: unknown,
+  key: string,
+): ProjectionHandleLike<SessionKindProjectionState> | undefined {
+  const owner = projectionHandleOwner(registry);
+  if (owner === undefined) return undefined;
+  return projectionHandles.get(owner)?.get(key);
+}
+
+
+function isAwaitableRegistration(
+  value: unknown,
+): value is PromiseLike<ProjectionHandleLike<SessionKindProjectionState>> {
+  if (
+    (typeof value !== "object" && typeof value !== "function") ||
+    value === null
+  ) {
+    return false;
+  }
+  try {
+    return typeof (value as { then?: unknown }).then === "function";
+  } catch {
+    return false;
+  }
+}
+
+
+function isProjectionHandle(
+  value: unknown,
+): value is ProjectionHandleLike<SessionKindProjectionState> {
+  if (
+    (typeof value !== "object" && typeof value !== "function") ||
+    value === null
+  ) {
+    return false;
+  }
+  try {
+    return typeof (value as { stateOf?: unknown }).stateOf === "function";
+  } catch {
+    return false;
+  }
+}
+
+
+function disposeProjectionHandle(handle: {
+  dispose?(): Promise<void> | void;
+}): void {
+  try {
+    const released = handle.dispose?.();
+    if (released !== undefined) {
+      void Promise.resolve(released).catch(() => {
+        
+      });
+    }
+  } catch {
+    
+  }
+}
+
+
+
+
+
+
+
+
 
 
 
@@ -714,24 +906,96 @@ export function sessionKindOf(
 }
 
 
+
+
+
+
+
+
+
+
+
+
+
 function sessionKindStateOf(
   registry: HostSessionProjectionsLike | undefined,
   session: unknown,
 ): SessionKindProjectionState | undefined {
-  if (registry === undefined || typeof registry.stateOf !== "function") {
+  if (registry === undefined) return undefined;
+  const handle = rememberedProjectionHandle(
+    registry,
+    SESSION_KIND_PROJECTION_KEY,
+  );
+  if (handle !== undefined) {
+    let state: unknown;
+    try {
+      state = handle.stateOf(session);
+    } catch {
+      
+      return undefined;
+    }
+    return sessionKindStateFrom(state);
+  }
+  return sessionKindStateFromRegistry(registry, session);
+}
+
+
+function sessionKindStateFrom(
+  value: unknown,
+): SessionKindProjectionState | undefined {
+  try {
+    return parseSessionKindProjectionState(value);
+  } catch {
     return undefined;
   }
+}
+
+
+
+
+
+
+
+function sessionKindStateFromRegistry(
+  registry: HostSessionProjectionsLike,
+  session: unknown,
+): SessionKindProjectionState | undefined {
+  let read: unknown;
+  try {
+    read = registry.stateOf;
+  } catch {
+    return undefined;
+  }
+  if (typeof read !== "function") return undefined;
   let state: unknown;
   try {
-    state = registry.stateOf(session, SESSION_KIND_PROJECTION_KEY);
+    state = (read as (session: unknown, key: string) => unknown).call(
+      registry,
+      session,
+      SESSION_KIND_PROJECTION_KEY,
+    );
   } catch {
+    
     
     return undefined;
   }
-  return typeof state === "object" && state !== null
-    ? (state as SessionKindProjectionState)
-    : undefined;
+  return sessionKindStateFrom(state);
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -753,7 +1017,7 @@ export function dispatcherClassOf(
 ): DispatcherOrigin | null {
   const state = sessionKindStateOf(registry, session);
   if (state === undefined || state.active !== true) return null;
-  return state.dispatcherClass === "spawned" ? "spawned" : "user";
+  return state.dispatcherClass === undefined ? null : state.dispatcherClass;
 }
 
 
@@ -826,32 +1090,144 @@ export function sessionKindProjectionDefinition(
 
 
 
+
+
+
+
+
+
+
+
+
+
 export function registerSessionKindProjection(
   ctx: SessionProjectionHostLike,
   probeOf?: () => DispatcherMarkProbe | undefined,
 ): (() => void) | null {
-  let dispose: (() => void) | null = null;
   const definition = sessionKindProjectionDefinition(probeOf);
-  const registerOn = (host: SessionProjectionChildLike): void => {
-    const registry = host.sessionProjections;
-    if (registry === undefined || typeof registry.register !== "function") {
-      return;
-    }
+  
+  let dispose: (() => void) | null = null;
+  
+  let registeredOn: unknown;
+  
+  let legacyDispose: (() => void) | null = null;
+  
+  let projectionHandle:
+    | ProjectionHandleLike<SessionKindProjectionState>
+    | undefined;
+  
+  let releaseRequested = false;
+
+  const warn = (error: unknown): void => {
+    
+    
+    
     try {
-      dispose = registry.register(definition);
-    } catch (error) {
+      console.warn(
+        "[multitask-dispatcher] sessionKind projection not registered:",
+        error,
+      );
+    } catch {
       
-      
-      
+    }
+  };
+
+  const release = (): void => {
+    releaseRequested = true;
+    if (registeredOn !== undefined) {
+      forgetProjectionHandle(registeredOn, definition.key);
+    }
+    const legacy = legacyDispose;
+    legacyDispose = null;
+    if (legacy !== null) {
       try {
-        console.warn(
-          "[multitask-dispatcher] sessionKind projection not registered:",
-          error,
-        );
+        legacy();
       } catch {
         
       }
     }
+    const handle = projectionHandle;
+    projectionHandle = undefined;
+    if (handle !== undefined) disposeProjectionHandle(handle);
+  };
+
+  const adopt = (answer: unknown): void => {
+    if (isAwaitableRegistration(answer)) {
+      
+      
+      
+      void Promise.resolve(answer).then(
+        (ready) => {
+          if (!isProjectionHandle(ready)) return;
+          if (releaseRequested) {
+            
+            disposeProjectionHandle(ready);
+            return;
+          }
+          projectionHandle = ready;
+          if (registeredOn !== undefined) {
+            rememberProjectionHandle(registeredOn, definition.key, ready);
+          }
+        },
+        (error: unknown) => warn(error),
+      );
+      return;
+    }
+    if (typeof answer === "function") {
+      
+      if (releaseRequested) {
+        try {
+          answer();
+        } catch {
+          
+        }
+        return;
+      }
+      legacyDispose = answer as () => void;
+      return;
+    }
+    if (isProjectionHandle(answer)) {
+      if (releaseRequested) {
+        disposeProjectionHandle(answer);
+        return;
+      }
+      projectionHandle = answer;
+      if (registeredOn !== undefined) {
+        rememberProjectionHandle(registeredOn, definition.key, answer);
+      }
+    }
+  };
+
+  const registerOn = (host: SessionProjectionChildLike): void => {
+    let registry: SessionProjectionsRegistryLike | undefined;
+    try {
+      registry = host.sessionProjections;
+    } catch {
+      return;
+    }
+    if (registry === undefined) return;
+    let register: unknown;
+    try {
+      register = registry.register;
+    } catch {
+      
+      return;
+    }
+    if (typeof register !== "function") return;
+    registeredOn = registry;
+    dispose = release;
+    let answer: unknown;
+    try {
+      answer = (register as (
+        definition: SessionProjectionDefinitionLike<SessionKindProjectionState>,
+      ) => SessionProjectionRegistrationLike).call(registry, definition);
+    } catch (error) {
+      dispose = null;
+      registeredOn = undefined;
+      warn(error);
+      return;
+    }
+    adopt(answer);
   };
   if (typeof ctx.inject === "function") {
     ctx.inject(["sessionProjections"], registerOn);

@@ -1,12 +1,18 @@
 import type { DshHost } from "../core/dsh-host.js";
 import type {
+  DurableDispatcherMark,
   DurableDispatcherMarkAnswer,
   DurabilityPort,
 } from "../core/durability.js";
 import type { AgentMessageWakeOrigin } from "../core/peer-types.js";
 import { randomUUID } from "node:crypto";
 import { clampActivity, clampRecentResultExcerpt } from "../core/report-clamp.js";
-import type { SettledEvent, SpawnOptions, TerminalWorkerStatus } from "../core/types.js";
+import {
+  isTerminalStatus,
+  type SettledEvent,
+  type SpawnOptions,
+  type TerminalWorkerStatus,
+} from "../core/types.js";
 import type {
   DispatcherSpawnOptions,
   DispatcherSpawnResult,
@@ -30,7 +36,11 @@ import {
   wakeCueFor,
   wakeUserMessage,
 } from "./wake-copy.js";
-import type { DispatcherOrigin, PolicyLanguage } from "../core/policy/prompts.js";
+import {
+  formatSummoningDispatcherHandoffLine,
+  type DispatcherOrigin,
+  type PolicyLanguage,
+} from "../core/policy/prompts.js";
 
 export type { WorkerAgentDef };
 
@@ -49,11 +59,33 @@ export interface AgentLike {
 
 
 
+      readonly origin?: unknown;
+      
+
+
+
+
 
 
 
       readonly cwd?: unknown;
     };
+    
+
+
+
+
+
+    requestHeader?(): unknown;
+  };
+  
+
+
+
+
+
+  readonly model?: {
+    current(): unknown;
   };
   
 
@@ -106,6 +138,14 @@ export interface ActivationLike {
 export interface AgentOptionsLike {
   readonly provider?: string;
   readonly model?: string;
+  
+
+
+
+
+
+  readonly reasoningEffort?: string | number;
+  readonly maxTokens?: number;
   readonly [key: string]: unknown;
 }
 
@@ -120,6 +160,22 @@ export interface AgentOptionsLike {
 
 export interface TopLevelSessionMetaLike {
   readonly cwd?: string;
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  readonly agentPreset?: string;
 }
 
 
@@ -128,6 +184,7 @@ export interface CreateAgentOptionsLike {
   readonly meta?: TopLevelSessionMetaLike;
   readonly agentOptions?: AgentOptionsLike;
   
+
 
 
 
@@ -197,6 +254,9 @@ export interface JobSnapshotLike {
   readonly owner?: unknown;
   readonly detail?: string;
 }
+
+
+
 
 
 
@@ -297,6 +357,7 @@ export interface AdapterContext {
 
 
 
+
     create?(options: CreateAgentOptionsLike): Promise<AgentHandleLike>;
   };
   
@@ -345,6 +406,15 @@ export interface CordisDshHostOptions {
   markers?: DurabilityPort;
   
   workerAgentDef?: WorkerAgentDef;
+  
+
+
+
+
+
+
+
+  bookkeepingTimeoutMs?: number;
   
 
 
@@ -893,11 +963,22 @@ export function normalizeWorkerReport(
 }
 
 
-export function listGlobalToolNames(ctx: AdapterContext): ReadonlySet<string> {
+
+
+
+
+
+
+
+
+export function listGlobalToolNames(
+  ctx: AdapterContext,
+  scope: unknown,
+): ReadonlySet<string> {
   const tools = ctx.tools;
   if (tools === undefined) return new Set();
   try {
-    const schemas = tools.schemas();
+    const schemas = tools.schemas(scope);
     return new Set(schemas.map((schema) => schema.name));
   } catch {
     return new Set();
@@ -995,6 +1076,165 @@ type SessionControllerLike = {
 
 
 
+interface PendingWakeTurn {
+  readonly origin: AgentMessageWakeOrigin | undefined;
+  readonly text?: string;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+type AgentPresetsLike = {
+  
+
+
+
+
+
+
+
+  presetForSession(session: unknown): string | null | undefined;
+  
+  mount(
+    ctx: unknown,
+    id?: string,
+  ): Promise<{ readonly id?: string } | undefined>;
+};
+
+
+
+
+
+
+
+
+
+
+
+
+function readAgentPresets(
+  ctx: AdapterContext,
+): AgentPresetsLike | undefined {
+  if (typeof ctx.get !== "function") return undefined;
+  try {
+    const service = ctx.get("agentPresets");
+    if (typeof service !== "object" || service === null) return undefined;
+    const candidate = service as Partial<AgentPresetsLike>;
+    if (
+      typeof candidate.presetForSession !== "function" ||
+      typeof candidate.mount !== "function"
+    ) {
+      return undefined;
+    }
+    return service as AgentPresetsLike;
+  } catch {
+    
+    return undefined;
+  }
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+type WorkspaceEntityLike = {
+  
+  readonly sessionIds: readonly string[];
+  
+  attachSession(sessionId: string): Promise<void>;
+};
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+type WorkspaceRegistryLike = {
+  
+  list(): readonly WorkspaceEntityLike[];
+};
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+function readWorkspaceOfSession(
+  ctx: AdapterContext,
+  sessionId: string,
+): WorkspaceEntityLike | undefined {
+  if (typeof ctx.get !== "function") return undefined;
+  try {
+    const service = ctx.get("workspaceRegistry");
+    if (typeof service !== "object" || service === null) return undefined;
+    const registry = service as Partial<WorkspaceRegistryLike>;
+    if (typeof registry.list !== "function") return undefined;
+    for (const workspace of registry.list()) {
+      if (workspace.sessionIds.includes(sessionId)) return workspace;
+    }
+    return undefined;
+  } catch {
+    
+    return undefined;
+  }
+}
+
+
+
+
+
+
+
+
 
 
 
@@ -1061,11 +1301,155 @@ function readDispatcherClass(
   return answer === "user" || answer === "spawned" ? answer : null;
 }
 
+
+
+
+
+
+
+function readSessionKind(
+  reader: ((session: unknown) => "dispatcher" | null) | undefined,
+  session: unknown,
+): "dispatcher" | null {
+  if (reader === undefined) return null;
+  try {
+    return reader(session) === "dispatcher" ? "dispatcher" : null;
+  } catch {
+    return null;
+  }
+}
+
+
+
+
+
+
+
+function readRouteFields(value: unknown): Partial<AgentOptionsLike> {
+  if (typeof value !== "object" || value === null) return {};
+  const outer = value as Record<string, unknown>;
+  
+  
+  const candidates = [
+    value,
+    outer["config"],
+    outer["options"],
+    outer["route"],
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate !== "object" || candidate === null) continue;
+    const record = candidate as Record<string, unknown>;
+    const provider = record["provider"];
+    const model = record["model"];
+    if (
+      typeof provider === "string" &&
+      provider !== "" &&
+      typeof model === "string" &&
+      model !== ""
+    ) {
+      const reasoningEffort = record["reasoningEffort"];
+      const maxTokens = record["maxTokens"];
+      return {
+        provider,
+        model,
+        ...(typeof reasoningEffort === "string" ||
+        typeof reasoningEffort === "number"
+          ? { reasoningEffort }
+          : {}),
+        ...(typeof maxTokens === "number" &&
+        Number.isFinite(maxTokens) &&
+        maxTokens > 0
+          ? { maxTokens }
+          : {}),
+      };
+    }
+  }
+  return {};
+}
+
+
+
+
+
+
+
+
+
+
+
+function liveSummonerRoute(agent: AgentLike): Partial<AgentOptionsLike> {
+  const fromHeader: Partial<AgentOptionsLike> = (() => {
+    const requestHeader = agent.session.requestHeader;
+    if (typeof requestHeader !== "function") return {};
+    try {
+      return readRouteFields(requestHeader.call(agent.session));
+    } catch {
+      return {};
+    }
+  })();
+  const modelApi = agent.model;
+  if (modelApi !== undefined && typeof modelApi.current === "function") {
+    try {
+      const fields = readRouteFields(modelApi.current());
+      if (fields.provider !== undefined && fields.model !== undefined) {
+        
+        
+        return { ...fromHeader, ...fields };
+      }
+    } catch {
+      
+    }
+  }
+  return fromHeader;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+async function terminalWorkerIdsByParent(
+  store: DurabilityPort,
+  parentSessionIds: readonly string[],
+): Promise<Map<string, Set<string>>> {
+  const terminal = new Map<string, Set<string>>();
+  for (const parentSessionId of new Set(parentSessionIds)) {
+    try {
+      const markers = await store.readWorkerMarkers(parentSessionId);
+      const ids = new Set(
+        markers
+          .filter((marker) => isTerminalStatus(marker.status))
+          .map((marker) => marker.workerId),
+      );
+      if (ids.size > 0) terminal.set(parentSessionId, ids);
+    } catch {
+      
+    }
+  }
+  return terminal;
+}
+
+
+
+
+
+
+
+export const DEFAULT_BOOKKEEPING_TIMEOUT_MS = 2_000;
+
 export function createCordisDshHost(
   ctx: AdapterContext,
   options?: CordisDshHostOptions,
 ): CordisDshHost {
   const workerAgentDef = options?.workerAgentDef;
+  const bookkeepingTimeoutMs =
+    options?.bookkeepingTimeoutMs ?? DEFAULT_BOOKKEEPING_TIMEOUT_MS;
   
   const hostLanguage: PolicyLanguage = options?.language ?? "en";
   const resumeWakeCue = resumeWakeCueFor(hostLanguage);
@@ -1119,6 +1503,15 @@ export function createCordisDshHost(
 
   const parents = new Map<string, AgentLike>();
   const workers = new Map<string, WorkerEntry>();
+  
+
+
+
+
+
+
+
+  const spawnedWorkerIds = new Set<string>();
   const spawnControllers = new Map<string, AbortController>();
   
 
@@ -1156,9 +1549,16 @@ export function createCordisDshHost(
 
 
 
-
   const reservedDispatcherIds = new Set<string>();
-  const dispatcherActivated = new Set<string>();
+  
+
+
+
+
+
+
+
+  const dispatcherActivations = new Set<string>();
   
 
 
@@ -1237,7 +1637,14 @@ export function createCordisDshHost(
 
 
 
-  const pendingWakeTurns = new Map<string, AgentMessageWakeOrigin | undefined>();
+
+
+
+
+
+
+
+  const pendingWakeTurns = new Map<string, PendingWakeTurn>();
   
 
 
@@ -1254,6 +1661,12 @@ export function createCordisDshHost(
 
 
   const parkedWorkerWakes = new Map<string, string>();
+  
+
+
+
+
+  const workerWakeDeliveries = new Set<string>();
   const settledCallbacks: Array<(event: SettledEvent) => void> = [];
   const stepBoundaryCallbacks: Array<(workerId: string) => void | Promise<void>> = [];
   
@@ -1284,6 +1697,13 @@ export function createCordisDshHost(
   
   
   
+  
+  
+  
+  
+  
+  
+  
   const settledWorkerIds = new Set<string>();
   
   
@@ -1304,9 +1724,168 @@ export function createCordisDshHost(
   
   let resumeDegradedLogged = false;
   
+
+
+
+  let resumeUndeliverableLogged = false;
+  
+
+
+
+
+  const resumeShortCircuitLogged = new Set<string>();
+  
   let workerResumeDegradedLogged = false;
 
   
+
+
+
+
+
+
+
+  function liveAgentOf(sessionId: string): AgentLike | undefined {
+    try {
+      return ctx.agents.get(sessionId);
+    } catch {
+      return undefined;
+    }
+  }
+
+  
+
+
+
+
+
+
+
+
+  function dispatcherMarkOrigin(mark: unknown): "subagent" | "top-level" | null {
+    if (typeof mark !== "object" || mark === null) return null;
+    const value = (mark as { readonly origin?: unknown }).origin;
+    return value === "subagent" || value === "top-level" ? value : null;
+  }
+
+  
+  function headerDispatcherShape(
+    session: unknown,
+  ): "subagent" | "top-level" | null {
+    if (typeof session !== "object" || session === null) return null;
+    const header = (session as {
+      readonly header?: {
+        readonly origin?: unknown;
+        readonly parentSession?: unknown;
+        readonly delegationDepth?: unknown;
+      };
+    }).header;
+    if (typeof header !== "object" || header === null) return null;
+    if (header.origin === "subagent") return "subagent";
+    if (
+      header.parentSession !== undefined &&
+      header.parentSession !== null &&
+      String(header.parentSession).length > 0
+    ) {
+      return "subagent";
+    }
+    if (
+      header.delegationDepth === undefined ||
+      header.delegationDepth === null ||
+      Number(header.delegationDepth) === 0
+    ) {
+      return "top-level";
+    }
+    return null;
+  }
+
+  
+
+
+
+
+
+
+
+  async function isLegacyParentedDispatcher(sessionId: string): Promise<boolean> {
+    const live = liveAgentOf(sessionId);
+    if (live !== undefined) {
+      const shape = headerDispatcherShape(live.session);
+      if (shape !== null) return shape === "subagent";
+    }
+    const store = markers;
+    if (store !== undefined && store.readDispatcherMark !== undefined) {
+      let mark: unknown;
+      try {
+        mark = await store.readDispatcherMark(sessionId);
+      } catch {
+        return false;
+      }
+      if (mark !== undefined) {
+        const origin = dispatcherMarkOrigin(mark);
+        if (origin !== null) return origin === "subagent";
+        const record = mark as {
+          readonly generation?: unknown;
+          readonly parentSessionId?: unknown;
+        };
+        return (
+          record.generation === undefined &&
+          typeof record.parentSessionId === "string" &&
+          record.parentSessionId.length > 0
+        );
+      }
+    }
+    const mirroredParent = dispatcherMarks.get(sessionId);
+    if (mirroredParent !== undefined && !dispatcherGenerations.has(sessionId)) {
+      return true;
+    }
+    return false;
+  }
+
+  
+
+
+
+
+  function parkWakeTurn(
+    sessionId: string,
+    origin: AgentMessageWakeOrigin | undefined,
+    text?: string,
+  ): void {
+    if (pendingWakeTurns.has(sessionId)) return;
+    pendingWakeTurns.set(
+      sessionId,
+      text === undefined ? { origin } : { origin, text },
+    );
+  }
+
+  
+  function warnWakeFailure(sessionId: string, error: unknown): void {
+    try {
+      console.warn(
+        `[multitask-dispatcher] wake turn for ${sessionId} could not be opened:`,
+        error,
+      );
+    } catch {
+      
+    }
+  }
+
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -1316,8 +1895,9 @@ export function createCordisDshHost(
     sessionId: string,
     origin?: AgentMessageWakeOrigin,
     liveAgent?: AgentLike,
+    parkedText?: string,
   ): void {
-    const agent = liveAgent ?? ctx.agents.get(sessionId);
+    const agent = liveAgent ?? liveAgentOf(sessionId);
     if (agent === undefined) {
       
       
@@ -1326,7 +1906,7 @@ export function createCordisDshHost(
       
       
       if (dispatcherMarks.has(sessionId)) {
-        pendingWakeTurns.set(sessionId, origin);
+        parkWakeTurn(sessionId, origin, parkedText);
         resumeDormantDispatcher(sessionId);
         return;
       }
@@ -1336,15 +1916,39 @@ export function createCordisDshHost(
       }
       return;
     }
-    let text: string | null = null;
-    if (composeWakeText !== undefined) {
+    let text: string | null = parkedText ?? null;
+    if (text === null && composeWakeText !== undefined) {
       try {
         text = composeWakeText(sessionId);
       } catch {
         text = null;
       }
     }
-    agent.followup(wakeUserMessage(text ?? settleWakeCue, origin));
+    const failed = (error: unknown): void => {
+      
+      
+      
+      parkWakeTurn(sessionId, origin, text ?? undefined);
+      warnWakeFailure(sessionId, error);
+    };
+    try {
+      const result = agent.followup(
+        wakeUserMessage(text ?? settleWakeCue, origin),
+      );
+      
+      
+      
+      
+      
+      
+      pendingWakeTurns.delete(sessionId);
+      
+      
+      
+      void Promise.resolve(result).catch(failed);
+    } catch (error) {
+      failed(error);
+    }
   }
 
   
@@ -1383,34 +1987,130 @@ export function createCordisDshHost(
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
   function resumeDormantDispatcher(sessionId: string): void {
-    if (resumeRequested.has(sessionId)) return;
+    if (resumeRequested.has(sessionId)) {
+      
+      
+      
+      if (!resumeShortCircuitLogged.has(sessionId)) {
+        resumeShortCircuitLogged.add(sessionId);
+        try {
+          console.warn(
+            `[multitask-dispatcher] dispatcher ${sessionId} already has a resume in flight; ` +
+              `the wake stays queued until it activates.`,
+          );
+        } catch {
+          
+        }
+      }
+      return;
+    }
     resumeRequested.add(sessionId);
     void Promise.resolve()
       .then(async () => {
+        let facadeRefused = false;
         const facade = readSessionController(ctx);
         if (facade !== undefined) {
-          const found = await facade.resolveAgent(sessionId);
-          if ("error" in found) throw found.error;
-          
-          found.agent.followup(wakeUserMessage(resumeWakeCue));
-          return;
+          let found:
+            | { readonly agent: AgentLike }
+            | { readonly error: unknown }
+            | undefined;
+          try {
+            found = await facade.resolveAgent(sessionId);
+          } catch {
+            
+            
+            
+            facadeRefused = true;
+          }
+          if (found !== undefined) {
+            if ("error" in found) {
+              
+              
+              
+              
+              
+              
+              facadeRefused = true;
+            } else {
+              
+              
+              
+              
+              
+              
+              try {
+                const result = found.agent.followup(
+                  wakeUserMessage(resumeWakeCue),
+                );
+                
+                
+                
+                await Promise.resolve(result).catch((error: unknown) => {
+                  try {
+                    console.warn(
+                      `[multitask-dispatcher] dispatcher ${sessionId} was resumed but its followup failed; ` +
+                        `the wake stays parked until the next activation:`,
+                      error,
+                    );
+                  } catch {
+                    
+                  }
+                });
+              } catch (error) {
+                try {
+                  console.warn(
+                    `[multitask-dispatcher] dispatcher ${sessionId} was resumed but its followup failed; ` +
+                      `the wake stays parked until the next activation:`,
+                    error,
+                  );
+                } catch {
+                  
+                }
+              }
+              return;
+            }
+          }
         }
         const parentSessionId = dispatcherMarks.get(sessionId);
         const sender =
           parentSessionId === undefined || parentSessionId === ""
             ? undefined
             : parents.get(parentSessionId);
-        if (sender === undefined) {
+        
+        
+        
+        
+        
+        
+        const legacyParented = await isLegacyParentedDispatcher(sessionId);
+        if (!legacyParented) {
           
-          resumeRequested.delete(sessionId);
-          if (!resumeDegradedLogged) {
-            resumeDegradedLogged = true;
+          
+          
+          if (!resumeUndeliverableLogged) {
+            resumeUndeliverableLogged = true;
             try {
               console.warn(
-                `[multitask-dispatcher] dispatcher ${sessionId} cannot be cold-resumed: ` +
-                  `no ctx.sessionController and no live spawner bound; the peer ` +
-                  `message waits in its inbox until it activates.`,
+                `[multitask-dispatcher] dispatcher ${sessionId} is undeliverable: ` +
+                  `it is not a legacy subagent child and no session facade resumed it; ` +
+                  `the wake stays parked until the session activates.`,
               );
             } catch {
               
@@ -1418,12 +2118,53 @@ export function createCordisDshHost(
           }
           return;
         }
-        await ctx.subagents.sendMessage(
-          sender,
-          sessionId,
-          textBlocks(resumeWakeCue),
-          { signal: new AbortController().signal },
-        );
+        if (sender !== undefined) {
+          
+          
+          
+          await ctx.subagents.sendMessage(
+            sender,
+            sessionId,
+            textBlocks(resumeWakeCue),
+            { signal: new AbortController().signal },
+          );
+          return;
+        }
+        if (facadeRefused) {
+          
+          
+          
+          
+          
+          
+          if (!resumeUndeliverableLogged) {
+            resumeUndeliverableLogged = true;
+            try {
+              console.warn(
+                `[multitask-dispatcher] dispatcher ${sessionId} is undeliverable: ` +
+                  `the session facade refused the resume and no recorded spawner is bound; ` +
+                  `the wake stays parked until the session activates.`,
+              );
+            } catch {
+              
+            }
+          }
+          return;
+        }
+        
+        resumeRequested.delete(sessionId);
+        if (!resumeDegradedLogged) {
+          resumeDegradedLogged = true;
+          try {
+            console.warn(
+              `[multitask-dispatcher] dispatcher ${sessionId} cannot be cold-resumed: ` +
+                `no ctx.sessionController and no live spawner bound; the peer ` +
+                `message waits in its inbox until it activates.`,
+            );
+          } catch {
+            
+          }
+        }
       })
       .catch((error) => {
         
@@ -1466,50 +2207,44 @@ export function createCordisDshHost(
 
 
 
+
+
+
+
   function requestDormantWorkerWake(workerId: string, message: string): void {
     parkedWorkerWakes.set(workerId, message);
     if (resumeRequested.has(workerId)) return;
+    const parentSessionId = workerSessions.get(workerId);
+    const sender =
+      parentSessionId === undefined ? undefined : parents.get(parentSessionId);
+    if (sender === undefined) {
+      
+      
+      
+      if (!workerResumeDegradedLogged) {
+        workerResumeDegradedLogged = true;
+        try {
+          console.warn(
+            `[multitask-dispatcher] worker ${workerId} cannot be cold-resumed: ` +
+              `no live spawner bound; the parked wake waits until it activates.`,
+          );
+        } catch {
+          
+        }
+      }
+      return;
+    }
     resumeRequested.add(workerId);
     const controller = new AbortController();
     void Promise.resolve()
-      .then(async () => {
-        const facade = readSessionController(ctx);
-        if (facade !== undefined) {
-          const found = await facade.resolveAgent(workerId);
-          if ("error" in found) throw found.error;
-          
-          found.agent.followup(wakeUserMessage(resumeWakeCue));
-          return;
-        }
-        const parentSessionId = workerSessions.get(workerId);
-        const sender =
-          parentSessionId === undefined
-            ? undefined
-            : parents.get(parentSessionId);
-        if (sender === undefined) {
-          
-          resumeRequested.delete(workerId);
-          if (!workerResumeDegradedLogged) {
-            workerResumeDegradedLogged = true;
-            try {
-              console.warn(
-                `[multitask-dispatcher] worker ${workerId} cannot be cold-resumed: ` +
-                  `no ctx.sessionController and no live spawner bound; the parked ` +
-                  `wake waits until it activates.`,
-              );
-            } catch {
-              
-            }
-          }
-          return;
-        }
-        await ctx.subagents.sendMessage(
+      .then(() =>
+        ctx.subagents.sendMessage(
           sender,
           workerId,
           textBlocks(resumeWakeCue),
           { signal: controller.signal },
-        );
-      })
+        ),
+      )
       .catch((error) => {
         
         
@@ -1531,13 +2266,27 @@ export function createCordisDshHost(
 
 
 
+
+
+
+
+
+
+
+
   function deliverParkedWorkerWake(workerId: string): void {
     resumeRequested.delete(workerId);
+    
+    
+    if (settledWorkerIds.has(workerId)) {
+      parkedWorkerWakes.delete(workerId);
+      return;
+    }
     const text = parkedWorkerWakes.get(workerId);
     if (text === undefined) return;
-    parkedWorkerWakes.delete(workerId);
     const entry = workers.get(workerId);
-    const parentSessionId = entry?.parentSessionId ?? workerSessions.get(workerId);
+    const parentSessionId =
+      entry?.parentSessionId ?? workerSessions.get(workerId);
     const sender =
       parentSessionId !== undefined ? parents.get(parentSessionId) : undefined;
     if (sender === undefined) {
@@ -1546,13 +2295,17 @@ export function createCordisDshHost(
       
       try {
         console.warn(
-          `[multitask-dispatcher] worker ${workerId} was resumed but its spawner is not bound; the parked correction was dropped`,
+          `[multitask-dispatcher] worker ${workerId} was resumed but its spawner is not bound; the parked correction stays queued`,
         );
       } catch {
         
       }
       return;
     }
+    
+    
+    if (workerWakeDeliveries.has(workerId)) return;
+    workerWakeDeliveries.add(workerId);
     const controller = new AbortController();
     void Promise.resolve()
       .then(() =>
@@ -1560,14 +2313,45 @@ export function createCordisDshHost(
           signal: controller.signal,
         }),
       )
+      .then(() => {
+        
+        
+        if (parkedWorkerWakes.get(workerId) === text) {
+          parkedWorkerWakes.delete(workerId);
+        }
+      })
       .catch((error) => {
+        
+        if (settledWorkerIds.has(workerId)) {
+          parkedWorkerWakes.delete(workerId);
+          return;
+        }
+        
+        if (!parkedWorkerWakes.has(workerId)) {
+          parkedWorkerWakes.set(workerId, text);
+        }
         try {
           console.warn(
-            `[multitask-dispatcher] correction for resumed worker ${workerId} could not be delivered:`,
+            `[multitask-dispatcher] correction for resumed worker ${workerId} could not be delivered; it stays queued:`,
             error,
           );
         } catch {
           
+        }
+      })
+      .finally(() => {
+        workerWakeDeliveries.delete(workerId);
+        
+        
+        
+        
+        const parked = parkedWorkerWakes.get(workerId);
+        if (
+          parked !== undefined &&
+          parked !== text &&
+          !settledWorkerIds.has(workerId)
+        ) {
+          deliverParkedWorkerWake(workerId);
         }
       });
   }
@@ -1578,7 +2362,21 @@ export function createCordisDshHost(
       lastAssistantMessage?: ContentBlock[];
     };
     const workerId = String(end.id);
-    if (!workers.has(workerId)) return;
+    
+    if (settledWorkerIds.has(workerId)) return;
+    
+    
+    
+    
+    
+    
+    if (
+      !workers.has(workerId) &&
+      !workerSessions.has(workerId) &&
+      !spawnedWorkerIds.has(workerId)
+    ) {
+      return;
+    }
     
     
     
@@ -1605,6 +2403,35 @@ export function createCordisDshHost(
     }
     for (const cb of [...settledCallbacks]) {
       cb(event);
+    }
+    
+    
+    
+    
+    
+    
+    
+    
+    const finished = workerActivations.get(workerId);
+    workerActivations.delete(workerId);
+    spawnControllers.delete(workerId);
+    workers.delete(workerId);
+    
+    
+    spawnedWorkerIds.delete(workerId);
+    if (finished !== undefined) {
+      
+      
+      void Promise.resolve(finished.dispose()).catch((error) => {
+        try {
+          console.warn(
+            `[multitask-dispatcher] settled worker ${workerId} could not be released:`,
+            error,
+          );
+        } catch {
+          
+        }
+      });
     }
   });
 
@@ -1707,7 +2534,8 @@ export function createCordisDshHost(
       if (flushWake) flushPendingWakeTurn(sessionId, childAgent);
       return;
     }
-    if (dispatcherActivated.has(sessionId)) {
+    if (dispatcherActivations.has(sessionId)) {
+      
       
       
       
@@ -1715,7 +2543,7 @@ export function createCordisDshHost(
       if (flushWake) flushPendingWakeTurn(sessionId, childAgent);
       return;
     }
-    dispatcherActivated.add(sessionId);
+    dispatcherActivations.add(sessionId);
     try {
       onDispatcherSpawned(childAgent, sessionId, generation, title);
     } catch (error) {
@@ -1751,10 +2579,27 @@ export function createCordisDshHost(
     childAgent: AgentLike,
   ): void {
     resumeRequested.delete(sessionId);
-    if (!pendingWakeTurns.has(sessionId)) return;
-    const origin = pendingWakeTurns.get(sessionId);
-    pendingWakeTurns.delete(sessionId);
-    openWakeTurn(sessionId, origin, childAgent);
+    
+    
+    
+    try {
+      if (!pendingWakeTurns.has(sessionId)) return;
+      const parked = pendingWakeTurns.get(sessionId);
+      pendingWakeTurns.delete(sessionId);
+      
+      
+      
+      openWakeTurn(sessionId, parked?.origin, childAgent, parked?.text);
+    } catch (error) {
+      try {
+        console.warn(
+          `[multitask-dispatcher] parked wake for ${sessionId} could not be discharged:`,
+          error,
+        );
+      } catch {
+        
+      }
+    }
   }
 
   
@@ -1769,6 +2614,56 @@ export function createCordisDshHost(
 
 
 
+
+  
+
+
+
+
+
+
+
+  function boundedBookkeeping(
+    work: Promise<unknown> | void,
+    description: string,
+  ): Promise<void> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        try {
+          console.warn(
+            `[multitask-dispatcher] ${description} did not settle within ${bookkeepingTimeoutMs}ms; continuing so the first turn is not blocked`,
+          );
+        } catch {
+          
+        }
+        finish();
+      }, bookkeepingTimeoutMs);
+      
+      (timer as { unref?: () => void }).unref?.();
+      void Promise.resolve(work).then(
+        () => finish(),
+        (error: unknown) => {
+          try {
+            console.warn(
+              `[multitask-dispatcher] ${description} failed; continuing so the first turn is not blocked:`,
+              error,
+            );
+          } catch {
+            
+          }
+          finish();
+        },
+      );
+    });
+  }
 
   async function writeDispatcherMark(
     sessionId: string,
@@ -1788,11 +2683,18 @@ export function createCordisDshHost(
     const store = markers;
     if (store === undefined || store.writeDispatcherMark === undefined) return;
     try {
+      
+      
+      
+      
+      
+      
       await store.writeDispatcherMark({
         sessionId,
         ...(parentSessionId !== undefined ? { parentSessionId } : {}),
         ...(generation !== undefined ? { generation } : {}),
-      });
+        origin: "top-level",
+      } as DurableDispatcherMark);
     } catch (error) {
       try {
         console.warn(
@@ -1832,17 +2734,35 @@ export function createCordisDshHost(
 
 
 
+
+
   function resumeMarkedDispatcher(
     childAgent: AgentLike,
     sessionId: string,
   ): void {
     const store = markers;
     if (store === undefined || store.readDispatcherMark === undefined) return;
-    if (dispatcherActivated.has(sessionId)) return;
+    if (dispatcherActivations.has(sessionId)) return;
     void Promise.resolve()
       .then(() => store.readDispatcherMark?.(sessionId))
       .then((mark) => {
         if (mark === undefined) return;
+        
+        
+        
+        
+        
+        const current = liveAgentOf(sessionId);
+        if (current !== childAgent) {
+          try {
+            console.warn(
+              `[multitask-dispatcher] dispatcher ${sessionId} was disposed before its mark resolved; activation skipped`,
+            );
+          } catch {
+            
+          }
+          return;
+        }
         
         
         
@@ -1890,12 +2810,20 @@ export function createCordisDshHost(
     
     
     
+    if (settledWorkerIds.has(workerId)) return false;
+    
+    
+    
+    
     
     if (workers.has(workerId)) {
       deliverParkedWorkerWake(workerId);
       return false;
     }
     const adopt = (parentSessionId: string): boolean => {
+      
+      
+      if (settledWorkerIds.has(workerId)) return false;
       if (workers.has(workerId)) {
         
         
@@ -1948,8 +2876,42 @@ export function createCordisDshHost(
     }
     void Promise.resolve()
       .then(() => store.readWorkerSession?.(workerId))
-      .then((row) => {
+      .then(async (row) => {
         if (row === undefined) return;
+        if (settledWorkerIds.has(workerId)) return;
+        
+        
+        
+        
+        try {
+          const parentMarkers = await store.readWorkerMarkers(
+            row.parentSessionId,
+          );
+          if (
+            parentMarkers.some(
+              (marker) =>
+                marker.workerId === workerId &&
+                isTerminalStatus(marker.status),
+            )
+          ) {
+            return;
+          }
+        } catch {
+          
+        }
+        
+        
+        
+        if (liveAgentOf(workerId) !== childAgent) {
+          try {
+            console.warn(
+              `[multitask-dispatcher] worker ${workerId} was disposed before its session row resolved; adoption skipped`,
+            );
+          } catch {
+            
+          }
+          return;
+        }
         workerSessions.set(row.sessionId, row.parentSessionId);
         adopt(row.parentSessionId);
       })
@@ -2038,6 +3000,25 @@ export function createCordisDshHost(
 
 
 
+  function recordDispatcherClassValue(
+    sessionId: string,
+    origin: DispatcherOrigin,
+  ): void {
+    if (dispatcherClasses.get(sessionId) === "spawned") return;
+    dispatcherClasses.set(sessionId, origin);
+  }
+
+  
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -2060,21 +3041,38 @@ export function createCordisDshHost(
     agent: AgentLike,
     sessionId: string,
   ): void {
-    if (onUserDispatcherResumed === undefined) return;
-    if (sessionKindOfSession === undefined) return;
-    if (sessionKindOfSession(session) !== "dispatcher") return;
+    
+    
+    
+    
+    
+    if (onUserDispatcherResumed === undefined) {
+      flushPendingWakeTurn(sessionId, agent);
+      return;
+    }
+    
+    
+    
+    if (readSessionKind(sessionKindOfSession, session) !== "dispatcher") {
+      flushPendingWakeTurn(sessionId, agent);
+      return;
+    }
+    
+    
     
     
     
     
     
     const origin: DispatcherOrigin =
-      readDispatcherClass(dispatcherClassOfSession, session) ?? "user";
+      readDispatcherClass(dispatcherClassOfSession, session) ??
+      dispatcherClassForSummon(sessionId);
     
     
     
     
-    dispatcherClasses.set(sessionId, origin);
+    
+    recordDispatcherClassValue(sessionId, origin);
     if (!resumedUserDispatchers.has(sessionId)) {
       resumedUserDispatchers.add(sessionId);
       try {
@@ -2141,6 +3139,14 @@ export function createCordisDshHost(
     if (child === undefined) return;
     const parentSessionId = String(child.session?.header?.parentSession ?? "");
     const childSessionId = String(child.session?.id ?? "");
+    if (childSessionId !== "") {
+      
+      
+      
+      
+      
+      resumeRequested.delete(childSessionId);
+    }
     if (parentSessionId === "") {
       
       
@@ -2170,7 +3176,11 @@ export function createCordisDshHost(
     if (
       childSessionId !== "" &&
       (reservedDispatcherIds.has(childSessionId) ||
-        dispatcherActivated.has(childSessionId))
+        
+        
+        
+        
+        dispatcherMarks.has(childSessionId))
     ) {
       
       
@@ -2197,14 +3207,30 @@ export function createCordisDshHost(
     if (workerAgentDef === undefined) return;
     if ((pendingSpawns.get(parentSessionId) ?? 0) === 0) return;
     if (typeof child.ctx !== "object" || child.ctx === null) return;
-    applyWorkerComposition(
-      child.ctx as Parameters<typeof applyWorkerComposition>[0],
-      workerAgentDef,
-      child,
-      
-      
-      buildWorkerLocalTools(child.session?.id),
-    );
+    
+    
+    
+    
+    
+    try {
+      applyWorkerComposition(
+        child.ctx as Parameters<typeof applyWorkerComposition>[0],
+        workerAgentDef,
+        child,
+        
+        
+        buildWorkerLocalTools(child.session?.id),
+      );
+    } catch (error) {
+      try {
+        console.warn(
+          `[multitask-dispatcher] worker ${childSessionId} could not be composed; it keeps its inherited surface:`,
+          error,
+        );
+      } catch {
+        
+      }
+    }
   });
 
   
@@ -2226,14 +3252,72 @@ export function createCordisDshHost(
     const record = payload as {
       agent?: { session?: { id?: unknown } };
     } | null;
-    const sessionId = record?.agent?.session?.id;
+    const disposedAgent = record?.agent;
+    const sessionId = disposedAgent?.session?.id;
     if (sessionId === undefined || sessionId === null) return;
-    resumedUserDispatchers.delete(String(sessionId));
+    const id = String(sessionId);
+    
+    
+    
+    
+    
+    const current = liveAgentOf(id);
+    if (
+      current !== undefined &&
+      disposedAgent !== undefined &&
+      current !== disposedAgent
+    ) {
+      return;
+    }
+    
+    
+    
+    
+    dispatcherActivations.delete(id);
+    resumedUserDispatchers.delete(id);
+    
+    
+    
+    
+    resumeRequested.delete(id);
+    
+    
+    
+    
+    const activation = workerActivations.get(id);
+    workerActivations.delete(id);
+    spawnControllers.delete(id);
+    workers.delete(id);
+    if (activation !== undefined) {
+      void Promise.resolve(activation.dispose()).catch((error) => {
+        try {
+          console.warn(
+            `[multitask-dispatcher] disposed worker ${id} could not be released:`,
+            error,
+          );
+        } catch {
+          
+        }
+      });
+    }
   });
 
   const host: CordisDshHost = {
     bindParent(agent: AgentLike, sessionId: string): void {
       parents.set(sessionId, agent);
+      
+      
+      
+      
+      
+      for (const workerId of [...parkedWorkerWakes.keys()]) {
+        const entry = workers.get(workerId);
+        const parentSessionId =
+          entry?.parentSessionId ?? workerSessions.get(workerId);
+        if (parentSessionId === sessionId) {
+          deliverParkedWorkerWake(workerId);
+        }
+      }
     },
 
     unbindParent(sessionId?: string): void {
@@ -2267,10 +3351,7 @@ export function createCordisDshHost(
     recordDispatcherClass(sessionId: string, origin: DispatcherOrigin): void {
       
       
-      
-      
-      if (dispatcherClasses.get(sessionId) === "spawned") return;
-      dispatcherClasses.set(sessionId, origin);
+      recordDispatcherClassValue(sessionId, origin);
     },
 
     dispatcherMarkAnswer(
@@ -2352,7 +3433,24 @@ export function createCordisDshHost(
       }
       try {
         const rows = await store.listWorkerSessions();
+        
+        
+        
+        
+        
+        
+        const terminalByParent = await terminalWorkerIdsByParent(
+          store,
+          rows.map((row) => row.parentSessionId),
+        );
         for (const row of rows) {
+          if (settledWorkerIds.has(row.sessionId)) continue;
+          if (
+            terminalByParent.get(row.parentSessionId)?.has(row.sessionId) ===
+            true
+          ) {
+            continue;
+          }
           
           
           
@@ -2379,11 +3477,19 @@ export function createCordisDshHost(
     },
 
     forgetWorkerWake(workerId: string): void {
+      
+      
+      
+      
+      
+      settledWorkerIds.add(workerId);
+      spawnedWorkerIds.delete(workerId);
       workerSessions.delete(workerId);
       
       
       
       parkedWorkerWakes.delete(workerId);
+      workerWakeDeliveries.delete(workerId);
       resumeRequested.delete(workerId);
     },
 
@@ -2392,8 +3498,37 @@ export function createCordisDshHost(
     },
 
     listLiveJobs(callerSessionId?: string): readonly JobSnapshotLike[] {
+      
+      
+      
+      
+      
+      let jobs: { list(callerSessionId?: unknown): readonly JobSnapshotLike[] } | undefined;
+      if (typeof ctx.get === "function") {
+        try {
+          const service = ctx.get("jobs");
+          if (
+            typeof service === "object" &&
+            service !== null &&
+            typeof (service as { list?: unknown }).list === "function"
+          ) {
+            jobs = service as {
+              list(callerSessionId?: unknown): readonly JobSnapshotLike[];
+            };
+          }
+        } catch {
+          
+        }
+      }
+      if (jobs === undefined) {
+        try {
+          jobs = ctx.jobs;
+        } catch {
+          return [];
+        }
+      }
       try {
-        return ctx.jobs.list(callerSessionId) ?? [];
+        return jobs?.list(callerSessionId) ?? [];
       } catch {
         return [];
       }
@@ -2466,7 +3601,31 @@ export function createCordisDshHost(
 
     emitStepBoundary(workerId: string): void {
       for (const cb of [...stepBoundaryCallbacks]) {
-        void cb(workerId);
+        
+        
+        
+        
+        try {
+          void Promise.resolve(cb(workerId)).catch((error) => {
+            try {
+              console.warn(
+                `[multitask-dispatcher] step-boundary delivery for worker ${workerId} failed:`,
+                error,
+              );
+            } catch {
+              
+            }
+          });
+        } catch (error) {
+          try {
+            console.warn(
+              `[multitask-dispatcher] step-boundary callback for worker ${workerId} threw:`,
+              error,
+            );
+          } catch {
+            
+          }
+        }
       }
     },
 
@@ -2554,6 +3713,7 @@ export function createCordisDshHost(
         parentSessionId: opts.parentSessionId,
         agentSessionId: reservedChildId,
       });
+      spawnedWorkerIds.add(reservedChildId);
       
       
       pendingSpawns.set(
@@ -2578,6 +3738,7 @@ export function createCordisDshHost(
         
         
         workers.delete(reservedChildId);
+        spawnedWorkerIds.delete(reservedChildId);
         throw error;
       } finally {
         const remaining = (pendingSpawns.get(opts.parentSessionId) ?? 1) - 1;
@@ -2586,11 +3747,34 @@ export function createCordisDshHost(
       }
       
       const workerId = String(activation.childId);
+      
+      
+      
+      
+      
+      if (settledWorkerIds.has(workerId)) {
+        workers.delete(reservedChildId);
+        spawnedWorkerIds.delete(reservedChildId);
+        if (workerId !== reservedChildId) spawnedWorkerIds.delete(workerId);
+        void Promise.resolve(activation.dispose()).catch((error) => {
+          try {
+            console.warn(
+              `[multitask-dispatcher] settled worker ${workerId} could not be released:`,
+              error,
+            );
+          } catch {
+            
+          }
+        });
+        return workerId;
+      }
       if (workerId !== reservedChildId) {
         
         
         
         workers.delete(reservedChildId);
+        spawnedWorkerIds.delete(reservedChildId);
+        spawnedWorkerIds.add(workerId);
         workers.set(workerId, {
           parentSessionId: opts.parentSessionId,
           agentSessionId: workerId,
@@ -2697,13 +3881,31 @@ export function createCordisDshHost(
           `CordisDshHost: session ${opts.parentSessionId} has no cwd, so a dispatcher summoned from it could never be cold-resumed (the host's cross-session route refuses a session without one). Nothing was created. Start the summoning chat in a directory and summon again.`,
         );
       }
-      const route = parent.options;
+      
+      
+      
+      
+      
+      
+      
+      const optionsRoute = parent.options ?? {};
+      const liveRoute = liveSummonerRoute(parent);
+      const provider = liveRoute.provider ?? optionsRoute.provider;
+      const model = liveRoute.model ?? optionsRoute.model;
+      const reasoningEffort =
+        liveRoute.reasoningEffort ?? optionsRoute.reasoningEffort;
+      const maxTokens = liveRoute.maxTokens ?? optionsRoute.maxTokens;
       const agentOptions: AgentOptionsLike | undefined =
-        typeof route?.provider === "string" &&
-        typeof route.model === "string" &&
-        route.provider !== "" &&
-        route.model !== ""
-          ? { provider: route.provider, model: route.model }
+        typeof provider === "string" &&
+        provider !== "" &&
+        typeof model === "string" &&
+        model !== ""
+          ? {
+              provider,
+              model,
+              ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+              ...(maxTokens !== undefined ? { maxTokens } : {}),
+            }
           : undefined;
       
       
@@ -2713,7 +3915,71 @@ export function createCordisDshHost(
       const reservedChildId = randomUUID();
       
       let spawnedId: string | null = null;
+      
+
+
+
+      let activationChildId: string | null = null;
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      const presetRegistry = readAgentPresets(ctx);
+      
+
+
+
+
+
+      let summonerPreset: string | undefined;
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      const summonerWorkspace = readWorkspaceOfSession(ctx, opts.parentSessionId);
       try {
+        
+        
+        
+        
+        
+        if (presetRegistry !== undefined) {
+          try {
+            summonerPreset =
+              presetRegistry.presetForSession(parent.session) ?? undefined;
+          } catch (error) {
+            summonerPreset = undefined;
+            try {
+              console.warn(
+                `[multitask-dispatcher] preset lookup for summoner ${opts.parentSessionId} failed; summoning without a preset:`,
+                error,
+              );
+            } catch {
+              
+            }
+          }
+        }
         
         
         
@@ -2770,16 +4036,25 @@ export function createCordisDshHost(
         }
         const handle = await create.call(ctx.agents, {
           sessionId: reservedChildId,
-          meta: { cwd: summonerCwd },
+          
+          
+          
+          
+          
+          
+          
+          
+          
+          
+          
+          meta: {
+            cwd: summonerCwd,
+            ...(summonerPreset === undefined
+              ? {}
+              : { agentPreset: summonerPreset }),
+          },
           ...(agentOptions === undefined ? {} : { agentOptions }),
-          setup: (agentCtx, agent) => {
-            
-            
-            
-            
-            
-            
-            void agentCtx;
+          setup: async (agentCtx, agent) => {
             
             
             
@@ -2789,9 +4064,54 @@ export function createCordisDshHost(
             
             
             
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            if (presetRegistry !== undefined && summonerPreset !== undefined) {
+              try {
+                await presetRegistry.mount(agentCtx, summonerPreset);
+              } catch (error) {
+                const detail =
+                  error instanceof Error ? error.message : String(error);
+                throw new Error(
+                  `CordisDshHost: summoned dispatcher could not join agent preset "${summonerPreset}": ${detail}`,
+                );
+              }
+            }
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            const activationId = String(agent.session?.id ?? reservedChildId);
+            activationChildId = activationId;
+            if (activationId !== reservedChildId) {
+              dispatcherMarks.set(activationId, opts.parentSessionId);
+              dispatcherGenerations.set(activationId, childGeneration);
+            }
             activateSummonedDispatcher(
               agent,
-              reservedChildId,
+              activationId,
               childGeneration,
               false,
               opts.title,
@@ -2802,7 +4122,26 @@ export function createCordisDshHost(
         
         
         
-        const dispatcherId = String(handle.agent.session.id ?? reservedChildId);
+        
+        
+        
+        
+        
+        
+        const createdId = handle.agent.session?.id;
+        const dispatcherId =
+          createdId === undefined || createdId === null || String(createdId) === ""
+            ? reservedChildId
+            : String(createdId);
+        if (dispatcherId !== reservedChildId) {
+          try {
+            console.warn(
+              `[multitask-dispatcher] host created session ${dispatcherId} instead of the reserved id ${reservedChildId}; the dispatcher continues under the host-assigned id`,
+            );
+          } catch {
+            
+          }
+        }
         spawnedId = dispatcherId;
         
         
@@ -2811,30 +4150,110 @@ export function createCordisDshHost(
         
         
         
-        handle.agent.followup({
-          id: `multitask-spawn-${randomUUID()}`,
-          role: "user",
-          content: textBlocks(opts.prompt),
-          source: { kind: WAKE_SOURCE_KIND },
-        });
+        
+        
+        
+        
+        
+        
+        
+        await boundedBookkeeping(
+          writeDispatcherMark(
+            dispatcherId,
+            opts.parentSessionId,
+            childGeneration,
+          ),
+          `dispatcher mark for ${dispatcherId}`,
+        );
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        if (summonerWorkspace !== undefined) {
+          
+          
+          await boundedBookkeeping(
+            Promise.resolve()
+              .then(() => summonerWorkspace.attachSession(dispatcherId))
+              .catch((error: unknown) => {
+                try {
+                  console.warn(
+                    `[multitask-dispatcher] summoned session ${dispatcherId} could not be filed under its summoner's workspace:`,
+                    error,
+                  );
+                } catch {
+                  
+                }
+              }),
+            `workspace attach for ${dispatcherId}`,
+          );
+        }
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        const handoffPrompt = `${formatSummoningDispatcherHandoffLine(
+          opts.parentSessionId,
+        )}\n\n${opts.prompt}`;
+        try {
+          handle.agent.followup({
+            id: `multitask-spawn-${randomUUID()}`,
+            role: "user",
+            content: textBlocks(handoffPrompt),
+            source: { kind: WAKE_SOURCE_KIND },
+          });
+        } catch (error) {
+          try {
+            console.warn(
+              `[multitask-dispatcher] summoned dispatcher ${dispatcherId} could not be given its first turn:`,
+              error,
+            );
+          } catch {
+            
+          }
+        }
         
         
         
         flushPendingWakeTurn(dispatcherId, handle.agent);
-        
-        
-        
-        
-        
-        
-        
-        
-        
-        await writeDispatcherMark(
-          dispatcherId,
-          opts.parentSessionId,
-          childGeneration,
-        );
         
         
         
@@ -2845,16 +4264,20 @@ export function createCordisDshHost(
         
         
         
-        if (spawnedId === null) {
-          dispatcherGenerations.delete(reservedChildId);
-        }
         
         
         
         
         
-        if (spawnedId !== reservedChildId) {
-          dispatcherMarks.delete(reservedChildId);
+        const phantomIds = new Set<string>([reservedChildId]);
+        if (activationChildId !== null) phantomIds.add(activationChildId);
+        if (spawnedId !== null) phantomIds.delete(spawnedId);
+        for (const id of phantomIds) {
+          dispatcherMarks.delete(id);
+          dispatcherGenerations.delete(id);
+          dispatcherClasses.delete(id);
+          dispatcherActivations.delete(id);
+          reservedDispatcherIds.delete(id);
         }
       }
     },
@@ -2862,10 +4285,27 @@ export function createCordisDshHost(
     async interruptWorker(workerId: string): Promise<void> {
       
       
+      
+      
+      
+      
+      
+      
+      
+      
+      
       const entry = workers.get(workerId);
+      const parentSessionId =
+        entry?.parentSessionId ?? workerSessions.get(workerId);
       const parent =
-        entry !== undefined ? parents.get(entry.parentSessionId) : undefined;
-      if (parent === undefined) return;
+        parentSessionId === undefined
+          ? undefined
+          : (parents.get(parentSessionId) ?? liveAgentOf(parentSessionId));
+      if (parent === undefined) {
+        throw new Error(
+          `CordisDshHost: no parent agent bound for worker ${workerId}; the interrupt was not issued`,
+        );
+      }
       
       ctx.subagents.interrupt(workerId, {
         kind: "ancestor",
@@ -2878,19 +4318,25 @@ export function createCordisDshHost(
       
       
       
-      const facade = readSessionController(ctx);
-      if (facade !== undefined) {
-        const found = await facade.resolveAgent(workerId);
-        if ("error" in found) throw found.error;
-        found.agent.followup(wakeUserMessage(message));
-        return;
-      }
+      
+      
+      
+      
+      
+      
+      
+      
+      
       
       
       
       const entry = workers.get(workerId);
+      const parentSessionId =
+        entry?.parentSessionId ?? workerSessions.get(workerId);
       const parent =
-        entry !== undefined ? parents.get(entry.parentSessionId) : undefined;
+        parentSessionId === undefined
+          ? undefined
+          : parents.get(parentSessionId);
       if (parent === undefined) {
         throw new Error("CordisDshHost: no parent agent bound; cannot send");
       }
@@ -2941,14 +4387,16 @@ export function createCordisDshHost(
       offAgentDisposed();
       pendingSpawns.clear();
       reservedDispatcherIds.clear();
-      dispatcherActivated.clear();
+      dispatcherActivations.clear();
       dispatcherMarks.clear();
       dispatcherGenerations.clear();
       resumeRequested.clear();
+      resumeShortCircuitLogged.clear();
       resumedUserDispatchers.clear();
       pendingWakeTurns.clear();
       workerSessions.clear();
       parkedWorkerWakes.clear();
+      workerWakeDeliveries.clear();
       
       
       for (const controller of spawnControllers.values()) {
@@ -2959,6 +4407,7 @@ export function createCordisDshHost(
       workerActivations.clear();
       void Promise.allSettled(activations.map((a) => a.dispose()));
       workers.clear();
+      spawnedWorkerIds.clear();
       activityRing.clearAll();
       settledWorkerIds.clear();
       workerResults.clear();

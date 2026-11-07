@@ -304,6 +304,11 @@ export function buildPeerRosterSnapshot(
 
 
 
+
+
+
+
+
 export function appendPeerRosterTail(
   text: string,
   snapshot?: PeerRosterSnapshot | null,
@@ -456,7 +461,6 @@ export function assembleWakeTurn(
 
 
 
-
 export function assemblePeerWakeTurn(
   notices: readonly PeerNotice[],
   language: PolicyLanguage = "en",
@@ -482,7 +486,14 @@ export function assemblePeerWakeTurn(
   } else {
     for (const notice of notices) {
       sections.push("");
-      sections.push(`### ${notice.fromName} (${notice.fromAgentId})`);
+      
+      
+      
+      sections.push(
+        notice.fromName === notice.fromAgentId
+          ? `### ${notice.fromAgentId}`
+          : `### ${notice.fromName} (${notice.fromAgentId})`,
+      );
       sections.push(
         `- ${zh ? "目标" : "Target"}: ${peerTargetLabel(notice.to)}`,
       );
@@ -502,15 +513,15 @@ export function assemblePeerWakeTurn(
   }
 
   sections.push("");
-  sections.push(headings[2]);
-  sections.push("");
+  
+  
   
   
   
   
   sections.push(
     notices.length > 0 && notices.every(isWorkerReply)
-      ? buildWorkerReplyWakeInstructionsBlock(language)
+      ? buildWorkerReplyWakeInstructionsBlock(language, origin)
       : buildPeerWakeInstructionsBlock(language, origin),
   );
   return sections.join("\n");

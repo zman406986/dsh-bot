@@ -133,14 +133,73 @@ function warnLine(message: string): void {
 
 
 
+export const RACOONS_JOURNAL_FULL_TEXT_ENV = "DSH_RACOONS_JOURNAL_FULL_TEXT";
+
+
+export interface JournalSinkOptions {
+  
+
+
+
+
+
+  readonly includeText?: boolean;
+}
+
+
+
+
+
+
+
+function metadataOnlyJournalFields(
+  record: RacoonsJournalRecord,
+): Record<string, unknown> {
+  const fields: Record<string, unknown> = { ...record };
+  delete fields["raw"];
+  for (const key of ["replacements", "appendRecords"]) {
+    const value = fields[key];
+    if (!Array.isArray(value)) continue;
+    fields[key] = value.map((entry) => {
+      if (entry === null || typeof entry !== "object") return entry;
+      const copy: Record<string, unknown> = { ...(entry as Record<string, unknown>) };
+      delete copy["text"];
+      return copy;
+    });
+  }
+  return fields;
+}
+
+
+
+
+
+
+
+
+
+
+
 export function createJournalSink(
   write: (line: string) => void = (line) => {
     console.info(line);
   },
+  options: JournalSinkOptions = {},
 ): (record: RacoonsJournalRecord) => void {
+  const includeText =
+    options.includeText ??
+    (() => {
+      try {
+        return process.env[RACOONS_JOURNAL_FULL_TEXT_ENV] === "1";
+      } catch {
+        return false;
+      }
+    })();
   return (record) => {
     try {
-      const fields: Record<string, unknown> = { ...record };
+      const fields = includeText
+        ? { ...record }
+        : metadataOnlyJournalFields(record);
       delete fields["kind"];
       write(`racoons: ${record.kind} ${JSON.stringify(fields)}`);
     } catch {

@@ -14,6 +14,11 @@
 
 
 
+
+
+
+
+
 export const REPORT_CLAMP_CHARS = 4000;
 
 
@@ -74,16 +79,49 @@ export function clampReport(
 }
 
 
+
+
+
+
+
+const EMPTY_ERROR_MARKER = "worker failed with no message";
+
+
+
+
+
+
+export function emptyErrorReportBody(
+  transcriptRef: string | null = null,
+): string {
+  const pointer =
+    transcriptRef !== null && transcriptRef.length > 0
+      ? ` Full transcript: ${transcriptRef}`
+      : "";
+  return `Worker failed. No error message was recorded.${pointer}`;
+}
+
+
 export function clampError(
   raw: string | null | undefined,
   options?: { limit?: number },
 ): string {
   const limit = options?.limit ?? ERROR_CLAMP_CHARS;
   const text = (raw ?? "").trim();
-  if (text.length === 0) return "worker failed with no message";
+  if (text.length === 0) return "No error message was recorded.";
   if (text.length <= limit) return text;
   return `${text.slice(0, limit)}…\n[error truncated: ${limit} of ${text.length} characters.]`;
 }
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -94,9 +132,27 @@ export function formatWakeReportBody(
   report: string | null | undefined,
   transcriptRef: string | null = null,
 ): string {
-  if (status === "aborted") return abortedReportBody();
+  if (status === "aborted") {
+    const text = (report ?? "").trim();
+    if (
+      text.length === 0 ||
+      text === emptyReportPlaceholder() ||
+      text === abortedReportBody()
+    ) {
+      return abortedReportBody();
+    }
+    return `Worker stopped before completion. Partial report:\n${clampReport(text, { transcriptRef })}`;
+  }
   if (status === "error") {
-    return `Worker failed:\n${clampError(report)}`;
+    const text = (report ?? "").trim();
+    if (
+      text.length === 0 ||
+      text === emptyReportPlaceholder() ||
+      text === EMPTY_ERROR_MARKER
+    ) {
+      return emptyErrorReportBody(transcriptRef);
+    }
+    return `Worker failed:\n${clampError(text)}`;
   }
   return clampReport(report, { transcriptRef });
 }

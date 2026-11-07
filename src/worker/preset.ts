@@ -63,6 +63,10 @@ export interface WorkerCompositionContext {
 
 
 
+
+
+
+
 export function globalToolNames(
   ctx: WorkerCompositionContext,
   scope?: unknown,
@@ -73,6 +77,72 @@ export function globalToolNames(
     return new Set();
   }
 }
+
+type ScopedToolsRead =
+  | { readonly ok: true; readonly names: ReadonlySet<string> }
+  | { readonly ok: false; readonly reason: "unavailable" | "threw" | "empty" };
+
+
+
+
+
+
+function readScopedToolNames(
+  ctx: WorkerCompositionContext,
+  scope: unknown,
+): ScopedToolsRead {
+  const tools = ctx.tools;
+  if (tools === undefined) return { ok: false, reason: "unavailable" };
+  let schemas: ReadonlyArray<{ readonly name: string }>;
+  try {
+    schemas = tools.schemas(scope);
+  } catch {
+    return { ok: false, reason: "threw" };
+  }
+  if (!Array.isArray(schemas) || schemas.length === 0) {
+    return { ok: false, reason: "empty" };
+  }
+  const names = new Set<string>();
+  for (const schema of schemas) {
+    if (schema !== null && typeof schema === "object" && typeof schema.name === "string") {
+      names.add(schema.name);
+    }
+  }
+  return names.size > 0
+    ? { ok: true, names }
+    : { ok: false, reason: "empty" };
+}
+
+
+function unreadableSurfaceError(
+  reason: "unavailable" | "threw" | "empty",
+): Error {
+  if (reason === "threw") {
+    return new Error(
+      "worker composition: tools.schemas() failed; refusing to spawn a worker without the tool barrier",
+    );
+  }
+  if (reason === "unavailable") {
+    return new Error(
+      "worker composition: the context exposes no scoped tools surface; refusing to spawn an unrestricted worker",
+    );
+  }
+  return new Error(
+    "worker composition: the scoped tool set is empty; refusing to spawn a worker whose barrier cannot be applied",
+  );
+}
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -99,21 +169,38 @@ export function applyWorkerComposition(
     applied += 1;
   }
   const tools = ctx.tools;
-  if (tools !== undefined) {
-    const known = globalToolNames(ctx, scope);
-    const deny = def.resolveToolFilter(known).deny;
-    
-    if (deny.length > 0) {
-      tools.restrict({ deny });
-      applied += 1;
+  if (tools === undefined) {
+    throw unreadableSurfaceError("unavailable");
+  }
+  const read = readScopedToolNames(ctx, scope);
+  if (!read.ok) {
+    if (read.reason === "empty" && typeof tools.restrict !== "function") {
+      
+      
+    } else {
+      throw unreadableSurfaceError(read.reason);
     }
-    
-    
-    if (tools.register !== undefined) {
-      for (const definition of workerTools ?? []) {
-        tools.register(definition);
-        applied += 1;
-      }
+  } else {
+    const deny = def.resolveToolFilter(read.names).deny;
+    if (deny.length === 0) {
+      throw new Error(
+        "worker composition: no denied verb is present on the scoped tool surface; refusing to spawn without a tool barrier",
+      );
+    }
+    if (typeof tools.restrict !== "function") {
+      throw new Error(
+        "worker composition: tools.restrict() is unavailable; refusing to spawn a worker without the tool barrier",
+      );
+    }
+    tools.restrict({ deny });
+    applied += 1;
+  }
+  
+  
+  if (tools.register !== undefined) {
+    for (const definition of workerTools ?? []) {
+      tools.register(definition);
+      applied += 1;
     }
   }
   return applied;

@@ -29,6 +29,19 @@ export interface SendMessageCall {
 }
 
 
+
+
+
+
+
+
+
+export interface InterruptCall {
+  workerId: string;
+  authorityAvailable: boolean;
+}
+
+
 export interface WakeOriginCall {
   sessionId: string;
   origin: AgentMessageWakeOrigin | undefined;
@@ -49,7 +62,22 @@ export class FakeDshHost implements DshHost {
 
   readonly dispatcherSpawnCalls: DispatcherSpawnCall[] = [];
   readonly interruptCalls: string[] = [];
+  
+
+
+
+
+  readonly interruptAuthorityCalls: InterruptCall[] = [];
+  
+
+
+
+
+
+  readonly noInterruptAuthority = new Set<string>();
   readonly sendMessageCalls: SendMessageCall[] = [];
+  
+  readonly sendMessageFailures: Array<SendMessageCall & { error: unknown }> = [];
   readonly wakeCalls: string[] = [];
   
 
@@ -76,6 +104,8 @@ export class FakeDshHost implements DshHost {
 
   #settledCallbacks: Array<(event: SettledEvent) => void> = [];
   #stepBoundaryCallbacks: Array<(workerId: string) => void | Promise<void>> = [];
+  
+  #nextSendMessageFailure: { error: unknown } | null = null;
   #nextId = 1;
   
 
@@ -101,6 +131,19 @@ export class FakeDshHost implements DshHost {
   async spawnDispatcher(
     opts: DispatcherSpawnOptions,
   ): Promise<DispatcherSpawnResult> {
+    
+    
+    
+    
+    if (
+      typeof opts?.parentSessionId !== "string" ||
+      opts.parentSessionId.trim() === ""
+    ) {
+      throw new Error(
+        "FakeDshHost: spawnDispatcher requires a non-empty parentSessionId " +
+          "(the core type forbids a missing parent)",
+      );
+    }
     const dispatcherId = `fake-dispatcher-${this.#nextDispatcherId++}`;
     this.dispatcherSpawnCalls.push({ opts, dispatcherId });
     return { dispatcherId };
@@ -108,10 +151,43 @@ export class FakeDshHost implements DshHost {
 
   async interruptWorker(workerId: string): Promise<void> {
     this.interruptCalls.push(workerId);
+    const authorityAvailable = !this.noInterruptAuthority.has(workerId);
+    this.interruptAuthorityCalls.push({ workerId, authorityAvailable });
+    
+    
+    
+    
+    
+    if (!authorityAvailable) {
+      throw new Error(
+        `CordisDshHost: no parent agent bound for worker ${workerId}; the interrupt was not issued`,
+      );
+    }
   }
 
   async sendMessage(workerId: string, message: string): Promise<void> {
-    this.sendMessageCalls.push({ workerId, message });
+    const call: SendMessageCall = { workerId, message };
+    this.sendMessageCalls.push(call);
+    const failure = this.#nextSendMessageFailure;
+    if (failure !== null) {
+      this.#nextSendMessageFailure = null;
+      this.sendMessageFailures.push({ ...call, error: failure.error });
+      throw failure.error;
+    }
+  }
+
+  
+
+
+
+
+
+  failNextSendMessage(
+    error: unknown = new Error(
+      "CordisDshHost: no parent agent bound; cannot send",
+    ),
+  ): void {
+    this.#nextSendMessageFailure = { error };
   }
 
   

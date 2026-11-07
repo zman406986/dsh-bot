@@ -1,6 +1,7 @@
 import type { DshHost } from "./dsh-host.js";
 import {
   isTerminalStatus,
+  type SettledEvent,
   type SpawnRequest,
   type SpawnResult,
   type SteerResult,
@@ -124,6 +125,20 @@ export type EnqueueExternalJobResult =
 
 
 
+export type UnknownStateReleaseOutcome =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly reason: "not-held" | "hold-release-failed";
+      readonly detail: string;
+    };
+
+
+
+
+
+
+
 export interface RedriveReport {
   readonly redriven: readonly TodoItem[];
   readonly lost: readonly TodoItem[];
@@ -145,6 +160,10 @@ export interface MultitaskWakeOptions {
   
   readonly coalesceFailBudget?: number;
   
+
+
+
+
   readonly onDegraded?: (info: WakeBusDegradedInfo) => void;
 }
 
@@ -154,6 +173,25 @@ export interface MultitaskWakeOptions {
 export interface MultitaskAwaitOptions {
   
   readonly now?: () => number;
+  
+  readonly schedule?: (fn: () => void, ms: number) => () => void;
+}
+
+
+
+
+
+
+
+
+
+
+
+export interface MultitaskSteerOptions {
+  
+  readonly retryDelayMs?: number;
+  
+  readonly maxRetries?: number;
   
   readonly schedule?: (fn: () => void, ms: number) => () => void;
 }
@@ -181,7 +219,10 @@ export interface MultitaskOptions {
 
 
 
-  readonly onRosterChanged?: (parentSessionId: string) => void;
+
+  readonly onRosterChanged?: (
+    parentSessionId: string,
+  ) => void | Promise<void>;
   
 
 
@@ -240,9 +281,14 @@ export interface MultitaskOptions {
 
 
 
-  readonly onInboxJobResolved?: (resolution: InboxJobResolution) => void;
+
+  readonly onInboxJobResolved?: (
+    resolution: InboxJobResolution,
+  ) => void | Promise<void>;
   
   readonly awaits?: MultitaskAwaitOptions;
+  
+  readonly steer?: MultitaskSteerOptions;
   
 
 
@@ -354,6 +400,10 @@ export interface Multitask {
 
 
 
+
+
+
+
   markDelivered(todoId: string, replyText?: string): boolean;
   
 
@@ -405,7 +455,20 @@ export interface Multitask {
 
 
 
+
+
   releaseUnknownStateHold(workerId: string): Promise<boolean>;
+  
+
+
+
+
+
+
+
+  releaseUnknownStateHoldOutcome(
+    workerId: string,
+  ): Promise<UnknownStateReleaseOutcome>;
   
 
 
@@ -487,6 +550,11 @@ export interface Multitask {
 
 
 
+
+
+
+
+
   awaitWorker(
     parentSessionId: string,
     workerId: string,
@@ -546,6 +614,35 @@ export function createMultitask(
 
 
   const adoptedAwaitingMarker = new Map<string, string>();
+  
+
+
+
+
+
+
+
+
+  const pendingSettles = new Map<string, SettledEvent>();
+  
+
+
+
+
+  const steerSendInFlight = new Set<string>();
+  
+  const steerRetryTimers = new Map<string, () => void>();
+  
+  const steerRetryAttempts = new Map<string, number>();
+  const steerOptions = options?.steer;
+  const steerRetryDelayMs = steerOptions?.retryDelayMs ?? 100;
+  const steerMaxRetries = steerOptions?.maxRetries ?? 2;
+  const steerSchedule =
+    steerOptions?.schedule ??
+    ((fn: () => void, ms: number): (() => void) => {
+      const handle = setTimeout(fn, ms);
+      return () => clearTimeout(handle);
+    });
   const steerQueue: SteerQueue = createSteerQueue();
   const todoLedger: TodoLedger = createTodoLedger();
   const peerInbox: PeerInbox = createPeerInbox(options?.peer);
@@ -569,13 +666,17 @@ export function createMultitask(
       
       
       
-      void host.requestDispatcherWakeup(sessionId, origin);
+      
+      
+      
+      
+      return host.requestDispatcherWakeup(sessionId, origin);
     },
     onInterrupt: (sessionId) => {
       
       
       if (typeof host.requestDispatcherInterrupt === "function") {
-        void host.requestDispatcherInterrupt(sessionId);
+        return host.requestDispatcherInterrupt(sessionId);
       }
     },
     onDrain: (event) => {
@@ -598,11 +699,55 @@ export function createMultitask(
       : {}),
   });
   
+
+
+
+
+
+  function warnBestEffort(what: string, error: unknown): void {
+    try {
+      console.warn(`[multitask-dispatcher] ${what}:`, error);
+    } catch {
+      
+    }
+  }
+
+  
+
+
+
+
+
+
+
+  function durabilityBestEffort(
+    what: string,
+    run: () => void | Promise<void>,
+  ): void {
+    try {
+      const result = run();
+      if (result === undefined) return;
+      void Promise.resolve(result).catch((error: unknown) => {
+        warnBestEffort(what, error);
+      });
+    } catch (error) {
+      warnBestEffort(what, error);
+    }
+  }
+
+  
   function notifyRosterChanged(parentSessionId: string): void {
     const observer = options?.onRosterChanged;
     if (observer === undefined) return;
     try {
-      observer(parentSessionId);
+      const result = observer(parentSessionId);
+      if (result !== undefined) {
+        
+        
+        void Promise.resolve(result).catch(() => {
+          
+        });
+      }
     } catch {
       
     }
@@ -623,17 +768,9 @@ export function createMultitask(
       
     }
     if (durability === undefined) return;
-    void Promise.resolve(durability.deleteWorkerSession?.(workerId)).catch(
-      (error) => {
-        try {
-          console.warn(
-            `[multitask-dispatcher] worker session row for ${workerId} could not be dropped:`,
-            error,
-          );
-        } catch {
-          
-        }
-      },
+    durabilityBestEffort(
+      `worker session row for ${workerId} could not be dropped`,
+      () => durability.deleteWorkerSession?.(workerId),
     );
   }
 
@@ -646,7 +783,12 @@ export function createMultitask(
     const hook = options?.onInboxJobResolved;
     if (hook === undefined) return;
     try {
-      hook(resolution);
+      const result = hook(resolution);
+      if (result !== undefined) {
+        void Promise.resolve(result).catch(() => {
+          
+        });
+      }
     } catch {
       
     }
@@ -658,6 +800,21 @@ export function createMultitask(
   ): TodoExternalOrigin | undefined {
     if (todoId === null) return undefined;
     return todoLedger.get(todoId)?.external ?? undefined;
+  }
+
+  
+
+
+
+
+
+
+  function dropObligationMarker(workerId: string | null): void {
+    if (durability === undefined || workerId === null) return;
+    durabilityBestEffort(
+      `worker marker for ${workerId} could not be dropped`,
+      () => durability.deleteWorkerMarker(workerId),
+    );
   }
 
   
@@ -714,6 +871,46 @@ export function createMultitask(
   }
 
   
+
+
+
+
+
+
+
+  function restoreLedgerLink(args: {
+    readonly workerId: string;
+    readonly sessionId: string;
+    readonly title: string;
+    readonly streamKey: string;
+    readonly todoId: string | null;
+    
+
+
+
+    readonly status: "pending" | "in_progress";
+    readonly redriveAttempts: number;
+    readonly external?: TodoExternalOrigin;
+    readonly nowMs?: number;
+  }): void {
+    if (args.todoId === null) return;
+    if (todoLedger.get(args.todoId) !== undefined) return;
+    todoLedger.create({
+      sessionId: args.sessionId,
+      id: args.todoId,
+      title: args.title,
+      status: args.status,
+      streamKey: args.streamKey,
+      
+      
+      redriveAttempts: args.redriveAttempts,
+      ...(args.external !== undefined ? { external: args.external } : {}),
+      ...(args.nowMs !== undefined ? { nowMs: args.nowMs } : {}),
+    });
+    todoLedger.linkWorker(args.todoId, args.workerId, args.streamKey);
+  }
+
+  
   
 
 
@@ -761,23 +958,42 @@ export function createMultitask(
     });
   }
 
-  host.onWorkerSettled((event) => {
+  
+
+
+
+
+
+
+
+
+
+  function applySettle(event: SettledEvent): boolean {
     const next = transition(event.workerId, {
       type: "settled",
       status: event.status,
     });
     
-    if (next === undefined) return;
+    if (next === undefined) return false;
     const record = workers.get(event.workerId);
-    if (record === undefined) return;
+    if (record === undefined) return false;
     if (event.transcriptRef !== undefined) {
       record.transcriptRef = event.transcriptRef;
     }
     
     
+    steerQueue.clear(event.workerId);
+    clearSteerRetry(event.workerId);
+    
+    
     if (event.status === "aborted") {
       cancelLinkedTodo(record);
-      void durability?.deleteWorkerMarker(record.workerId);
+      if (durability !== undefined) {
+        durabilityBestEffort(
+          `worker marker for ${record.workerId} could not be dropped`,
+          () => durability.deleteWorkerMarker(record.workerId),
+        );
+      }
     } else {
       
       
@@ -801,10 +1017,20 @@ export function createMultitask(
         
         
         
-        void Promise.resolve(
-          durability.writeWorkerMarker(
-            toDurableMarker(record, todoExternalOf(record.todoId)),
-          ),
+        
+        
+        
+        
+        
+        
+        
+        
+        durabilityBestEffort(
+          `worker marker for ${record.workerId} could not be written`,
+          () =>
+            durability.writeWorkerMarker(
+              toDurableMarker(record, todoExternalOf(record.todoId)),
+            ),
         );
       }
     }
@@ -834,20 +1060,204 @@ export function createMultitask(
       title: record.title,
       resultText: event.report,
     });
+    return true;
+  }
+
+  host.onWorkerSettled((event) => {
+    
+    
+    
+    
+    
+    
+    if (
+      workers.get(event.workerId) === undefined &&
+      adoptedAwaitingMarker.has(event.workerId)
+    ) {
+      if (!pendingSettles.has(event.workerId)) {
+        pendingSettles.set(event.workerId, event);
+      }
+      return;
+    }
+    applySettle(event);
   });
 
   
+  function cancelSteerRetryTimer(workerId: string): void {
+    const cancel = steerRetryTimers.get(workerId);
+    if (cancel === undefined) return;
+    steerRetryTimers.delete(workerId);
+    try {
+      cancel();
+    } catch {
+      
+    }
+  }
+
   
+  function clearSteerRetry(workerId: string): void {
+    cancelSteerRetryTimer(workerId);
+    steerRetryAttempts.delete(workerId);
+  }
+
   
-  host.onStepBoundary((workerId) => {
+
+
+
+
+
+  function scheduleSteerRetry(workerId: string): void {
+    if (steerRetryTimers.has(workerId)) return;
+    const spent = steerRetryAttempts.get(workerId) ?? 0;
+    if (spent >= steerMaxRetries) return;
+    steerRetryAttempts.set(workerId, spent + 1);
+    const cancel = steerSchedule(() => {
+      steerRetryTimers.delete(workerId);
+      
+      
+      
+      void attemptSteerSend(workerId, true);
+    }, steerRetryDelayMs);
+    steerRetryTimers.set(workerId, cancel);
+  }
+
+  
+
+
+
+
+
+
+
+
+
+
+
+  function attemptSteerSend(
+    workerId: string,
+    fromRetry = false,
+  ): Promise<void> | undefined {
     const record = workers.get(workerId);
-    if (record === undefined || record.status !== "steering") return;
-    const latest = steerQueue.pop(workerId);
-    if (latest === undefined) return;
-    return host.sendMessage(workerId, wrapParentCorrection(latest)).then(() => {
-      transition(workerId, { type: "steer-injected" });
-    });
-  });
+    if (record === undefined || record.status !== "steering") {
+      clearSteerRetry(workerId);
+      steerSendInFlight.delete(workerId);
+      return undefined;
+    }
+    const pending = steerQueue.peek(workerId);
+    if (pending === undefined) {
+      clearSteerRetry(workerId);
+      steerSendInFlight.delete(workerId);
+      return undefined;
+    }
+    if (steerSendInFlight.has(workerId)) return undefined;
+    
+    
+    if (fromRetry) {
+      cancelSteerRetryTimer(workerId);
+    } else {
+      clearSteerRetry(workerId);
+    }
+    steerSendInFlight.add(workerId);
+    const onFailure = (error: unknown): void => {
+      steerSendInFlight.delete(workerId);
+      
+      
+      
+      
+      
+      warnBestEffort(
+        `steer for ${workerId} could not be delivered; it stays parked`,
+        error,
+      );
+      scheduleSteerRetry(workerId);
+    };
+    let result: void | Promise<void>;
+    try {
+      result = host.sendMessage(workerId, wrapParentCorrection(pending));
+    } catch (error) {
+      onFailure(error);
+      return undefined;
+    }
+    return Promise.resolve(result).then(
+      () => {
+        steerSendInFlight.delete(workerId);
+        clearSteerRetry(workerId);
+        const replaced = steerQueue.peek(workerId) !== pending;
+        if (!replaced) steerQueue.pop(workerId);
+        
+        
+        if (steerQueue.peek(workerId) === undefined) {
+          transition(workerId, { type: "steer-injected" });
+        }
+      },
+      onFailure,
+    );
+  }
+
+  host.onStepBoundary((workerId) => attemptSteerSend(workerId));
+
+  
+
+
+
+
+
+  async function releaseHold(
+    workerId: string,
+  ): Promise<UnknownStateReleaseOutcome> {
+    const hold = unknownStateHolds.get(workerId);
+    if (hold === undefined) {
+      return {
+        ok: false,
+        reason: "not-held",
+        detail: `no unknown-state hold for worker ${workerId}`,
+      };
+    }
+    
+    
+    
+    
+    
+    
+    
+    if (durability !== undefined) {
+      try {
+        await Promise.resolve(durability.deleteWorkerMarker(workerId));
+      } catch (error) {
+        warnBestEffort(
+          `worker marker for ${workerId} could not be dropped; the hold was not released`,
+          error,
+        );
+        return {
+          ok: false,
+          reason: "hold-release-failed",
+          detail:
+            `the durable marker for ${workerId} could not be dropped; ` +
+            `the stream key is still held and the release can be retried`,
+        };
+      }
+      
+      
+      
+      
+      try {
+        await Promise.resolve(durability.deleteWorkerSession?.(workerId));
+      } catch (error) {
+        warnBestEffort(
+          `worker session row for ${workerId} could not be dropped`,
+          error,
+        );
+      }
+    }
+    unknownStateHolds.delete(workerId);
+    
+    try {
+      host.forgetWorkerWake?.(workerId);
+    } catch {
+      
+    }
+    return { ok: true };
+  }
 
   return {
     async spawnWorker(request: SpawnRequest): Promise<SpawnResult> {
@@ -1014,12 +1424,28 @@ export function createMultitask(
         
         
         
+        
+        
+        
+        
+        
+        
+        
         if (durability !== undefined) {
-          await Promise.resolve(
-            durability.writeWorkerMarker(
-              toDurableMarker(record, todoExternalOf(record.todoId)),
-            ),
-          );
+          if (!isTerminalStatus(record.status)) {
+            try {
+              await Promise.resolve(
+                durability.writeWorkerMarker(
+                  toDurableMarker(record, todoExternalOf(record.todoId)),
+                ),
+              );
+            } catch (error) {
+              warnBestEffort(
+                `worker marker for ${workerId} could not be written`,
+                error,
+              );
+            }
+          }
           
           
           
@@ -1097,17 +1523,31 @@ export function createMultitask(
       }
       
       steerQueue.clear(workerId);
+      clearSteerRetry(workerId);
       
       cancelLinkedTodo(record);
       
-      void durability?.deleteWorkerMarker(workerId);
+      if (durability !== undefined) {
+        durabilityBestEffort(
+          `worker marker for ${workerId} could not be dropped`,
+          () => durability.deleteWorkerMarker(workerId),
+        );
+      }
       
       
       
       forgetWorkerWake(workerId);
       
       
-      await host.interruptWorker(workerId);
+      try {
+        await host.interruptWorker(workerId);
+      } catch (error) {
+        
+        
+        
+        
+        warnBestEffort(`interrupt for stopped worker ${workerId} failed`, error);
+      }
       return { ok: true };
     },
 
@@ -1153,11 +1593,28 @@ export function createMultitask(
 
       if (record.status === "running") {
         transition(workerId, { type: "steer-received" });
-        await host.interruptWorker(workerId);
+        try {
+          await host.interruptWorker(workerId);
+        } catch (error) {
+          
+          
+          
+          
+          warnBestEffort(
+            `interrupt for steered worker ${workerId} failed; the correction stays parked`,
+            error,
+          );
+        }
         
         
-        if (workers.get(workerId)?.status !== "steering") {
+        
+        
+        
+        
+        const current = workers.get(workerId);
+        if (current !== undefined && isTerminalStatus(current.status)) {
           steerQueue.clear(workerId);
+          clearSteerRetry(workerId);
         }
       }
       
@@ -1209,7 +1666,26 @@ export function createMultitask(
         toolCallCount: 0,
         transcriptRef: hold.transcriptRef,
         todoId: hold.todoId,
-        redriveAttempts: 0,
+        
+        
+        redriveAttempts: hold.redriveAttempts ?? 0,
+      });
+      
+      
+      
+      
+      restoreLedgerLink({
+        workerId,
+        sessionId: parentSessionId,
+        title: hold.title,
+        streamKey: hold.streamKey,
+        todoId: hold.todoId,
+        status:
+          hold.lastKnownStatus === "spawned" ? "pending" : "in_progress",
+        redriveAttempts: hold.redriveAttempts ?? 0,
+        
+        
+        ...(hold.external !== undefined ? { external: hold.external } : {}),
       });
       
       
@@ -1309,18 +1785,31 @@ export function createMultitask(
     },
 
     markDelivered(todoId: string, replyText?: string): boolean {
+      const before = todoLedger.get(todoId);
+      if (before === undefined) return false;
+      
+      
+      
+      
+      
+      
+      
+      if (before.delivered) {
+        
+        
+        
+        
+        
+        dropObligationMarker(before.workerId);
+        return true;
+      }
       const ok = todoLedger.markDelivered(todoId);
       if (!ok) return false;
       
       const todo = todoLedger.get(todoId);
       if (todo !== undefined) notifyRosterChanged(todo.sessionId);
       
-      if (durability !== undefined) {
-        const workerId = todoLedger.get(todoId)?.workerId;
-        if (workerId != null) {
-          void durability.deleteWorkerMarker(workerId);
-        }
-      }
+      dropObligationMarker(todo?.workerId ?? null);
       
       
       
@@ -1406,10 +1895,12 @@ export function createMultitask(
         if (record === undefined) continue;
         record.redriveAttempts = todo.redriveAttempts;
         if (durability !== undefined) {
-          void Promise.resolve(
-            durability.writeWorkerMarker(
-              toDurableMarker(record, todoExternalOf(record.todoId)),
-            ),
+          durabilityBestEffort(
+            `worker marker for ${record.workerId} could not be written`,
+            () =>
+              durability.writeWorkerMarker(
+                toDurableMarker(record, todoExternalOf(record.todoId)),
+              ),
           );
         }
       }
@@ -1475,6 +1966,34 @@ export function createMultitask(
             liveStreamKeyId(marker.parentSessionId, marker.streamKey),
             recovered.workerId,
           );
+          
+          
+          
+          restoreLedgerLink({
+            workerId: marker.workerId,
+            sessionId: marker.parentSessionId,
+            title: marker.title,
+            streamKey: marker.streamKey,
+            todoId: marker.todoId,
+            status: marker.status === "spawned" ? "pending" : "in_progress",
+            redriveAttempts: marker.redriveAttempts ?? 0,
+            ...(marker.external !== undefined
+              ? { external: marker.external }
+              : {}),
+            nowMs: marker.updatedAtMs,
+          });
+          
+          
+          
+          
+          
+          
+          
+          const buffered = pendingSettles.get(marker.workerId);
+          if (buffered !== undefined) {
+            pendingSettles.delete(marker.workerId);
+            applySettle(buffered);
+          }
           restored.push(recovered);
           continue;
         }
@@ -1495,6 +2014,15 @@ export function createMultitask(
             lastKnownStatus: marker.status,
             transcriptRef: marker.transcriptRef ?? marker.workerId,
             todoId: marker.todoId,
+            
+            
+            redriveAttempts: marker.redriveAttempts ?? 0,
+            
+            
+            
+            ...(marker.external !== undefined
+              ? { external: marker.external }
+              : {}),
           };
           unknownState.push(hold);
           unknownStateHolds.set(hold.workerId, hold);
@@ -1520,32 +2048,32 @@ export function createMultitask(
         
         
         
-        if (
-          marker.status !== "aborted" &&
-          marker.todoId !== null &&
-          todoLedger.get(marker.todoId) === undefined
-        ) {
-          todoLedger.create({
+        if (marker.status !== "aborted") {
+          restoreLedgerLink({
+            workerId: marker.workerId,
             sessionId: marker.parentSessionId,
-            id: marker.todoId,
             title: marker.title,
-            status: "in_progress",
             streamKey: marker.streamKey,
+            todoId: marker.todoId,
+            status: "in_progress",
             
             
             redriveAttempts: marker.redriveAttempts ?? 0,
             
             
-            ...(marker.external ? { external: marker.external } : {}),
+            ...(marker.external !== undefined
+              ? { external: marker.external }
+              : {}),
             nowMs: marker.updatedAtMs,
           });
-          todoLedger.linkWorker(
-            marker.todoId,
-            marker.workerId,
-            marker.streamKey,
-          );
         }
         restored.push(record);
+      }
+      
+      
+      
+      for (const workerId of [...pendingSettles.keys()]) {
+        if (!workers.has(workerId)) pendingSettles.delete(workerId);
       }
       
       
@@ -1565,38 +2093,14 @@ export function createMultitask(
     },
 
     async releaseUnknownStateHold(workerId: string): Promise<boolean> {
-      const hold = unknownStateHolds.get(workerId);
-      if (hold === undefined) return false;
-      unknownStateHolds.delete(workerId);
-      
-      
-      
-      if (durability !== undefined) {
-        await Promise.resolve(durability.deleteWorkerMarker(workerId));
-        
-        
-        
-        
-        try {
-          await Promise.resolve(durability.deleteWorkerSession?.(workerId));
-        } catch (error) {
-          try {
-            console.warn(
-              `[multitask-dispatcher] worker session row for ${workerId} could not be dropped:`,
-              error,
-            );
-          } catch {
-            
-          }
-        }
-      }
-      
-      try {
-        host.forgetWorkerWake?.(workerId);
-      } catch {
-        
-      }
-      return true;
+      const outcome = await releaseHold(workerId);
+      return outcome.ok;
+    },
+
+    releaseUnknownStateHoldOutcome(
+      workerId: string,
+    ): Promise<UnknownStateReleaseOutcome> {
+      return releaseHold(workerId);
     },
 
     wakeBus,
@@ -1605,6 +2109,10 @@ export function createMultitask(
       
       
       wakeBus.dispose();
+      
+      for (const workerId of [...steerRetryTimers.keys()]) {
+        clearSteerRetry(workerId);
+      }
     },
     todos: todoLedger,
     sendPeer(sessionId: string, envelope: PeerEnvelope): PeerSendAck {
@@ -1690,6 +2198,29 @@ export function createMultitask(
           : {}),
       });
       if (target.kind === "refused") return target.outcome;
+      
+      
+      
+      
+      
+      
+      const record = workers.get(workerId);
+      if (
+        record !== undefined &&
+        isTerminalStatus(record.status) &&
+        settleRecords.lookup(parentSessionId, workerId) === undefined
+      ) {
+        return {
+          ok: true,
+          status: "settled",
+          workerStatus: record.status,
+          result: "",
+          
+          
+          settledAtMs: Date.now(),
+          waitedMs: 0,
+        };
+      }
       return settleRecords.wait(
         parentSessionId,
         workerId,

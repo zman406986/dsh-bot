@@ -361,7 +361,15 @@ export function createDispatcherShellStore(): DispatcherShellStore {
     state = next;
     version += 1;
     box = { state, version };
-    for (const listener of [...listeners]) listener();
+    
+    
+    for (const listener of [...listeners]) {
+      try {
+        listener();
+      } catch {
+        
+      }
+    }
   }
 
   function withRow(
@@ -458,13 +466,23 @@ export function createDispatcherShellStore(): DispatcherShellStore {
       if (kept.length === state.order.length) return;
       const rows = new Map(state.rows);
       for (const id of drop) rows.delete(id);
+      
+      
+      
+      const mirrors = new Map(state.mirrors);
+      for (const id of drop) mirrors.delete(id);
       const selection =
         state.selection.kind === "session" && drop.has(state.selection.sessionId)
           ? ({ kind: "none" } as const)
           : state.selection;
-      emit({ rows, order: kept, selection, mirrors: state.mirrors });
+      emit({ rows, order: kept, selection, mirrors });
     },
     applyPresence(snapshot) {
+      
+      
+      if (typeof snapshot !== "object" || snapshot === null) {
+        return;
+      }
       if (
         typeof snapshot.dispatcherSessionId !== "string" ||
         snapshot.dispatcherSessionId.length === 0

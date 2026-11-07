@@ -46,6 +46,8 @@ import {
 } from "./peer-types.js";
 import {
   formatCheckSummary,
+  formatDeliverResultRecorded,
+  formatDeliverResultUnknownTarget,
   formatMessageAgentRateLimited,
   formatMessageAgentRefusal,
   formatMessageAgentSteerNote,
@@ -54,6 +56,8 @@ import {
   formatPeerSendAck,
   formatSpawnAck,
   formatSpawnDispatcherNote,
+  formatStopHoldReleaseFailedNote,
+  formatUnknownWorkerDetail,
   formatSteerNote,
   formatStopNote,
   formatStopUnknownStateNote,
@@ -161,6 +165,7 @@ export interface DispatcherToolDeps {
   
   readonly getSessionId: () => string | null;
   
+
 
 
 
@@ -997,7 +1002,7 @@ export function createDispatcherTools(
           return {
             ok: false,
             reason: "unknown-worker",
-            detail: `unknown worker: ${workerId}`,
+            detail: formatUnknownWorkerDetail(workerId),
           };
         }
         const summaries = multitask.listWorkers(parentSessionId);
@@ -1006,7 +1011,7 @@ export function createDispatcherTools(
           return {
             ok: false,
             reason: "unknown-worker",
-            detail: `unknown worker: ${workerId}`,
+            detail: formatUnknownWorkerDetail(workerId),
           };
         }
         const row = toCheckRow(
@@ -1055,8 +1060,23 @@ export function createDispatcherTools(
       },
     },
     async execute(args): Promise<SteerWorkerToolResult> {
+      const sessionId = requireSessionId();
       const workerId = requireString(args, "worker_id");
       const message = requireString(args, "message");
+      
+      
+      
+      
+      const owner =
+        multitask.getWorker(workerId)?.parentSessionId ??
+        multitask.durableWorkerParent(workerId);
+      if (owner !== undefined && owner !== sessionId) {
+        return {
+          ok: false,
+          reason: "unknown-worker",
+          detail: formatUnknownWorkerDetail(workerId),
+        };
+      }
       const result = await multitask.steerWorker(workerId, message);
       if (!result.ok) {
         return {
@@ -1065,9 +1085,13 @@ export function createDispatcherTools(
           detail: result.detail,
         };
       }
-      const title = multitask.getWorker(workerId)?.title ?? workerId;
+      const record = multitask.getWorker(workerId);
+      const title = record?.title ?? workerId;
       return {
         ok: true,
+        worker_id: workerId,
+        ...(record !== undefined ? { title: record.title } : {}),
+        ...(result.dormant === true ? { dormant: true as const } : {}),
         
         
         note:
@@ -1089,36 +1113,60 @@ export function createDispatcherTools(
       },
     },
     async execute(args): Promise<StopWorkerToolResult> {
+      const sessionId = requireSessionId();
       const workerId = requireString(args, "worker_id");
       const record = multitask.getWorker(workerId);
+      
+      
+      
+      if (record !== undefined && record.parentSessionId !== sessionId) {
+        return {
+          ok: false,
+          reason: "already-settled",
+          detail: formatUnknownWorkerDetail(workerId),
+        };
+      }
       if (record === undefined) {
         
         
         
         
         
-        const sessionId = getSessionId();
-        const hold =
-          sessionId === null
-            ? undefined
-            : multitask
-                .listUnknownStateHolds(sessionId)
-                .find((held) => held.workerId === workerId);
+        const hold = multitask
+          .listUnknownStateHolds(sessionId)
+          .find((held) => held.workerId === workerId);
         if (hold !== undefined) {
-          const released = await multitask.releaseUnknownStateHold(workerId);
-          if (released) {
+          
+          
+          
+          
+          const release =
+            await multitask.releaseUnknownStateHoldOutcome(workerId);
+          if (release.ok) {
             return {
               ok: true,
+              worker_id: workerId,
+              mode: "released-hold",
               note: formatStopUnknownStateNote(workerId, hold.streamKey),
             };
           }
+          if (release.reason === "hold-release-failed") {
+            return {
+              ok: false,
+              reason: "hold-release-failed",
+              detail: formatStopHoldReleaseFailedNote(workerId),
+            };
+          }
+          
+          
+          
         }
         
         
         return {
           ok: false,
           reason: "already-settled",
-          detail: `unknown worker: ${workerId}`,
+          detail: formatUnknownWorkerDetail(workerId),
         };
       }
       const result = await multitask.abortWorker(workerId);
@@ -1129,7 +1177,13 @@ export function createDispatcherTools(
           detail: result.detail,
         };
       }
-      return { ok: true, note: formatStopNote() };
+      return {
+        ok: true,
+        worker_id: workerId,
+        title: record.title,
+        mode: "stopped",
+        note: formatStopNote(),
+      };
     },
   };
 
@@ -1144,13 +1198,13 @@ export function createDispatcherTools(
           type: "string",
           required: true,
           description:
-            "What the user sees. Lead with the concrete finished thing.",
+            "What the user sees. Start with the specific outcome.",
         },
         todo_id: {
           type: "string",
           required: false,
           description:
-            "Ledger entry to mark completed after this send succeeds.",
+            "Ledger entry to mark completed once this result is recorded for the user.",
         },
         attachment_paths: {
           type: "array",
@@ -1162,22 +1216,82 @@ export function createDispatcherTools(
       },
     },
     async execute(args): Promise<DeliverResultToolResult> {
+      const sessionId = requireSessionId();
       const text = requireString(args, "text");
       const todoId = optionalString(args, "todo_id");
       const attachmentPaths = optionalStringArray(args, "attachment_paths");
 
-      let delivered = true;
-      let detail: string | undefined;
-      if (deps.deliverToUser !== undefined) {
-        try {
-          delivered = await deps.deliverToUser(
-            text,
-            attachmentPaths === undefined ? undefined : attachmentPaths,
-          );
-        } catch (error) {
-          delivered = false;
-          detail = error instanceof Error ? error.message : String(error);
+      
+      
+      
+      
+      let todoTitle: string | undefined;
+      if (todoId !== undefined) {
+        const entry = multitask.todos.get(todoId);
+        if (entry === undefined || entry.sessionId !== sessionId) {
+          return {
+            ok: false,
+            delivered: false,
+            todo_completed: null,
+            reason: "unknown-target",
+            detail: formatDeliverResultUnknownTarget(todoId),
+          };
         }
+        todoTitle = entry.title;
+      }
+
+      
+      
+      
+      
+      
+      if (deps.deliverToUser === undefined) {
+        let todoCompleted: string | null = null;
+        if (todoId !== undefined) {
+          
+          
+          
+          const marked = multitask.markDelivered(todoId, text);
+          if (!marked) {
+            return {
+              ok: false,
+              delivered: false,
+              todo_completed: null,
+              reason: "send-failed",
+              detail: `todo ${todoId} could not be marked delivered, so the obligation is still open; state the result in your reply anyway.`,
+            };
+          }
+          todoCompleted = todoId;
+        }
+        const attachmentsNotSent =
+          attachmentPaths === undefined ? 0 : attachmentPaths.length;
+        return {
+          ok: true,
+          delivered: true,
+          channel: "reply",
+          todo_completed: todoCompleted,
+          ...(todoTitle !== undefined ? { todo_title: todoTitle } : {}),
+          ...(attachmentsNotSent > 0
+            ? { attachments_not_sent: attachmentsNotSent }
+            : {}),
+          detail: formatDeliverResultRecorded({
+            ...(todoCompleted !== null ? { todoId: todoCompleted } : {}),
+            ...(todoTitle !== undefined ? { todoTitle } : {}),
+            ...(attachmentsNotSent > 0 ? { attachmentsNotSent } : {}),
+          }),
+        };
+      }
+
+      let delivered = false;
+      let detail: string | undefined;
+      try {
+        delivered = await deps.deliverToUser(
+          text,
+          attachmentPaths === undefined ? undefined : attachmentPaths,
+        );
+      } catch (error) {
+        delivered = false;
+        detail = error instanceof Error ? error.message : String(error);
       }
 
       if (!delivered) {
@@ -1185,6 +1299,7 @@ export function createDispatcherTools(
           ok: false,
           delivered: false,
           todo_completed: null,
+          reason: "send-failed",
           ...(detail !== undefined ? { detail } : {}),
         };
       }
@@ -1203,7 +1318,9 @@ export function createDispatcherTools(
       return {
         ok: true,
         delivered: true,
+        channel: "send",
         todo_completed: todoCompleted,
+        ...(todoTitle !== undefined ? { todo_title: todoTitle } : {}),
         ...(detail !== undefined ? { detail } : {}),
       };
     },
@@ -1355,6 +1472,7 @@ export function createDispatcherTools(
           target,
           delivered_as: "steer",
           message_id: messageId,
+          ...(result.dormant === true ? { dormant: true as const } : {}),
           
           
           

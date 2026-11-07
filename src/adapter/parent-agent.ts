@@ -52,10 +52,270 @@ function tryInject(agent: AgentLike, text: string): void {
   if (typeof agent.inject !== "function") return;
   if (text.length === 0) return;
   try {
-    agent.inject(pluginContextMessage(text));
+    
+    
+    
+    void Promise.resolve(agent.inject(pluginContextMessage(text))).catch(() => {
+      
+    });
   } catch {
     
   }
+}
+
+
+interface TranscriptEventLike {
+  readonly type?: unknown;
+  readonly seq?: unknown;
+  readonly data?: unknown;
+}
+
+
+
+
+
+
+const COMMITTED_USER_MESSAGE_EVENT = "user/message";
+
+
+interface SessionQueryLike {
+  listEvents(sessionId: string): unknown;
+}
+
+
+
+
+
+
+
+
+function readSessionQuery(ctx: AdapterContext): SessionQueryLike | undefined {
+  if (typeof ctx.get !== "function") return undefined;
+  try {
+    const service = ctx.get("sessionQuery");
+    if (typeof service !== "object" || service === null) return undefined;
+    const candidate = service as Partial<SessionQueryLike>;
+    if (typeof candidate.listEvents !== "function") return undefined;
+    return service as SessionQueryLike;
+  } catch {
+    return undefined;
+  }
+}
+
+
+function messageText(content: unknown): string {
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((block) =>
+      typeof block === "object" && block !== null
+        ? (block as { readonly text?: unknown }).text
+        : undefined,
+    )
+    .filter((part): part is string => typeof part === "string")
+    .join("");
+}
+
+
+function isCommittedProducerMessage(event: TranscriptEventLike): boolean {
+  if (event.type !== COMMITTED_USER_MESSAGE_EVENT) return false;
+  const data = event.data;
+  if (typeof data !== "object" || data === null) return false;
+  const record = data as {
+    readonly role?: unknown;
+    readonly source?: { readonly kind?: unknown } | null;
+  };
+  if (record.role !== "user") return false;
+  if (typeof record.source !== "object" || record.source === null) {
+    return false;
+  }
+  return record.source.kind === WAKE_SOURCE_KIND;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+function policyNodeSurvives(
+  positions: readonly { readonly event: TranscriptEventLike; readonly seq: number }[],
+  seq: number,
+): boolean {
+  for (const { event, seq: eventSeq } of positions) {
+    const data =
+      typeof event.data === "object" && event.data !== null
+        ? (event.data as Record<string, unknown>)
+        : undefined;
+    const type = typeof event.type === "string" ? event.type : "";
+    if (type.startsWith("compaction/")) {
+      
+      
+      if (eventSeq > seq) return false;
+    }
+    if (data === undefined) continue;
+    const shadowedSeqs = data["shadowedSeqs"];
+    if (
+      Array.isArray(shadowedSeqs) &&
+      shadowedSeqs.some((shadowed) => shadowed === seq)
+    ) {
+      return false;
+    }
+    const shadowedRange = data["shadowedRange"];
+    if (typeof shadowedRange === "object" && shadowedRange !== null) {
+      const range = shadowedRange as {
+        readonly start?: unknown;
+        readonly end?: unknown;
+      };
+      if (
+        typeof range.start === "number" &&
+        typeof range.end === "number" &&
+        seq >= range.start &&
+        seq <= range.end
+      ) {
+        return false;
+      }
+    }
+    const surfaceOp = data["surfaceOp"];
+    if (typeof surfaceOp === "object" && surfaceOp !== null) {
+      const op = surfaceOp as {
+        readonly op?: unknown;
+        readonly startSeq?: unknown;
+        readonly endSeq?: unknown;
+      };
+      if (
+        op.op === "replace" &&
+        typeof op.startSeq === "number" &&
+        typeof op.endSeq === "number" &&
+        seq >= op.startSeq &&
+        seq <= op.endSeq &&
+        eventSeq > seq
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+function readTranscriptEvents(
+  ctx: AdapterContext,
+  agent: AgentLike,
+): readonly unknown[] | undefined {
+  const query = readSessionQuery(ctx);
+  if (query !== undefined) {
+    let listed: unknown;
+    try {
+      listed = query.listEvents(String(agent.session.id));
+    } catch {
+      return undefined;
+    }
+    if (
+      listed !== null &&
+      typeof listed === "object" &&
+      typeof (listed as { then?: unknown }).then !== "function" &&
+      Array.isArray(listed)
+    ) {
+      return listed;
+    }
+    return undefined;
+  }
+  const session = agent.session as unknown as {
+    snapshotEvents?: () => unknown;
+  };
+  if (typeof session.snapshotEvents !== "function") return undefined;
+  try {
+    const listed = session.snapshotEvents();
+    return Array.isArray(listed) ? listed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+function transcriptCarriesPolicy(
+  ctx: AdapterContext,
+  agent: AgentLike,
+  policy: string,
+): boolean {
+  const listed = readTranscriptEvents(ctx, agent);
+  if (listed === undefined) return false;
+  const events = listed.filter(
+    (event): event is TranscriptEventLike =>
+      typeof event === "object" && event !== null,
+  );
+  if (events.length === 0) return false;
+  
+  
+  
+  
+  const allHaveSeq = events.every(
+    (event) =>
+      typeof event.seq === "number" && Number.isFinite(event.seq),
+  );
+  const positions = events.map((event, index) => ({
+    event,
+    seq: allHaveSeq ? (event.seq as number) : index,
+  }));
+  for (const { event, seq } of positions) {
+    if (!isCommittedProducerMessage(event)) continue;
+    const data = event.data as { readonly content?: unknown };
+    if (!messageText(data.content).includes(policy)) continue;
+    if (policyNodeSurvives(positions, seq)) return true;
+  }
+  return false;
 }
 
 
@@ -75,7 +335,12 @@ function tryInject(agent: AgentLike, text: string): void {
 function tryWake(agent: AgentLike, text: string): void {
   if (text.length === 0) return;
   try {
-    agent.followup(wakeUserMessage(text));
+    
+    
+    
+    void Promise.resolve(agent.followup(wakeUserMessage(text))).catch(() => {
+      
+    });
   } catch {
     
   }
@@ -365,8 +630,17 @@ export function bindDispatcherLifecycle(
   function deactivateSession(sessionId: string): void {
     if (!sessions.has(sessionId)) return;
     sessions.delete(sessionId);
-    spawnTitles.delete(sessionId);
+    
+    
+    
+    
     origins.delete(sessionId);
+    
+    
+    
+    
+    
+    multitask.wakeBus.cancelTurn(sessionId);
     host.unbindParent(sessionId);
     onDeactivated?.(sessionId);
   }
@@ -538,11 +812,21 @@ export function bindDispatcherLifecycle(
     spawnGenerations.set(sessionId, generation);
     host.bindParent(agent, sessionId);
     
+    
+    
+    
+    
+    
     if (policyEnabled) {
-      tryInject(
-        agent,
-        assembleSessionPolicy(true, origin, generation, policyLanguage),
+      const policy = assembleSessionPolicy(
+        true,
+        origin,
+        generation,
+        policyLanguage,
       );
+      if (!transcriptCarriesPolicy(ctx, agent, policy)) {
+        tryInject(agent, policy);
+      }
     }
     onActivated?.(sessionId);
   }

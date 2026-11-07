@@ -317,6 +317,21 @@ export interface UnknownStateWorker {
   readonly lastKnownStatus: WorkerStatus;
   readonly transcriptRef: string | null;
   readonly todoId: string | null;
+  
+
+
+
+
+
+  readonly redriveAttempts?: number;
+  
+
+
+
+
+
+
+  readonly external?: TodoExternalOrigin;
 }
 
 
