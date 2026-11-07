@@ -472,6 +472,12 @@ export interface SettingsCardStore {
 
 
 
+
+
+
+
+
+
   attach(form: ConfigPageFormLike | undefined): void;
   
   attachUnavailable(): void;
@@ -599,7 +605,12 @@ export function createSettingsCardStore(): SettingsCardStore {
 
 
 
-  let generation = 0;
+
+
+
+
+
+  let bindEpoch = 0;
   
   let savingOwner: number | null = null;
   let version = 0;
@@ -663,7 +674,7 @@ export function createSettingsCardStore(): SettingsCardStore {
 
 
   function unbind(): void {
-    generation += 1;
+    bindEpoch += 1;
     form = null;
     pending = null;
     staged.clear();
@@ -693,11 +704,7 @@ export function createSettingsCardStore(): SettingsCardStore {
       
       
       
-      if (form === next) {
-        read();
-        return;
-      }
-      generation += 1;
+      
       form = next;
       read();
     },
@@ -742,7 +749,7 @@ export function createSettingsCardStore(): SettingsCardStore {
           ? { op: "set", path: [write.field], value: write.value }
           : { op: "unset", path: [write.field] },
       );
-      const token = generation;
+      const token = bindEpoch;
 
       saving = true;
       savingOwner = token;
@@ -756,7 +763,9 @@ export function createSettingsCardStore(): SettingsCardStore {
           const accepted = await bound.mutate(ops, revision);
           
           
-          if (token !== generation || form !== bound) return;
+          
+          
+          if (token !== bindEpoch) return;
           if (!accepted) {
             failed = true;
             return;
@@ -769,7 +778,9 @@ export function createSettingsCardStore(): SettingsCardStore {
           
           
           failed = false;
-          const readBack = readFormState(bound);
+          
+          
+          const readBack = readFormState(form ?? bound);
           const fresh = isFreshReadBack(readBack, before);
           if (!fresh) {
             staged.clear();
@@ -784,9 +795,9 @@ export function createSettingsCardStore(): SettingsCardStore {
           }
           staged.clear();
         } catch {
-          if (token === generation && form === bound) failed = true;
+          if (token === bindEpoch) failed = true;
         } finally {
-          if (token === generation) {
+          if (token === bindEpoch) {
             saving = false;
             savingOwner = null;
             read();
