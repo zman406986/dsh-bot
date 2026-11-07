@@ -2078,8 +2078,15 @@ export function createMultitask(
       
       
       
+      
+      
+      
+      
       for (const workerId of [...pendingSettles.keys()]) {
-        if (!workers.has(workerId)) pendingSettles.delete(workerId);
+        if (workers.has(workerId)) continue;
+        if (adoptedAwaitingMarker.get(workerId) === parentSessionId) {
+          pendingSettles.delete(workerId);
+        }
       }
       
       
