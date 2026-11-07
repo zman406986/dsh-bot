@@ -1723,6 +1723,20 @@ export function createCordisDshHost(
 
 
 
+
+
+  let disposed = false;
+  
+  function forgetSpawn(id: string): void {
+    workers.delete(id);
+    spawnedWorkerIds.delete(id);
+    spawnControllers.delete(id);
+  }
+  
+
+
+
+
   const workerActivations = new Map<string, ActivationLike>();
   
 
@@ -3985,6 +3999,10 @@ export function createCordisDshHost(
       spawnedWorkerIds.add(reservedChildId);
       
       
+      
+      spawnControllers.set(reservedChildId, controller);
+      
+      
       pendingSpawns.set(
         opts.parentSessionId,
         (pendingSpawns.get(opts.parentSessionId) ?? 0) + 1,
@@ -4006,8 +4024,7 @@ export function createCordisDshHost(
       } catch (error) {
         
         
-        workers.delete(reservedChildId);
-        spawnedWorkerIds.delete(reservedChildId);
+        forgetSpawn(reservedChildId);
         throw error;
       } finally {
         const remaining = (pendingSpawns.get(opts.parentSessionId) ?? 1) - 1;
@@ -4022,9 +4039,8 @@ export function createCordisDshHost(
       
       
       if (settledWorkerIds.has(workerId)) {
-        workers.delete(reservedChildId);
-        spawnedWorkerIds.delete(reservedChildId);
-        if (workerId !== reservedChildId) spawnedWorkerIds.delete(workerId);
+        forgetSpawn(reservedChildId);
+        if (workerId !== reservedChildId) forgetSpawn(workerId);
         void Promise.resolve(activation.dispose()).catch((error) => {
           try {
             console.warn(
@@ -4037,12 +4053,30 @@ export function createCordisDshHost(
         });
         return workerId;
       }
+      if (disposed) {
+        
+        
+        
+        
+        forgetSpawn(reservedChildId);
+        if (workerId !== reservedChildId) forgetSpawn(workerId);
+        void Promise.resolve(activation.dispose()).catch((error) => {
+          try {
+            console.warn(
+              `[multitask-dispatcher] late activation for worker ${workerId} could not be released:`,
+              error,
+            );
+          } catch {
+            
+          }
+        });
+        return workerId;
+      }
       if (workerId !== reservedChildId) {
         
         
         
-        workers.delete(reservedChildId);
-        spawnedWorkerIds.delete(reservedChildId);
+        forgetSpawn(reservedChildId);
         spawnedWorkerIds.add(workerId);
         workers.set(workerId, {
           parentSessionId: opts.parentSessionId,
@@ -4741,6 +4775,11 @@ export function createCordisDshHost(
     },
 
     dispose(): void {
+      
+      
+      
+      
+      disposed = true;
       offSubagentEnd();
       offSessionEvent();
       offAgentCreated();
