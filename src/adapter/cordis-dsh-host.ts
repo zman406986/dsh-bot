@@ -109,6 +109,15 @@ export interface AgentLike {
 
 
 
+  cancel?(
+    cause: { readonly kind: "disposed" },
+    options?: { readonly keepInbox?: boolean },
+  ): void;
+  
+
+
+
+
 
 
 
@@ -1706,6 +1715,40 @@ export function createCordisDshHost(
 
 
 
+
+
+
+
+  function refuseWorkerComposition(
+    childAgent: AgentLike,
+    workerId: string,
+    error: unknown,
+  ): never {
+    try {
+      childAgent.cancel?.({ kind: "disposed" });
+    } catch {
+      
+    }
+    try {
+      console.warn(
+        "[multitask-dispatcher] worker " +
+          workerId +
+          " could not be composed; refusing it rather than publish an incompletely composed worker:",
+        error,
+      );
+    } catch {
+      
+    }
+    throw error;
+  }
+
+  
+
+
+
+
+
+
   const parents = new Map<string, AgentLike>();
   const workers = new Map<string, WorkerEntry>();
   
@@ -3078,7 +3121,8 @@ export function createCordisDshHost(
         deliverParkedWorkerWake(workerId);
         return false;
       }
-      workers.set(workerId, { parentSessionId, agentSessionId: workerId });
+      
+      
       if (
         workerAgentDef !== undefined &&
         typeof childAgent.ctx === "object" &&
@@ -3096,17 +3140,11 @@ export function createCordisDshHost(
           
           
           
-          
-          try {
-            console.warn(
-              `[multitask-dispatcher] resumed worker ${workerId} could not be composed; it keeps its inherited surface:`,
-              error,
-            );
-          } catch {
-            
-          }
+          resumeRequested.delete(workerId);
+          refuseWorkerComposition(childAgent, workerId, error);
         }
       }
+      workers.set(workerId, { parentSessionId, agentSessionId: workerId });
       
       
       onWorkerReattached?.(workerId, parentSessionId);
@@ -3160,7 +3198,16 @@ export function createCordisDshHost(
           return;
         }
         workerSessions.set(row.sessionId, row.parentSessionId);
-        adopt(row.parentSessionId);
+        try {
+          adopt(row.parentSessionId);
+        } catch {
+          
+          
+          
+          
+          
+          return;
+        }
       })
       .catch((error) => {
         
@@ -3459,6 +3506,7 @@ export function createCordisDshHost(
     
     
     
+    
     try {
       applyWorkerComposition(
         child.ctx as Parameters<typeof applyWorkerComposition>[0],
@@ -3469,14 +3517,7 @@ export function createCordisDshHost(
         buildWorkerLocalTools(child.session?.id),
       );
     } catch (error) {
-      try {
-        console.warn(
-          `[multitask-dispatcher] worker ${childSessionId} could not be composed; it keeps its inherited surface:`,
-          error,
-        );
-      } catch {
-        
-      }
+      refuseWorkerComposition(child as AgentLike, childSessionId, error);
     }
   });
 
