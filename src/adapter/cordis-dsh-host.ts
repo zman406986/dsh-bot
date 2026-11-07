@@ -1360,6 +1360,102 @@ function readSessionController(
 
 
 
+
+
+
+
+
+
+
+interface SessionTitleLike {
+  
+  get?(session: unknown): unknown;
+  
+  rename(session: unknown, title: string): unknown;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+function readSessionTitle(ctx: AdapterContext): SessionTitleLike | undefined {
+  if (typeof ctx.get !== "function") return undefined;
+  try {
+    const service = ctx.get("sessionTitle");
+    if (typeof service !== "object" || service === null) return undefined;
+    const candidate = service as Partial<SessionTitleLike>;
+    return typeof candidate.rename === "function"
+      ? (service as SessionTitleLike)
+      : undefined;
+  } catch {
+    
+    
+    return undefined;
+  }
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+function nameSummonedDispatcher(
+  titles: SessionTitleLike | undefined,
+  session: unknown,
+  title: string,
+): void {
+  const normalizedInput = title.trim();
+  if (titles === undefined || normalizedInput.length === 0) return;
+  if (titles.get !== undefined) {
+    try {
+      
+      if (titles.get(session) !== undefined) return;
+    } catch {
+      
+    }
+  }
+  try {
+    titles.rename(session, normalizedInput);
+  } catch (error) {
+    
+    
+    try {
+      console.warn(
+        "[multitask-dispatcher] summoned dispatcher could not be named:",
+        error,
+      );
+    } catch {
+      
+    }
+  }
+}
+
+
+
+
+
+
+
+
+
 function readDispatcherClass(
   reader: ((session: unknown) => DispatcherOrigin | null) | undefined,
   session: unknown,
@@ -4460,6 +4556,17 @@ export function createCordisDshHost(
             `workspace attach for ${dispatcherId}`,
           );
         }
+        
+        
+        
+        
+        
+        
+        nameSummonedDispatcher(
+          readSessionTitle(ctx),
+          handle.agent.session,
+          opts.title,
+        );
         
         
         

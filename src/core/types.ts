@@ -143,6 +143,10 @@ export interface DispatcherSpawnOptions {
   
   parentSessionId: string;
   
+
+
+
+
   title: string;
   
   prompt: string;
