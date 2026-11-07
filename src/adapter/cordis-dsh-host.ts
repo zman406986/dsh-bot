@@ -34,6 +34,8 @@ import { applyWorkerComposition } from "../worker/preset.js";
 import { blocksToText, textBlocks, type ContentBlock } from "./content-blocks.js";
 import type { StorageDomainLike } from "./durable-marker.js";
 import {
+  checkModelRouteInCatalog,
+  formatModelOptionWarning,
   resolveModelOption as resolveModelOptionInCatalog,
   type ModelCatalogLike,
 } from "./model-option.js";
@@ -2966,6 +2968,11 @@ export function createCordisDshHost(
     const defaultWorkerModel = usableRoute(workerModel);
     if (defaultWorkerModel !== undefined) {
       workerModelDefaults.set(sessionId, defaultWorkerModel);
+    } else {
+      
+      
+      
+      workerModelDefaults.delete(sessionId);
     }
     const store = markers;
     if (store === undefined || store.writeDispatcherMark === undefined) return;
@@ -2989,6 +2996,63 @@ export function createCordisDshHost(
       try {
         console.warn(
           `[multitask-dispatcher] dispatcher mark for ${sessionId} could not be written:`,
+          error,
+        );
+      } catch {
+        
+      }
+    }
+  }
+
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  async function revalidateRestoredWorkerModel(
+    mark: DurableDispatcherMark,
+    route: ModelRoute,
+  ): Promise<void> {
+    const answer = await checkModelRouteInCatalog(readLlmCatalog(ctx), route);
+    if (answer !== "absent") {
+      workerModelDefaults.set(mark.sessionId, route);
+      return;
+    }
+    workerModelDefaults.delete(mark.sessionId);
+    try {
+      console.warn(
+        "[multitask-dispatcher] " +
+          formatModelOptionWarning({
+            raw: `${route.provider}/${route.model}`,
+            purpose: "worker-default",
+            sessionId: mark.sessionId,
+            reason: "unknown-model",
+            fallbackDescription: "the leader's own route",
+          }),
+      );
+    } catch {
+      
+    }
+    const store = markers;
+    if (store === undefined || store.writeDispatcherMark === undefined) return;
+    const { workerModel: _dropped, ...row } = mark;
+    try {
+      
+      
+      
+      await store.writeDispatcherMark(row);
+    } catch (error) {
+      try {
+        console.warn(
+          `[multitask-dispatcher] stale worker_model for ${mark.sessionId} could not be removed from its dispatcher mark:`,
           error,
         );
       } catch {
@@ -3567,6 +3631,11 @@ export function createCordisDshHost(
     
     
     
+    workerModelDefaults.delete(id);
+    
+    
+    
+    
     resumeRequested.delete(id);
     
     
@@ -3696,10 +3765,16 @@ export function createCordisDshHost(
           
           
           
+          
+          
+          
+          
+          
+          
           if (!workerModelDefaults.has(mark.sessionId)) {
             const restoredDefault = usableRoute(mark.workerModel);
             if (restoredDefault !== undefined) {
-              workerModelDefaults.set(mark.sessionId, restoredDefault);
+              await revalidateRestoredWorkerModel(mark, restoredDefault);
             }
           }
         }
@@ -4161,7 +4236,7 @@ export function createCordisDshHost(
         purpose === "leader"
           ? "the summoner's current route"
           : purpose === "worker"
-            ? "the team leader's default worker route or its own route"
+            ? "your default worker route or your own route"
             : "the team leader's own route";
       return resolveModelOptionInCatalog({
         raw,

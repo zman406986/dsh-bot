@@ -393,6 +393,9 @@ const compactionBoundaryValueSchema = {
 
 
 
+
+
+
 function parseDispatcherMark(value: unknown): DurableDispatcherMark {
   if (typeof value !== "object" || value === null) {
     throw new Error("dispatcher mark must be an object");
@@ -422,19 +425,28 @@ function parseDispatcherMark(value: unknown): DurableDispatcherMark {
     const route = m.workerModel;
     
     
-    if (typeof route !== "object" || route === null || Array.isArray(route)) {
-      throw new Error("dispatcher mark.workerModel must be an object");
-    }
-    const w = route as Record<string, unknown>;
-    if (typeof w.provider !== "string" || w.provider.length === 0) {
-      throw new Error(
-        "dispatcher mark.workerModel.provider must be a non-empty string",
-      );
-    }
-    if (typeof w.model !== "string" || w.model.length === 0) {
-      throw new Error(
-        "dispatcher mark.workerModel.model must be a non-empty string",
-      );
+    const plainObject =
+      typeof route === "object" && route !== null && !Array.isArray(route);
+    const w = (plainObject ? route : {}) as Record<string, unknown>;
+    const malformed =
+      !plainObject ||
+      typeof w.provider !== "string" ||
+      w.provider.length === 0 ||
+      typeof w.model !== "string" ||
+      w.model.length === 0;
+    if (malformed) {
+      
+      
+      
+      try {
+        console.warn(
+          `[multitask-dispatcher] dispatcher mark for ${m.sessionId} carried a malformed workerModel; the default was dropped.`,
+        );
+      } catch {
+        
+      }
+      const { workerModel: _dropped, ...rest } = m;
+      return rest as unknown as DurableDispatcherMark;
     }
   }
   return value as DurableDispatcherMark;

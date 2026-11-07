@@ -119,6 +119,7 @@ export type ModelOptionResolution =
       kind: "fallback";
       requested: string;
       reason: ModelResolutionFailure;
+      
       detail?: string;
     };
 

@@ -36,6 +36,7 @@ import {
   type PolicyLanguage,
 } from "./policy/prompts.js";
 import { AWAIT_INVALID_TIMEOUT_DETAIL } from "./settle-records.js";
+import { sanitizeModelOptionValue } from "./model-option-value.js";
 import {
   isWorkerReplyStatus,
   workerReplySenderLabel,
@@ -208,6 +209,8 @@ export interface DispatcherToolDeps {
 
 
 
+
+
   readonly resolveModel?: (
     raw: string,
     purpose: ModelOptionPurpose,
@@ -326,7 +329,8 @@ const SPAWN_WORKER_MODEL_PARAM: ToolParameterNode = {
   description:
     "Optional model for this worker. Use provider/model-id (for example " +
     '"deepseek/deepseek-reasoner"). A bare model id is accepted when it is ' +
-    "unique. Omit to inherit your default worker route.",
+    "unique, or when it is shared but owned by your provider; otherwise it " +
+    "is ambiguous and falls back. Omit to inherit your default worker route.",
 };
 
 const SPAWN_DISPATCHER_MODEL_PARAM: ToolParameterNode = {
@@ -334,8 +338,9 @@ const SPAWN_DISPATCHER_MODEL_PARAM: ToolParameterNode = {
   required: false,
   description:
     "Optional model for the summoned team leader. Use provider/model-id. A " +
-    "bare model id is accepted when it is unique. Omit to inherit your " +
-    "current route.",
+    "bare model id is accepted when it is unique, or when it is shared but " +
+    "owned by your provider; otherwise it is ambiguous and falls back. Omit " +
+    "to inherit your current route.",
 };
 
 const SPAWN_DISPATCHER_WORKER_MODEL_PARAM: ToolParameterNode = {
@@ -884,6 +889,12 @@ export function createDispatcherTools(
 
 
 
+
+
+
+
+
+
   async function resolveModelArg(
     value: string | undefined,
     option: "model" | "worker_model",
@@ -901,18 +912,34 @@ export function createDispatcherTools(
         "a model option was provided but no model resolver is wired (host wiring bug)",
       );
     }
-    const result = await resolve(trimmed, purpose);
-    if (result.kind === "resolved") return { route: result.route };
-    if (result.kind === "fallback") {
+    let result: ModelOptionResolution | undefined;
+    try {
+      result = await resolve(trimmed, purpose);
+    } catch {
+      result = undefined;
+    }
+    if (result?.kind === "resolved") return { route: result.route };
+    if (result?.kind === "fallback") {
+      const requested =
+        typeof result.requested === "string" ? result.requested : trimmed;
       return {
         fallback: {
           option,
-          requested: trimmed,
+          requested: sanitizeModelOptionValue(requested),
           reason: result.reason,
         },
       };
     }
-    return {};
+    
+    
+    
+    return {
+      fallback: {
+        option,
+        requested: sanitizeModelOptionValue(trimmed),
+        reason: "catalog-error",
+      },
+    };
   }
 
   const spawnWorker: DispatcherToolDef = {

@@ -43,6 +43,9 @@ import type {
   ModelResolutionFailure,
   ModelRoute,
 } from "../core/types.js";
+import { sanitizeModelOptionValue } from "../core/model-option-value.js";
+
+export { MODEL_OPTION_VALUE_MAX_CHARS } from "../core/model-option-value.js";
 
 
 export interface ModelCatalogLike {
@@ -55,12 +58,6 @@ interface CatalogEntry {
   readonly id: string;
   readonly name?: string;
 }
-
-
-export const MODEL_OPTION_VALUE_MAX_CHARS = 120;
-
-
-const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
 
 
 const REASON_TEXT: Readonly<Record<ModelResolutionFailure, string>> = {
@@ -80,13 +77,9 @@ export interface ModelOptionWarningInput {
   readonly purpose: ModelOptionPurpose;
   readonly sessionId: string;
   readonly reason: ModelResolutionFailure;
+  
+  readonly detail?: string;
   readonly fallbackDescription: string;
-}
-
-
-function sanitizeValue(raw: string): string {
-  const replaced = raw.replace(CONTROL_CHARS, " ");
-  return Array.from(replaced).slice(0, MODEL_OPTION_VALUE_MAX_CHARS).join("");
 }
 
 
@@ -99,9 +92,13 @@ export function formatModelOptionWarning(
 ): string {
   const option =
     input.purpose === "worker-default" ? "worker_model option" : "model option";
+  const reason =
+    input.detail === undefined
+      ? REASON_TEXT[input.reason]
+      : `${REASON_TEXT[input.reason]}: ${input.detail}`;
   return (
-    `${option} "${sanitizeValue(input.raw)}" from session ${input.sessionId} ` +
-    `was ignored (${REASON_TEXT[input.reason]}); ` +
+    `${option} "${sanitizeModelOptionValue(input.raw)}" from session ${input.sessionId} ` +
+    `was ignored (${reason}); ` +
     `using ${input.fallbackDescription}.`
   );
 }
@@ -129,6 +126,53 @@ function findModel(
 }
 
 
+function isCatalogEntry(value: unknown): value is CatalogEntry {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { id?: unknown }).id === "string"
+  );
+}
+
+
+
+
+
+
+function readProviders(catalog: ModelCatalogLike): readonly CatalogEntry[] {
+  const providers: unknown = catalog.listProviders();
+  if (!Array.isArray(providers)) {
+    throw new TypeError("the model catalog returned a non-array provider list");
+  }
+  for (const provider of providers as readonly unknown[]) {
+    if (!isCatalogEntry(provider)) {
+      throw new TypeError("the model catalog returned a malformed provider");
+    }
+  }
+  return providers as readonly CatalogEntry[];
+}
+
+
+
+
+
+
+
+function readModels(models: unknown): readonly CatalogEntry[] | undefined {
+  if (!Array.isArray(models)) return undefined;
+  for (const model of models as readonly unknown[]) {
+    if (!isCatalogEntry(model)) return undefined;
+  }
+  return models as readonly CatalogEntry[];
+}
+
+
+type RejectModelOption = (
+  reason: ModelResolutionFailure,
+  detail?: string,
+) => ModelOptionResolution;
+
+
 
 
 
@@ -138,7 +182,7 @@ async function resolveExplicitRoute(
   catalog: ModelCatalogLike,
   providers: readonly CatalogEntry[],
   value: string,
-  reject: (reason: ModelResolutionFailure) => ModelOptionResolution,
+  reject: RejectModelOption,
 ): Promise<ModelOptionResolution | undefined> {
   const loweredValue = value.toLowerCase();
   const longestFirst = [...providers].sort(
@@ -152,10 +196,13 @@ async function resolveExplicitRoute(
     const remainder = value.slice(provider.id.length + 1);
     if (remainder === "") continue;
 
-    let models: readonly CatalogEntry[];
+    let models: readonly CatalogEntry[] | undefined;
     try {
-      models = await catalog.listModels(provider.id);
+      models = readModels(await catalog.listModels(provider.id));
     } catch {
+      models = undefined;
+    }
+    if (models === undefined) {
       
       
       return reject("catalog-error");
@@ -179,23 +226,29 @@ async function resolveExplicitRoute(
 
 
 
+
 async function resolveBareId(
   input: ResolveModelOptionInput,
   catalog: ModelCatalogLike,
   providers: readonly CatalogEntry[],
   value: string,
-  reject: (reason: ModelResolutionFailure) => ModelOptionResolution,
+  reject: RejectModelOption,
 ): Promise<ModelOptionResolution> {
   const matches: ModelRoute[] = [];
   const seen = new Set<string>();
   let failedProviders = 0;
+  let malformedProviders = 0;
 
   for (const provider of providers) {
-    let models: readonly CatalogEntry[];
+    let models: readonly CatalogEntry[] | undefined;
     try {
-      models = await catalog.listModels(provider.id);
+      models = readModels(await catalog.listModels(provider.id));
     } catch {
       failedProviders += 1;
+      continue;
+    }
+    if (models === undefined) {
+      malformedProviders += 1;
       continue;
     }
 
@@ -229,7 +282,59 @@ async function resolveBareId(
   if (providers.length > 0 && failedProviders === providers.length) {
     return reject("catalog-unavailable");
   }
+  const unreadable = failedProviders + malformedProviders;
+  if (unreadable > 0) {
+    
+    
+    
+    return reject(
+      "catalog-error",
+      `${unreadable} of ${providers.length} providers failed`,
+    );
+  }
   return reject("unknown-model");
+}
+
+
+
+
+
+
+export type StoredModelRouteCatalogAnswer = "resolved" | "absent" | "unknown";
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export async function checkModelRouteInCatalog(
+  catalog: ModelCatalogLike | undefined,
+  route: ModelRoute,
+): Promise<StoredModelRouteCatalogAnswer> {
+  if (catalog === undefined) return "unknown";
+  try {
+    const providers = catalog.listProviders();
+    const provider =
+      providers.find((entry) => entry.id === route.provider) ??
+      providers.find(
+        (entry) => entry.id.toLowerCase() === route.provider.toLowerCase(),
+      );
+    if (provider === undefined) return "absent";
+    const models = await catalog.listModels(provider.id);
+    return findModel(models, route.model) === undefined ? "absent" : "resolved";
+  } catch {
+    
+    
+    return "unknown";
+  }
 }
 
 
@@ -243,7 +348,7 @@ export async function resolveModelOption(
   const value = input.raw.trim();
   if (value === "") return { kind: "absent" };
 
-  const reject = (reason: ModelResolutionFailure): ModelOptionResolution => {
+  const reject: RejectModelOption = (reason, detail) => {
     input.warn(
       formatModelOptionWarning({
         raw: input.raw,
@@ -251,9 +356,15 @@ export async function resolveModelOption(
         sessionId: input.sessionId,
         reason,
         fallbackDescription: input.fallbackDescription,
+        ...(detail === undefined ? {} : { detail }),
       }),
     );
-    return { kind: "fallback", requested: value, reason };
+    return {
+      kind: "fallback",
+      requested: value,
+      reason,
+      ...(detail === undefined ? {} : { detail }),
+    };
   };
 
   const catalog = input.catalog;
@@ -261,13 +372,23 @@ export async function resolveModelOption(
 
   let providers: readonly CatalogEntry[];
   try {
-    providers = catalog.listProviders();
+    providers = readProviders(catalog);
   } catch {
     return reject("catalog-error");
   }
 
-  const explicit = await resolveExplicitRoute(catalog, providers, value, reject);
-  if (explicit !== undefined) return explicit;
-
-  return resolveBareId(input, catalog, providers, value, reject);
+  try {
+    const explicit = await resolveExplicitRoute(catalog, providers, value, reject);
+    if (explicit !== undefined) return explicit;
+    return await resolveBareId(input, catalog, providers, value, reject);
+  } catch {
+    
+    
+    
+    
+    return reject(
+      "catalog-error",
+      "the model catalog returned an unexpected shape",
+    );
+  }
 }
