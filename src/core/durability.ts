@@ -236,6 +236,18 @@ export interface DurabilityPort {
     parentSessionId: string,
   ): readonly DurableWorkerMarker[] | Promise<readonly DurableWorkerMarker[]>;
   
+
+
+
+
+
+
+
+
+  listWorkerMarkers?():
+    | readonly DurableWorkerMarker[]
+    | Promise<readonly DurableWorkerMarker[]>;
+  
   deleteWorkerMarker(workerId: string): void | Promise<void>;
   
 
@@ -424,6 +436,9 @@ export function createInMemoryDurability(): InMemoryDurability {
       return [...markers.values()].filter(
         (marker) => marker.parentSessionId === parentSessionId,
       );
+    },
+    listWorkerMarkers(): readonly DurableWorkerMarker[] {
+      return [...markers.values()];
     },
     deleteWorkerMarker(workerId: string): void {
       markers.delete(workerId);

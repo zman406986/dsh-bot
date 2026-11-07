@@ -480,6 +480,15 @@ export interface CreateTodoInput {
 
 export interface TodoLedger {
   create(input: CreateTodoInput): TodoItem;
+  
+
+
+
+
+
+
+
+  reserveId(todoId: string): void;
   get(todoId: string): TodoItem | undefined;
   list(sessionId: string): TodoItem[];
   
@@ -567,6 +576,19 @@ export function createTodoLedger(options?: {
     return todo;
   }
 
+  
+
+
+
+
+
+  function reserveId(todoId: string): void {
+    const generated = /^todo-(\d+)$/.exec(todoId);
+    if (generated !== null) {
+      nextId = Math.max(nextId, Number(generated[1]) + 1);
+    }
+  }
+
   return {
     create(input: CreateTodoInput): TodoItem {
       const at = input.nowMs ?? now();
@@ -575,12 +597,7 @@ export function createTodoLedger(options?: {
       
       
       
-      if (input.id !== undefined) {
-        const generated = /^todo-(\d+)$/.exec(input.id);
-        if (generated !== null) {
-          nextId = Math.max(nextId, Number(generated[1]) + 1);
-        }
-      }
+      if (input.id !== undefined) reserveId(input.id);
       const id = input.id ?? `todo-${nextId++}`;
       if (items.has(id)) {
         throw new Error(`todo already exists: ${id}`);
@@ -601,6 +618,8 @@ export function createTodoLedger(options?: {
         updatedAtMs: at,
       });
     },
+
+    reserveId,
 
     get(todoId: string): TodoItem | undefined {
       return items.get(todoId);

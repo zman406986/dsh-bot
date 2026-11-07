@@ -755,6 +755,21 @@ export function createStorageDomainDurability(
       });
     },
 
+    
+    
+    
+    
+    async listWorkerMarkers(): Promise<readonly DurableWorkerMarker[]> {
+      return trackOperation(async () => {
+        const table = await ensureTable();
+        const out: DurableWorkerMarker[] = [];
+        for (const [, marker] of table.entries()) {
+          out.push(marker);
+        }
+        return out;
+      });
+    },
+
     async deleteWorkerMarker(workerId: string): Promise<void> {
       return trackOperation(async () => {
         const table = await ensureTable();

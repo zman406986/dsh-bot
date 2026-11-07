@@ -354,6 +354,7 @@ export interface Multitask {
 
 
 
+
   noteTurnStarted(workerId: string): void;
   
   noteSteerReceived(workerId: string): void;
@@ -629,6 +630,14 @@ export function createMultitask(
 
 
 
+
+
+  const pendingTurnStarts = new Set<string>();
+  
+
+
+
+
   const steerSendInFlight = new Set<string>();
   
 
@@ -652,6 +661,13 @@ export function createMultitask(
     });
   const steerQueue: SteerQueue = createSteerQueue();
   const todoLedger: TodoLedger = createTodoLedger();
+  
+
+
+
+
+
+  let durableTodoIdsReserved = false;
   const peerInbox: PeerInbox = createPeerInbox(options?.peer);
   
   
@@ -769,6 +785,7 @@ export function createMultitask(
 
   function forgetWorkerWake(workerId: string): void {
     adoptedAwaitingMarker.delete(workerId);
+    pendingTurnStarts.delete(workerId);
     try {
       host.forgetWorkerWake?.(workerId);
     } catch {
@@ -857,6 +874,21 @@ export function createMultitask(
   }
 
   
+
+
+
+
+
+  function applyTurnStarted(workerId: string): void {
+    const next = transition(workerId, { type: "turn-started" });
+    if (next === undefined) return;
+    const record = workers.get(workerId);
+    if (record?.todoId != null) {
+      todoLedger.markInProgress(record.todoId);
+    }
+  }
+
+  
   function cancelLinkedTodo(record: WorkerRecord): void {
     if (record.todoId === null) return;
     
@@ -885,6 +917,33 @@ export function createMultitask(
 
 
 
+
+
+  async function reserveDurableTodoIds(): Promise<void> {
+    if (durableTodoIdsReserved || durability === undefined) return;
+    try {
+      const listed = durability.listWorkerMarkers?.();
+      if (listed === undefined) return;
+      for (const marker of await Promise.resolve(listed)) {
+        if (marker.todoId !== null) todoLedger.reserveId(marker.todoId);
+      }
+      durableTodoIdsReserved = true;
+    } catch (error) {
+      warnBestEffort(
+        "durable worker markers could not be listed for todo id reservation",
+        error,
+      );
+    }
+  }
+
+  
+
+
+
+
+
+
+
   function restoreLedgerLink(args: {
     readonly workerId: string;
     readonly sessionId: string;
@@ -901,10 +960,17 @@ export function createMultitask(
     readonly nowMs?: number;
   }): void {
     if (args.todoId === null) return;
-    if (todoLedger.get(args.todoId) !== undefined) return;
-    todoLedger.create({
+    const existing = todoLedger.get(args.todoId);
+    
+    
+    
+    
+    
+    
+    if (existing !== undefined && existing.sessionId === args.sessionId) return;
+    const todo = todoLedger.create({
       sessionId: args.sessionId,
-      id: args.todoId,
+      ...(existing === undefined ? { id: args.todoId } : {}),
       title: args.title,
       status: args.status,
       streamKey: args.streamKey,
@@ -914,7 +980,23 @@ export function createMultitask(
       ...(args.external !== undefined ? { external: args.external } : {}),
       ...(args.nowMs !== undefined ? { nowMs: args.nowMs } : {}),
     });
-    todoLedger.linkWorker(args.todoId, args.workerId, args.streamKey);
+    todoLedger.linkWorker(todo.id, args.workerId, args.streamKey);
+    if (todo.id === args.todoId) return;
+    
+    
+    
+    const record = workers.get(args.workerId);
+    if (record === undefined) return;
+    record.todoId = todo.id;
+    if (durability !== undefined) {
+      durabilityBestEffort(
+        `worker marker for ${args.workerId} could not be re-linked to ${todo.id}`,
+        () =>
+          durability.writeWorkerMarker(
+            toDurableMarker(record, args.external ?? null),
+          ),
+      );
+    }
   }
 
   
@@ -1658,13 +1740,17 @@ export function createMultitask(
     },
 
     noteTurnStarted(workerId: string): void {
-      const next = transition(workerId, { type: "turn-started" });
-      if (next === undefined) return;
-      
-      const record = workers.get(workerId);
-      if (record?.todoId != null) {
-        todoLedger.markInProgress(record.todoId);
+      if (!workers.has(workerId)) {
+        
+        
+        
+        
+        if (adoptedAwaitingMarker.has(workerId)) {
+          pendingTurnStarts.add(workerId);
+        }
+        return;
       }
+      applyTurnStarted(workerId);
     },
 
     reclaimWorker(workerId: string, parentSessionId: string): boolean {
@@ -1972,6 +2058,11 @@ export function createMultitask(
       if (durability === undefined) {
         return { restored, unknownState };
       }
+      
+      
+      
+      
+      await reserveDurableTodoIds();
       const markers = await Promise.resolve(
         durability.readWorkerMarkers(parentSessionId),
       );
@@ -1985,6 +2076,10 @@ export function createMultitask(
         
         if (adoptedAwaitingMarker.has(marker.workerId)) {
           adoptedAwaitingMarker.delete(marker.workerId);
+          
+          
+          
+          const observedRunning = pendingTurnStarts.delete(marker.workerId);
           const recovered: WorkerRecord = {
             workerId: marker.workerId,
             parentSessionId: marker.parentSessionId,
@@ -2018,6 +2113,13 @@ export function createMultitask(
               : {}),
             nowMs: marker.updatedAtMs,
           });
+          
+          
+          
+          
+          if (observedRunning) {
+            applyTurnStarted(recovered.workerId);
+          }
           
           
           
@@ -2116,6 +2218,15 @@ export function createMultitask(
         if (workers.has(workerId)) continue;
         if (adoptedAwaitingMarker.get(workerId) === parentSessionId) {
           pendingSettles.delete(workerId);
+        }
+      }
+      
+      
+      
+      for (const workerId of [...pendingTurnStarts]) {
+        if (workers.has(workerId)) continue;
+        if (adoptedAwaitingMarker.get(workerId) === parentSessionId) {
+          pendingTurnStarts.delete(workerId);
         }
       }
       
