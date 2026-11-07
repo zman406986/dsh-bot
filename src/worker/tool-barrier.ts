@@ -25,6 +25,8 @@ export const WORKER_DENIED_TOOL_CANDIDATES: readonly string[] = [
   
   ...HOST_SPAWN_TOOL_CANDIDATES,
   
+  "workflow",
+  
   "job_list",
   "job_output",
   "job_kill",
