@@ -21,6 +21,8 @@ import type { Multitask } from "../core/multitask.js";
 import type {
   DispatcherSpawnOptions,
   DispatcherSpawnResult,
+  ModelOptionPurpose,
+  ModelOptionResolution,
 } from "../core/types.js";
 import { formatDeliverResultRecorded } from "../core/tool-results.js";
 import {
@@ -427,6 +429,22 @@ export interface RegisterDispatcherToolsOptions {
 
 
 
+
+
+
+
+
+
+
+
+  readonly resolveModel?: (
+    raw: string,
+    purpose: ModelOptionPurpose,
+  ) => Promise<ModelOptionResolution>;
+  
+
+
+
   readonly language?: PolicyLanguage;
   
 
@@ -462,6 +480,9 @@ export function registerDispatcherTools(
       : {}),
     ...(options.spawnDispatcher !== undefined
       ? { spawnDispatcher: options.spawnDispatcher }
+      : {}),
+    ...(options.resolveModel !== undefined
+      ? { resolveModel: options.resolveModel }
       : {}),
     ...(options.language !== undefined ? { language: options.language } : {}),
     ...(options.origin !== undefined ? { origin: options.origin } : {}),

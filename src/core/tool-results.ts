@@ -12,7 +12,13 @@ import {
 } from "./report-clamp.js";
 import type { WorkerLiveness } from "./liveness.js";
 import type { AwaitWorkerOutcome } from "./settle-records.js";
-import type { TerminalWorkerStatus, WorkerStatus, WorkerSummary } from "./types.js";
+import type {
+  ModelFallbackNotice,
+  ModelResolutionFailure,
+  TerminalWorkerStatus,
+  WorkerStatus,
+  WorkerSummary,
+} from "./types.js";
 import type { WorkerStage } from "./worker-stage.js";
 
 
@@ -52,6 +58,12 @@ export type SpawnWorkerToolResult =
       readonly title: string;
       
       readonly ack: string;
+      
+
+
+
+
+      readonly model_fallbacks?: readonly ModelFallbackNotice[];
     }
   | {
       readonly ok: false;
@@ -242,12 +254,35 @@ export type SpawnDispatcherToolResult =
       readonly title: string;
       
       readonly note: string;
+      
+
+
+
+
+      readonly model_fallbacks?: readonly ModelFallbackNotice[];
     }
   | {
       readonly ok: false;
       readonly reason: "invalid-args" | "host-refused";
       readonly detail: string;
     };
+
+
+
+
+
+function modelFallbackReasonText(reason: ModelResolutionFailure): string {
+  switch (reason) {
+    case "unknown-model":
+      return "not in the model catalog";
+    case "ambiguous-model":
+      return "it matches more than one provider; use provider/model";
+    case "catalog-unavailable":
+      return "the model catalog is unavailable";
+    case "catalog-error":
+      return "the model catalog could not be read";
+  }
+}
 
 
 
@@ -264,13 +299,26 @@ export type SpawnDispatcherToolResult =
 export function formatSpawnDispatcherNote(input: {
   title: string;
   dispatcherId: string;
+  
+  modelFallbacks?: readonly ModelFallbackNotice[];
 }): string {
-  return [
+  const parts = [
     `Summoned "${input.title}" as a peer dispatcher — a team-leader dispatcher with its own workers, ledger, inbox and user, working from the prompt it was given; it does not see this conversation.`,
     "It cannot summon further dispatchers.",
     `Message it with message_agent addressed to ${input.dispatcherId}; its answer arrives later as its own message on a fresh turn. It is a dispatcher in its own chat with its own user and answers that user directly; what it sends you answers what you asked.`,
     "Do not wait on it: a dispatcher is not awaitable (await_agent is workers-only). Tell the user what is underway if they need to know, then end the turn or move to other work.",
-  ].join(" ");
+  ];
+  
+  
+  
+  for (const notice of input.modelFallbacks ?? []) {
+    parts.push(
+      notice.option === "model"
+        ? `Leader model "${notice.requested}" was not used (${modelFallbackReasonText(notice.reason)}); the team leader uses the summoner's route.`
+        : `Worker model "${notice.requested}" was not used (${modelFallbackReasonText(notice.reason)}); its workers use the team leader's route.`,
+    );
+  }
+  return parts.join(" ");
 }
 
 
@@ -648,17 +696,28 @@ export function formatSpawnAck(input: {
   workerId: string;
   streamKey: string;
   prompt: string;
+  
+  modelFallbacks?: readonly ModelFallbackNotice[];
 }): string {
-  return [
+  const lines = [
     `Started "${input.title}" in the background (worker ${input.workerId}, stream ${input.streamKey}).`,
     "",
     "It runs on its own. Its final response will arrive here when it finishes — you do not need to wait, poll, or keep this turn open. Answer the user now if they need a reply, then end the turn or move to other work.",
-    "",
-    "Self-contained prompt sent:",
-    "---",
-    input.prompt,
-    "---",
-  ].join("\n");
+  ];
+  
+  
+  
+  const fallbacks = input.modelFallbacks ?? [];
+  if (fallbacks.length > 0) {
+    lines.push("");
+    for (const notice of fallbacks) {
+      lines.push(
+        `Model "${notice.requested}" was not used (${modelFallbackReasonText(notice.reason)}); this worker uses the inherited route.`,
+      );
+    }
+  }
+  lines.push("", "Self-contained prompt sent:", "---", input.prompt, "---");
+  return lines.join("\n");
 }
 
 

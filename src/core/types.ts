@@ -53,6 +53,16 @@ export interface WorkerSummary {
 }
 
 
+
+
+
+
+export interface ModelRoute {
+  readonly provider: string;
+  readonly model: string;
+}
+
+
 export interface SpawnOptions {
   parentSessionId: string;
   streamKey: string;
@@ -76,6 +86,51 @@ export interface SpawnOptions {
 
 
   onWorkerId?: (workerId: string) => void;
+  
+
+
+
+
+  model?: ModelRoute;
+}
+
+
+
+
+
+export type ModelOptionPurpose = "leader" | "worker" | "worker-default";
+
+
+export type ModelResolutionFailure =
+  | "unknown-model"
+  | "ambiguous-model"
+  | "catalog-unavailable"
+  | "catalog-error";
+
+
+
+
+
+
+export type ModelOptionResolution =
+  | { kind: "absent" }
+  | { kind: "resolved"; route: ModelRoute }
+  | {
+      kind: "fallback";
+      requested: string;
+      reason: ModelResolutionFailure;
+      detail?: string;
+    };
+
+
+
+
+
+
+export interface ModelFallbackNotice {
+  readonly option: "model" | "worker_model";
+  readonly requested: string;
+  readonly reason: ModelResolutionFailure;
 }
 
 
@@ -91,6 +146,17 @@ export interface DispatcherSpawnOptions {
   title: string;
   
   prompt: string;
+  
+
+
+
+  model?: ModelRoute;
+  
+
+
+
+
+  workerModel?: ModelRoute;
   
 
 
@@ -124,6 +190,11 @@ export interface SpawnRequest {
   todoId?: string;
   
   credentialNames?: readonly string[];
+  
+
+
+
+  model?: ModelRoute;
 }
 
 

@@ -16,6 +16,9 @@ import {
 import type {
   DispatcherSpawnOptions,
   DispatcherSpawnResult,
+  ModelOptionPurpose,
+  ModelOptionResolution,
+  ModelRoute,
 } from "../core/types.js";
 import type { RosterRecentResultSource } from "../core/roster-snapshot.js";
 import {
@@ -30,6 +33,10 @@ import {
 import { applyWorkerComposition } from "../worker/preset.js";
 import { blocksToText, textBlocks, type ContentBlock } from "./content-blocks.js";
 import type { StorageDomainLike } from "./durable-marker.js";
+import {
+  resolveModelOption as resolveModelOptionInCatalog,
+  type ModelCatalogLike,
+} from "./model-option.js";
 import {
   WAKE_SOURCE_KIND,
   resumeWakeCueFor,
@@ -234,6 +241,24 @@ export interface ActivationSpecLike {
 
 
     readonly maxDepth?: number;
+    
+
+
+
+
+
+
+
+
+
+
+
+
+
+    readonly agentOptions?: {
+      readonly provider: string;
+      readonly model: string;
+    };
   };
   
 
@@ -596,6 +621,24 @@ export interface CordisDshHost extends DshHost {
 
 
   spawnDispatcher(opts: DispatcherSpawnOptions): Promise<DispatcherSpawnResult>;
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  resolveModelOption(
+    raw: string,
+    sessionId: string,
+    purpose: ModelOptionPurpose,
+  ): Promise<ModelOptionResolution>;
   
 
 
@@ -1164,6 +1207,36 @@ function readAgentPresets(
 
 
 
+function readLlmCatalog(ctx: AdapterContext): ModelCatalogLike | undefined {
+  if (typeof ctx.get !== "function") return undefined;
+  try {
+    const service = ctx.get("llm");
+    if (typeof service !== "object" || service === null) return undefined;
+    const candidate = service as Partial<ModelCatalogLike>;
+    if (
+      typeof candidate.listProviders !== "function" ||
+      typeof candidate.listModels !== "function"
+    ) {
+      return undefined;
+    }
+    return service as ModelCatalogLike;
+  } catch {
+    
+    return undefined;
+  }
+}
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 type WorkspaceEntityLike = {
@@ -1414,6 +1487,42 @@ function liveSummonerRoute(agent: AgentLike): Partial<AgentOptionsLike> {
 
 
 
+
+
+function usableRoute(value: ModelRoute | undefined): ModelRoute | undefined {
+  if (value === undefined) return undefined;
+  
+  
+  const record: Record<string, unknown> =
+    typeof value === "object" && value !== null
+      ? (value as unknown as Record<string, unknown>)
+      : {};
+  const provider =
+    typeof record["provider"] === "string" ? record["provider"].trim() : "";
+  const model =
+    typeof record["model"] === "string" ? record["model"].trim() : "";
+  if (provider !== "" && model !== "") return { provider, model };
+  try {
+    console.warn(
+      "[multitask-dispatcher] a spawn model route with an empty provider or model was ignored; using the inherited route.",
+    );
+  } catch {
+    
+  }
+  return undefined;
+}
+
+
+
+
+
+
+
+
+
+
+
+
 async function terminalWorkerIdsByParent(
   store: DurabilityPort,
   parentSessionIds: readonly string[],
@@ -1604,6 +1713,20 @@ export function createCordisDshHost(
 
 
   const dispatcherGenerations = new Map<string, number>();
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  const workerModelDefaults = new Map<string, ModelRoute>();
   
 
 
@@ -3680,11 +3803,37 @@ export function createCordisDshHost(
         parentDelegationDepth,
         workerAgentDef?.maxDepth ?? WORKER_MAX_DEPTH,
       );
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      const explicitWorker = usableRoute(opts.model);
+      const storedDefault = usableRoute(
+        workerModelDefaults.get(opts.parentSessionId),
+      );
+      const workerRoute = explicitWorker ?? storedDefault;
       const request: ActivationSpecLike["request"] = {
         prompt: textBlocks(prompt),
         parent,
         
         maxDepth,
+        
+        
+        
+        ...(workerRoute === undefined
+          ? {}
+          : {
+              agentOptions: {
+                provider: workerRoute.provider,
+                model: workerRoute.model,
+              },
+            }),
       };
       
       
@@ -3783,6 +3932,57 @@ export function createCordisDshHost(
       spawnControllers.set(workerId, controller);
       workerActivations.set(workerId, activation);
       return workerId;
+    },
+
+    
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    async resolveModelOption(
+      raw: string,
+      sessionId: string,
+      purpose: ModelOptionPurpose,
+    ): Promise<ModelOptionResolution> {
+      const parent = parents.get(sessionId);
+      const liveRoute = parent === undefined ? {} : liveSummonerRoute(parent);
+      const preferredProvider =
+        liveRoute.provider ?? parent?.options?.provider;
+      const catalog = readLlmCatalog(ctx);
+      const fallbackDescription =
+        purpose === "leader"
+          ? "the summoner's current route"
+          : purpose === "worker"
+            ? "the team leader's default worker route or its own route"
+            : "the team leader's own route";
+      return resolveModelOptionInCatalog({
+        raw,
+        purpose,
+        sessionId,
+        ...(preferredProvider === undefined ? {} : { preferredProvider }),
+        ...(catalog === undefined ? {} : { catalog }),
+        fallbackDescription,
+        warn(message: string): void {
+          try {
+            console.warn(`[multitask-dispatcher] ${message}`);
+          } catch {
+            
+          }
+        },
+      });
     },
 
     
@@ -3907,6 +4107,26 @@ export function createCordisDshHost(
               ...(maxTokens !== undefined ? { maxTokens } : {}),
             }
           : undefined;
+      
+      
+      
+      
+      
+      
+      
+      
+      const explicitLeader = usableRoute(opts.model);
+      const leaderAgentOptions: AgentOptionsLike | undefined =
+        explicitLeader === undefined
+          ? agentOptions
+          : agentOptions !== undefined &&
+              agentOptions.provider === explicitLeader.provider &&
+              agentOptions.model === explicitLeader.model
+            ? agentOptions
+            : {
+                provider: explicitLeader.provider,
+                model: explicitLeader.model,
+              };
       
       
       
@@ -4053,7 +4273,9 @@ export function createCordisDshHost(
               ? {}
               : { agentPreset: summonerPreset }),
           },
-          ...(agentOptions === undefined ? {} : { agentOptions }),
+          ...(leaderAgentOptions === undefined
+            ? {}
+            : { agentOptions: leaderAgentOptions }),
           setup: async (agentCtx, agent) => {
             
             

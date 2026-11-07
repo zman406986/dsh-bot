@@ -18,6 +18,7 @@ import type {
   DispatcherOrigin,
   PolicyLanguage,
 } from "./core/policy/prompts.js";
+import type { ModelOptionPurpose } from "./core/types.js";
 import {
   assembleRestartNotice,
   bindDispatcherLifecycle,
@@ -1420,6 +1421,13 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       spawnDispatcher: (opts: DispatcherSpawnOptions) =>
         host.spawnDispatcher(opts),
+      
+      
+      
+      
+      
+      resolveModel: (raw: string, purpose: ModelOptionPurpose) =>
+        host.resolveModelOption(raw, sessionId, purpose),
       
       
       language,

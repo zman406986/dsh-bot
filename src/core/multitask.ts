@@ -1371,6 +1371,12 @@ export function createMultitask(
             
             
             
+            
+            
+            ...(request.model !== undefined ? { model: request.model } : {}),
+            
+            
+            
             onWorkerId: register,
           });
         } catch (error) {
