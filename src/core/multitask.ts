@@ -631,6 +631,13 @@ export function createMultitask(
 
   const steerSendInFlight = new Set<string>();
   
+
+
+
+
+
+  const steerBoundaryDeferred = new Set<string>();
+  
   const steerRetryTimers = new Map<string, () => void>();
   
   const steerRetryAttempts = new Map<string, number>();
@@ -984,6 +991,7 @@ export function createMultitask(
     
     steerQueue.clear(event.workerId);
     clearSteerRetry(event.workerId);
+    steerBoundaryDeferred.delete(event.workerId);
     
     
     if (event.status === "aborted") {
@@ -1133,6 +1141,8 @@ export function createMultitask(
 
 
 
+
+
   function attemptSteerSend(
     workerId: string,
     fromRetry = false,
@@ -1141,15 +1151,24 @@ export function createMultitask(
     if (record === undefined || record.status !== "steering") {
       clearSteerRetry(workerId);
       steerSendInFlight.delete(workerId);
+      steerBoundaryDeferred.delete(workerId);
       return undefined;
     }
     const pending = steerQueue.peek(workerId);
     if (pending === undefined) {
       clearSteerRetry(workerId);
       steerSendInFlight.delete(workerId);
+      steerBoundaryDeferred.delete(workerId);
       return undefined;
     }
-    if (steerSendInFlight.has(workerId)) return undefined;
+    if (steerSendInFlight.has(workerId)) {
+      
+      
+      
+      
+      steerBoundaryDeferred.add(workerId);
+      return undefined;
+    }
     
     
     if (fromRetry) {
@@ -1160,6 +1179,9 @@ export function createMultitask(
     steerSendInFlight.add(workerId);
     const onFailure = (error: unknown): void => {
       steerSendInFlight.delete(workerId);
+      
+      
+      steerBoundaryDeferred.delete(workerId);
       
       
       
@@ -1186,8 +1208,14 @@ export function createMultitask(
         if (!replaced) steerQueue.pop(workerId);
         
         
+        
+        
+        
         if (steerQueue.peek(workerId) === undefined) {
+          steerBoundaryDeferred.delete(workerId);
           transition(workerId, { type: "steer-injected" });
+        } else if (steerBoundaryDeferred.delete(workerId)) {
+          void attemptSteerSend(workerId);
         }
       },
       onFailure,
@@ -1530,6 +1558,7 @@ export function createMultitask(
       
       steerQueue.clear(workerId);
       clearSteerRetry(workerId);
+      steerBoundaryDeferred.delete(workerId);
       
       cancelLinkedTodo(record);
       
@@ -1621,6 +1650,7 @@ export function createMultitask(
         if (current !== undefined && isTerminalStatus(current.status)) {
           steerQueue.clear(workerId);
           clearSteerRetry(workerId);
+          steerBoundaryDeferred.delete(workerId);
         }
       }
       
@@ -2126,6 +2156,7 @@ export function createMultitask(
       for (const workerId of [...steerRetryTimers.keys()]) {
         clearSteerRetry(workerId);
       }
+      steerBoundaryDeferred.clear();
     },
     todos: todoLedger,
     sendPeer(sessionId: string, envelope: PeerEnvelope): PeerSendAck {
