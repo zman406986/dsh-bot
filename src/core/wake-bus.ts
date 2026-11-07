@@ -733,15 +733,16 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
       
       
       state.pendingRedrive = true;
-    } else if (state.ready.source === "external-event") {
-      
-      
-      state.pendingExternalJobs.unshift(
-        ...(state.ready.externalJobs ?? []),
-      );
     } else {
       state.pending.unshift(...state.ready.settledWorkers);
     }
+    
+    
+    
+    
+    state.pendingExternalJobs.unshift(
+      ...(state.ready.externalJobs ?? []),
+    );
     
     
     
