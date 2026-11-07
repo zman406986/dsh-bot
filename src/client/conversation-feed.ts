@@ -194,6 +194,13 @@ export function bindConversationFeed(
       return;
     }
     attachedSource = source;
+    
+
+
+
+
+
+    const token = generation;
     const sync = (): void => {
       let snapshot: ReturnType<ConversationSourceLike["getSnapshot"]>;
       try {
@@ -229,10 +236,24 @@ export function bindConversationFeed(
     } catch {
       unsubscribe = undefined;
     }
-    unsubscribeWindow =
+    const nextUnsubscribe =
       typeof unsubscribe === "function"
         ? (unsubscribe as () => void)
         : undefined;
+    if (token !== generation || current !== sessionId) {
+      
+      
+      
+      if (nextUnsubscribe !== undefined) {
+        try {
+          nextUnsubscribe();
+        } catch {
+          
+        }
+      }
+      return;
+    }
+    unsubscribeWindow = nextUnsubscribe;
   };
 
   const follow = (): void => {
