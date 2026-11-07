@@ -109,6 +109,7 @@ export type MicrocompactSkipReason =
   | "insufficient-saving"
   | "invalid-keep"
   | "boundary-read-failed"
+  | "cancelled"
   | "threw";
 
 
@@ -191,7 +192,17 @@ export interface MicrocompactOptions {
 
 
 
+
+
   readonly shouldHandle?: (sessionId: string) => boolean;
+  
+
+
+
+
+
+
+  readonly isCancelled?: () => boolean;
   
   readonly onOutcome?: (outcome: MicrocompactPassOutcome) => void;
   
@@ -361,6 +372,7 @@ export async function runMicrocompactPass(
 
   const sessionId = sessionIdOf(session);
   if (sessionId === null) return declined("no-session");
+  if (options.isCancelled?.() === true) return declined("cancelled");
   if (options.shouldHandle !== undefined && !options.shouldHandle(sessionId)) {
     return declined("disabled");
   }
@@ -431,6 +443,17 @@ export async function runMicrocompactPass(
     previous = await store.readCompactionBoundary(sessionId);
   } catch {
     return declined("boundary-read-failed");
+  }
+  
+  
+  
+  
+  
+  
+  
+  if (options.isCancelled?.() === true) return declined("cancelled");
+  if (options.shouldHandle !== undefined && !options.shouldHandle(sessionId)) {
+    return declined("disabled");
   }
   const passSeq =
     options.nextPassSeq !== undefined
@@ -543,6 +566,7 @@ export async function runMicrocompactPass(
 
 
 
+
 export function registerMicrocompact(
   ctx: MicrocompactContextLike,
   options: MicrocompactOptions,
@@ -550,6 +574,19 @@ export function registerMicrocompact(
   resolveMeter: () => TokenMeterLike | undefined,
 ): () => void {
   if (!options.enabled) return () => {};
+
+  
+
+
+
+
+
+
+  let cancelled = false;
+  const passOptions: MicrocompactOptions = {
+    ...options,
+    isCancelled: () => cancelled || (options.isCancelled?.() ?? false),
+  };
 
   const report = (outcome: MicrocompactPassOutcome): void => {
     try {
@@ -571,7 +608,7 @@ export function registerMicrocompact(
     }
     try {
       const outcome = await runMicrocompactPass(
-        options,
+        passOptions,
         resolveMeter(),
         store,
         session,
@@ -586,7 +623,13 @@ export function registerMicrocompact(
   };
 
   const disposer = ctx.on(MICROCOMPACT_EVENT, listener as never);
-  return typeof disposer === "function"
-    ? (disposer as () => void)
-    : () => {};
+  return () => {
+    
+    
+    
+    cancelled = true;
+    if (typeof disposer === "function") {
+      (disposer as () => void)();
+    }
+  };
 }

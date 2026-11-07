@@ -1747,6 +1747,10 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
             shouldHandle: (sessionId) =>
               lifecycle.isDispatcherSession(sessionId),
             onOutcome: logMicrocompactOutcome,
+            
+            
+            
+            isCancelled: () => tearingDown,
           },
           markers,
           () => {
