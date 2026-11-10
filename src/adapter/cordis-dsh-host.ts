@@ -86,6 +86,20 @@ export interface AgentLike {
 
 
     requestHeader?(): unknown;
+    
+
+
+
+
+
+
+
+
+    append?(
+      type: string,
+      data: unknown,
+      options?: { readonly surfaceOp?: "append" },
+    ): unknown;
   };
   
 

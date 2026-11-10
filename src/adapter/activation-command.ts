@@ -54,6 +54,14 @@ export const DISPATCHER_START_SUCCESS =
   ACTIVATION_PRESENCE_HINT;
 
 
+
+
+
+
+
+export const ACTIVATION_NOTICE_SUMMARY = "Dispatcher active in this chat.";
+
+
 export const DISPATCHER_START_ALREADY_HERE =
   "The dispatcher is already active in this chat.";
 

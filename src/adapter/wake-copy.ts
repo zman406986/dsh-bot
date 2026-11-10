@@ -107,10 +107,50 @@ export interface WakeUserMessage {
     readonly kind: string;
     readonly form?: string;
     readonly senderSessionId?: string;
+    
+
+
+
+
+    readonly summary?: string;
   };
 }
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 let wakeMessageSeq = 0;
+
+export function activationNoticeMessage(
+  text: string,
+  summary: string,
+): WakeUserMessage {
+  wakeMessageSeq += 1;
+  return {
+    id: `multitask-activation-notice-${Date.now()}-${wakeMessageSeq}`,
+    role: "user",
+    content: textBlocks(text),
+    source: { kind: WAKE_SOURCE_KIND, form: "notice", summary },
+  };
+}
 
 
 

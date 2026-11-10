@@ -6,7 +6,15 @@ import {
 } from "../core/policy/assembler.js";
 import { textBlocks } from "./content-blocks.js";
 import type { AdapterContext, AgentLike, CordisDshHost } from "./cordis-dsh-host.js";
-import { WAKE_SOURCE_KIND, wakeUserMessage } from "./wake-copy.js";
+import {
+  activationNoticeMessage,
+  WAKE_SOURCE_KIND,
+  wakeUserMessage,
+} from "./wake-copy.js";
+import {
+  ACTIVATION_NOTICE_SUMMARY,
+  DISPATCHER_START_SUCCESS,
+} from "./activation-command.js";
 import type { DispatcherOrigin, PolicyLanguage } from "../core/policy/prompts.js";
 
 
@@ -319,6 +327,82 @@ function transcriptCarriesPolicy(
 }
 
 
+interface SessionSurfaceLike {
+  readonly nodes?: unknown;
+}
+
+
+interface SurfaceSessionLike {
+  readonly surface?: SessionSurfaceLike | null;
+  readonly eventAt?: (seq: never) => unknown;
+}
+
+
+type SurfacePolicyState = "present" | "absent" | "unknown";
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+function policyOnLiveSurface(
+  agent: AgentLike,
+  policy: string,
+): SurfacePolicyState {
+  const session = agent.session as unknown as SurfaceSessionLike;
+  const surface = session.surface;
+  if (surface === undefined || surface === null) return "unknown";
+  const nodes = surface.nodes;
+  if (!Array.isArray(nodes)) return "unknown";
+  if (typeof session.eventAt !== "function") return "unknown";
+  for (const node of nodes) {
+    let event: unknown;
+    try {
+      event = session.eventAt(node as never);
+    } catch {
+      return "unknown";
+    }
+    if (typeof event !== "object" || event === null) return "unknown";
+    if (!isCommittedProducerMessage(event as TranscriptEventLike)) continue;
+    const data = (event as TranscriptEventLike).data as {
+      readonly content?: unknown;
+    };
+    
+    
+    if (messageText(data.content) === policy) return "present";
+  }
+  return "absent";
+}
+
+
+function sessionIdOfRef(ref: unknown): string | null {
+  if (typeof ref === "object" && ref !== null) {
+    const id = (ref as { readonly id?: unknown }).id;
+    if (id !== undefined && id !== null) return String(id);
+  }
+  if (typeof ref === "string" && ref.length > 0) return ref;
+  return null;
+}
+
+
 
 
 
@@ -339,6 +423,43 @@ function tryWake(agent: AgentLike, text: string): void {
     
     
     void Promise.resolve(agent.followup(wakeUserMessage(text))).catch(() => {
+      
+    });
+  } catch {
+    
+  }
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+function tryActivationNotice(agent: AgentLike): void {
+  const append = agent.session.append;
+  if (typeof append !== "function") return;
+  try {
+    const event = append.call(
+      agent.session,
+      "user/message",
+      activationNoticeMessage(DISPATCHER_START_SUCCESS, ACTIVATION_NOTICE_SUMMARY),
+      { surfaceOp: "append" },
+    );
+    
+    
+    void Promise.resolve(event).catch(() => {
       
     });
   } catch {
@@ -626,10 +747,37 @@ export function bindDispatcherLifecycle(
   let activationSeq = 0;
   let unbound = false;
   const disposers: Array<() => void> = [];
+  
+
+
+
+
+
+
+
+  const policyInjectInFlight = new Set<string>();
+
+  
+
+
+
+
+
+
+
+  function policyBytes(sessionId: string): string {
+    return assembleSessionPolicy(
+      true,
+      origins.get(sessionId) ?? "user",
+      spawnGenerations.get(sessionId) ?? 1,
+      policyLanguage,
+    );
+  }
 
   function deactivateSession(sessionId: string): void {
     if (!sessions.has(sessionId)) return;
     sessions.delete(sessionId);
+    policyInjectInFlight.delete(sessionId);
     
     
     
@@ -722,6 +870,30 @@ export function bindDispatcherLifecycle(
           
           
           
+          
+          if (policyEnabled) {
+            const policy = policyBytes(agentSessionId);
+            const state = policyOnLiveSurface(boundAgent, policy);
+            if (state === "present") {
+              
+              
+              policyInjectInFlight.delete(agentSessionId);
+            } else if (state === "absent") {
+              
+              
+              
+              
+              
+              if (!policyInjectInFlight.has(agentSessionId)) {
+                tryInject(boundAgent, policy);
+                policyInjectInFlight.add(agentSessionId);
+              }
+            }
+          }
+          
+          
+          
+          
           if (policyEnabled) {
             tryInject(
               boundAgent,
@@ -748,6 +920,9 @@ export function bindDispatcherLifecycle(
           if (policyEnabled) {
             multitask.redriveUndelivered(agentSessionId);
           }
+          
+          
+          policyInjectInFlight.delete(agentSessionId);
           multitask.wakeBus.noteTurnEnded(agentSessionId);
         }
         return;
@@ -764,6 +939,40 @@ export function bindDispatcherLifecycle(
         
         host.emitStepBoundary(workerId);
       }
+    }),
+  );
+
+  
+  
+  
+  
+  
+  
+  
+  disposers.push(
+    ctx.on("session/event", (...args: never[]) => {
+      const [sessionRef, rawEvent] = args as unknown as [unknown, unknown];
+      if (typeof rawEvent !== "object" || rawEvent === null) return;
+      if ((rawEvent as { readonly type?: unknown }).type !== "compaction/end") {
+        return;
+      }
+      if (!policyEnabled) return;
+      const sessionId = sessionIdOfRef(sessionRef);
+      if (sessionId === null) return;
+      const agent = sessions.get(sessionId);
+      if (agent === undefined) return;
+      const policy = policyBytes(sessionId);
+      
+      
+      if (policyOnLiveSurface(agent, policy) === "present") {
+        policyInjectInFlight.delete(sessionId);
+        return;
+      }
+      
+      
+      if (policyInjectInFlight.has(sessionId)) return;
+      policyInjectInFlight.add(sessionId);
+      tryInject(agent, policy);
     }),
   );
 
@@ -824,10 +1033,28 @@ export function bindDispatcherLifecycle(
         generation,
         policyLanguage,
       );
-      if (!transcriptCarriesPolicy(ctx, agent, policy)) {
+      
+      
+      
+      
+      const state = policyOnLiveSurface(agent, policy);
+      if (
+        state === "absent" ||
+        (state === "unknown" && !transcriptCarriesPolicy(ctx, agent, policy))
+      ) {
         tryInject(agent, policy);
+        
+        
+        
+        policyInjectInFlight.add(sessionId);
       }
     }
+    
+    
+    
+    
+    
+    tryActivationNotice(agent);
     onActivated?.(sessionId);
   }
 
