@@ -393,6 +393,43 @@ function policyOnLiveSurface(
 }
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+type SurfaceHeadState = "system" | "empty" | "other" | "unknown";
+
+function surfaceHeadState(agent: AgentLike): SurfaceHeadState {
+  const session = agent.session as unknown as SurfaceSessionLike;
+  const surface = session.surface;
+  if (surface === undefined || surface === null) return "unknown";
+  const nodes = surface.nodes;
+  if (!Array.isArray(nodes)) return "unknown";
+  if (typeof session.eventAt !== "function") return "unknown";
+  if (nodes.length === 0) return "empty";
+  let event: unknown;
+  try {
+    event = session.eventAt(nodes[0] as never);
+  } catch {
+    return "unknown";
+  }
+  if (typeof event !== "object" || event === null) return "unknown";
+  return (event as { readonly type?: unknown }).type === "system/message"
+    ? "system"
+    : "other";
+}
+
+
 function sessionIdOfRef(ref: unknown): string | null {
   if (typeof ref === "object" && ref !== null) {
     const id = (ref as { readonly id?: unknown }).id;
@@ -436,6 +473,22 @@ function tryWake(agent: AgentLike, text: string): void {
 
 
 
+const pendingActivationNotices = new WeakSet<AgentLike>();
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -448,6 +501,26 @@ function tryWake(agent: AgentLike, text: string): void {
 
 
 function tryActivationNotice(agent: AgentLike): void {
+  
+  
+  
+  
+  
+  
+  
+  if (surfaceHeadState(agent) === "empty") {
+    pendingActivationNotices.add(agent);
+    return;
+  }
+  appendActivationNotice(agent);
+}
+
+
+
+
+
+
+function appendActivationNotice(agent: AgentLike): void {
   const append = agent.session.append;
   if (typeof append !== "function") return;
   try {
@@ -465,6 +538,23 @@ function tryActivationNotice(agent: AgentLike): void {
   } catch {
     
   }
+}
+
+
+
+
+
+
+
+
+
+
+
+function flushActivationNotice(agent: AgentLike): void {
+  if (!pendingActivationNotices.delete(agent)) return;
+  queueMicrotask(() => {
+    appendActivationNotice(agent);
+  });
 }
 
 
@@ -776,8 +866,12 @@ export function bindDispatcherLifecycle(
 
   function deactivateSession(sessionId: string): void {
     if (!sessions.has(sessionId)) return;
+    const boundAgent = sessions.get(sessionId);
     sessions.delete(sessionId);
     policyInjectInFlight.delete(sessionId);
+    
+    
+    if (boundAgent !== undefined) pendingActivationNotices.delete(boundAgent);
     
     
     
@@ -953,7 +1047,24 @@ export function bindDispatcherLifecycle(
     ctx.on("session/event", (...args: never[]) => {
       const [sessionRef, rawEvent] = args as unknown as [unknown, unknown];
       if (typeof rawEvent !== "object" || rawEvent === null) return;
-      if ((rawEvent as { readonly type?: unknown }).type !== "compaction/end") {
+      const type = (rawEvent as { readonly type?: unknown }).type;
+      
+      
+      
+      
+      if (type === "system/message") {
+        const headSessionId = sessionIdOfRef(sessionRef);
+        if (headSessionId === null) return;
+        const waiting = sessions.get(headSessionId);
+        if (waiting === undefined) return;
+        if (!pendingActivationNotices.has(waiting)) return;
+        
+        
+        if (surfaceHeadState(waiting) !== "system") return;
+        flushActivationNotice(waiting);
+        return;
+      }
+      if (type !== "compaction/end") {
         return;
       }
       if (!policyEnabled) return;
