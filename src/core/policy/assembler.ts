@@ -25,6 +25,8 @@ import {
   PEER_ROSTER_INTRO_ZH,
   PEER_ROSTER_SECTION_HEADING,
   PEER_ROSTER_SECTION_HEADING_ZH,
+  PEER_ROSTER_SUPERSEDE_LINE,
+  PEER_ROSTER_SUPERSEDE_LINE_ZH,
   PEER_WAKE_SECTION_HEADINGS,
   PEER_WAKE_SECTION_HEADINGS_ZH,
   REMINDER_SECTION_HEADINGS,
@@ -123,6 +125,11 @@ export function formatLedgerLine(todo: TodoItem): string {
 
 
 
+
+
+
+
+
 export function assembleTurnReminder(
   todos: readonly TodoItem[],
   peers?: PeerRosterSnapshot | null,
@@ -142,14 +149,24 @@ export function assembleTurnReminder(
     buildStandingRulesBlock(language, origin),
   ];
   const roster = renderPeerRoster(peers, language);
-  sections.push("");
   if (roster !== null) {
+    sections.push("");
     sections.push(roster);
-  } else {
+  } else if (peers === null) {
     
     
     
     
+    sections.push("");
+    sections.push(
+      language === "zh" ? PEER_ROSTER_SUPERSEDE_LINE_ZH : PEER_ROSTER_SUPERSEDE_LINE,
+    );
+  } else if (peers !== undefined) {
+    
+    
+    
+    
+    sections.push("");
     sections.push(
       language === "zh" ? PEER_ROSTER_SECTION_HEADING_ZH : PEER_ROSTER_SECTION_HEADING,
     );
@@ -158,6 +175,8 @@ export function assembleTurnReminder(
       language === "zh" ? PEER_ROSTER_EMPTY_LINE_ZH : PEER_ROSTER_EMPTY_LINE,
     );
   }
+  
+  
   return sections.join("\n");
 }
 

@@ -271,12 +271,35 @@ export const PEER_ROSTER_FRESHNESS_LINE_ZH =
 
 
 
+
+
+
+
+
 export const PEER_ROSTER_EMPTY_LINE =
   'No other agents are visible to this session right now. This section is current as of this turn; ignore every earlier "Other agents" section.';
 
 
 export const PEER_ROSTER_EMPTY_LINE_ZH =
   "本会话现在看不到其他代理。本小节以本回合为准；请忽略此前任何“其他代理”小节。";
+
+
+
+
+
+
+
+
+
+
+
+
+export const PEER_ROSTER_SUPERSEDE_LINE =
+  'Ignore every earlier "Other agents" section; the most recent roster is authoritative.';
+
+
+export const PEER_ROSTER_SUPERSEDE_LINE_ZH =
+  "请忽略此前任何“其他代理”小节；以最近一次的名册为准。";
 
 
 export const EMPTY_LEDGER_LINE = "(empty)";
