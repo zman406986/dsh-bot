@@ -1,6 +1,7 @@
 import type { DshHost } from "./dsh-host.js";
 import {
   isTerminalStatus,
+  type AdoptSpawnedWorkerRequest,
   type SettledEvent,
   type SpawnRequest,
   type SpawnResult,
@@ -139,6 +140,18 @@ export type UnknownStateReleaseOutcome =
 
 
 
+export interface UnknownStateHoldSweepEntry {
+  readonly workerId: string;
+  readonly streamKey: string;
+  readonly outcome: UnknownStateReleaseOutcome;
+}
+
+
+
+
+
+
+
 export interface RedriveReport {
   readonly redriven: readonly TodoItem[];
   readonly lost: readonly TodoItem[];
@@ -263,6 +276,17 @@ export interface MultitaskOptions {
 
 
 
+  readonly canSeePeer?: (fromSessionId: string, toSessionId: string) => boolean;
+  
+
+
+
+
+
+
+
+
+
 
 
 
@@ -350,6 +374,22 @@ export interface Multitask {
 
 
   reclaimWorker(workerId: string, parentSessionId: string): boolean;
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  adoptSpawnedWorker(request: AdoptSpawnedWorkerRequest): boolean;
   
 
 
@@ -476,6 +516,36 @@ export interface Multitask {
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  sweepUnknownStateHolds(
+    parentSessionId: string,
+  ): Promise<readonly UnknownStateHoldSweepEntry[]>;
+  
+
+
+
+
+
   readonly wakeBus: WakeBus;
   
 
@@ -496,6 +566,14 @@ export interface Multitask {
 
 
   sendPeer(sessionId: string, envelope: PeerEnvelope): PeerSendAck;
+  
+
+
+
+
+
+
+  canSeePeer(fromSessionId: string, toSessionId: string): boolean;
   
   listPendingPeers(sessionId: string): readonly PeerEnvelope[];
   
@@ -573,6 +651,23 @@ export function createMultitask(
   const isLiveDispatcherSession = options?.isLiveDispatcherSession;
   const isDurablyMarkedDispatcher = options?.isDurablyMarkedDispatcher;
   const findDurableWorker = options?.findDurableWorker;
+  const canSeePeerOption = options?.canSeePeer;
+  
+
+
+
+
+  function canSeePeer(fromSessionId: string, toSessionId: string): boolean {
+    
+    
+    if (fromSessionId === toSessionId) return false;
+    if (canSeePeerOption === undefined) return true;
+    try {
+      return canSeePeerOption(fromSessionId, toSessionId);
+    } catch {
+      return false;
+    }
+  }
   const workers = new Map<string, WorkerRecord>();
   
 
@@ -889,11 +984,49 @@ export function createMultitask(
   }
 
   
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  function promoteSettledTodo(record: WorkerRecord): void {
+    if (record.todoId === null) return;
+    const todo = todoLedger.get(record.todoId);
+    if (todo === undefined) return;
+    if (todo.workerId !== null && todo.workerId !== record.workerId) return;
+    todoLedger.markInProgress(record.todoId);
+  }
+
+  
   function cancelLinkedTodo(record: WorkerRecord): void {
     if (record.todoId === null) return;
     
     
     const todo = todoLedger.get(record.todoId);
+    
+    
+    
+    
+    
+    if (todo?.delivered === true) return;
     todoLedger.markCancelled(record.todoId);
     
     todoLedger.prune(record.todoId);
@@ -1079,6 +1212,13 @@ export function createMultitask(
     steerBoundaryDeferred.delete(event.workerId);
     
     
+    
+    
+    const alreadyDelivered =
+      record.todoId !== null &&
+      todoLedger.get(record.todoId)?.delivered === true;
+    
+    
     if (event.status === "aborted") {
       cancelLinkedTodo(record);
       if (durability !== undefined) {
@@ -1092,7 +1232,16 @@ export function createMultitask(
       
       
       
-      if (event.status === "error") {
+      
+      
+      
+      
+      promoteSettledTodo(record);
+      
+      
+      
+      
+      if (event.status === "error" && !alreadyDelivered) {
         const external = todoExternalOf(record.todoId);
         if (external?.kind === "inbox") {
           fireInboxHook({
@@ -1105,7 +1254,7 @@ export function createMultitask(
           });
         }
       }
-      if (durability !== undefined) {
+      if (durability !== undefined && !alreadyDelivered) {
         
         
         
@@ -1146,13 +1295,9 @@ export function createMultitask(
     });
     
     
-    wakeBus.enqueueWorkerSettled({
-      parentSessionId: record.parentSessionId,
-      workerId: event.workerId,
-      status: event.status,
-      title: record.title,
-      resultText: event.report,
-    });
+    
+    
+    
     return true;
   }
 
@@ -1370,6 +1515,82 @@ export function createMultitask(
       
     }
     return { ok: true };
+  }
+
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  async function holdIsDormantResumable(workerId: string): Promise<boolean> {
+    
+    
+    if (findDurableWorker?.(workerId) !== undefined) return true;
+    if (durability === undefined) return false;
+    if (durability.readWorkerSession === undefined) return false;
+    try {
+      const row = await Promise.resolve(
+        durability.readWorkerSession(workerId),
+      );
+      return row !== undefined;
+    } catch (error) {
+      warnBestEffort(
+        `worker session row for ${workerId} could not be read; the hold was kept`,
+        error,
+      );
+      return true;
+    }
+  }
+
+  
+
+
+
+
+
+
+
+  function dropQueuedWakesForDelivered(todo: TodoItem): void {
+    if (todo.workerId !== null) {
+      wakeBus.dropSettledWorker(todo.sessionId, todo.workerId);
+    }
+    const otherOwed = todoLedger.list(todo.sessionId).some((item) => {
+      if (item.status !== "in_progress" || item.delivered) return false;
+      if (item.workerId === null) return false;
+      const worker = workers.get(item.workerId);
+      return worker !== undefined && isTerminalStatus(worker.status);
+    });
+    if (!otherOwed) {
+      wakeBus.dropPendingRedrive(todo.sessionId);
+    }
   }
 
   return {
@@ -1822,6 +2043,78 @@ export function createMultitask(
       return true;
     },
 
+    
+
+
+
+
+
+    adoptSpawnedWorker(request: AdoptSpawnedWorkerRequest): boolean {
+      const workerId = request.workerId;
+      const parentSessionId = request.parentSessionId;
+      if (workerId === "" || parentSessionId === "") return false;
+      
+      if (workers.has(workerId)) return false;
+      const label = request.label?.trim();
+      const title =
+        label !== undefined && label.length > 0
+          ? label
+          : `Worker ${workerId.slice(0, 8)}`;
+      
+      
+      
+      
+      
+      const streamKey = workerId;
+      
+      
+      const todo = todoLedger.create({
+        sessionId: parentSessionId,
+        title,
+        status: "pending",
+      });
+      const record: WorkerRecord = {
+        workerId,
+        parentSessionId,
+        streamKey,
+        title,
+        status: "spawned",
+        startedAtMs: Date.now(),
+        toolCallCount: 0,
+        transcriptRef: null,
+        todoId: todo.id,
+        redriveAttempts: 0,
+      };
+      workers.set(workerId, record);
+      
+      todoLedger.linkWorker(todo.id, workerId, streamKey);
+      
+      
+      
+      
+      if (durability !== undefined) {
+        try {
+          host.rememberWorkerWake?.(workerId, parentSessionId);
+        } catch {
+          
+        }
+        durabilityBestEffort(
+          `worker marker for ${workerId} could not be written`,
+          () => durability.writeWorkerMarker(toDurableMarker(record, null)),
+        );
+        durabilityBestEffort(
+          `worker session row for ${workerId} could not be written`,
+          () =>
+            durability.writeWorkerSession?.({
+              sessionId: workerId,
+              parentSessionId,
+            }),
+        );
+      }
+      notifyRosterChanged(parentSessionId);
+      return true;
+    },
+
     noteSteerReceived(workerId: string): void {
       transition(workerId, { type: "steer-received" });
     },
@@ -1925,6 +2218,7 @@ export function createMultitask(
         
         
         
+        dropQueuedWakesForDelivered(before);
         dropObligationMarker(before.workerId);
         return true;
       }
@@ -1932,7 +2226,12 @@ export function createMultitask(
       if (!ok) return false;
       
       const todo = todoLedger.get(todoId);
-      if (todo !== undefined) notifyRosterChanged(todo.sessionId);
+      if (todo !== undefined) {
+        
+        
+        dropQueuedWakesForDelivered(todo);
+        notifyRosterChanged(todo.sessionId);
+      }
       
       dropObligationMarker(todo?.workerId ?? null);
       
@@ -1982,13 +2281,13 @@ export function createMultitask(
       
       
       
-      
-      const emptyWake: WakeEvent = {
+      const pendingWake = wakeBus.peekPending(sessionId);
+      const effectiveWake: WakeEvent = pendingWake ?? {
         sessionId,
         source: "timer",
         settledWorkers: [],
       };
-      const report = runReconcile(sessionId, emptyWake);
+      const report = runReconcile(sessionId, effectiveWake);
       todoLedger.apply(report.mutations);
       
       
@@ -2260,6 +2559,51 @@ export function createMultitask(
       return releaseHold(workerId);
     },
 
+    async sweepUnknownStateHolds(
+      parentSessionId: string,
+    ): Promise<readonly UnknownStateHoldSweepEntry[]> {
+      
+      
+      
+      const held = [...unknownStateHolds.values()].filter(
+        (hold) => hold.parentSessionId === parentSessionId,
+      );
+      const visited: UnknownStateHoldSweepEntry[] = [];
+      for (const hold of held) {
+        
+        
+        
+        
+        
+        
+        
+        if (workers.has(hold.workerId)) continue;
+        if (!unknownStateHolds.has(hold.workerId)) continue;
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        if (await holdIsDormantResumable(hold.workerId)) continue;
+        
+        
+        
+        if (workers.has(hold.workerId)) continue;
+        if (!unknownStateHolds.has(hold.workerId)) continue;
+        const outcome = await releaseHold(hold.workerId);
+        visited.push({
+          workerId: hold.workerId,
+          streamKey: hold.streamKey,
+          outcome,
+        });
+      }
+      return visited;
+    },
+
     wakeBus,
     dispose(): void {
       
@@ -2273,6 +2617,7 @@ export function createMultitask(
       steerBoundaryDeferred.clear();
     },
     todos: todoLedger,
+    canSeePeer,
     sendPeer(sessionId: string, envelope: PeerEnvelope): PeerSendAck {
       
       
@@ -2288,6 +2633,19 @@ export function createMultitask(
           reason: "self-target",
           detail:
             "the target dispatcher session is the sender's own session; peer messages to yourself are refused",
+        };
+      }
+      
+      
+      
+      
+      
+      if (!canSeePeer(envelope.fromAgentId, sessionId)) {
+        return {
+          ok: false,
+          messageId: envelope.messageId,
+          reason: "unknown-target",
+          detail: `no live dispatcher session "${sessionId}" — the message was not delivered`,
         };
       }
       if (isLiveDispatcherSession !== undefined && !isLiveDispatcherSession(sessionId)) {

@@ -193,6 +193,31 @@ export interface WakeBus {
   
   peek(sessionId: string): WakeEvent | undefined;
   
+
+
+
+
+
+
+
+
+  peekPending(sessionId: string): WakeEvent | undefined;
+  
+
+
+
+
+
+  dropSettledWorker(sessionId: string, workerId: string): boolean;
+  
+
+
+
+
+
+
+  dropPendingRedrive(sessionId: string): boolean;
+  
   isBusy(sessionId: string): boolean;
   
   getTurnOwner(sessionId: string): TurnOwner | null;
@@ -1061,6 +1086,95 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
 
     peek(sessionId: string): WakeEvent | undefined {
       return sessions.get(sessionId)?.ready ?? undefined;
+    },
+
+    peekPending(sessionId: string): WakeEvent | undefined {
+      const state = sessions.get(sessionId);
+      if (state === undefined) return undefined;
+      const ready = state.ready;
+      
+      
+      const readyBackground = ready !== null && canJoinBackground(ready.source);
+      const settledWorkers = [
+        ...(readyBackground ? ready.settledWorkers : []),
+        ...state.pending,
+      ];
+      const externalJobs = [
+        ...(readyBackground ? (ready.externalJobs ?? []) : []),
+        ...state.pendingExternalJobs,
+      ];
+      
+      
+      if (
+        readyBackground &&
+        settledWorkers.length === 0 &&
+        externalJobs.length === 0
+      ) {
+        return ready;
+      }
+      if (settledWorkers.length === 0 && externalJobs.length === 0) {
+        return undefined;
+      }
+      return {
+        sessionId,
+        source: sourceFor(settledWorkers, externalJobs),
+        settledWorkers,
+        externalJobs,
+        ...((readyBackground && ready.deliveryRedrive === true) ||
+        state.pendingRedrive
+          ? { deliveryRedrive: true }
+          : {}),
+      };
+    },
+
+    dropSettledWorker(sessionId: string, workerId: string): boolean {
+      const state = sessions.get(sessionId);
+      if (state === undefined) return false;
+      const before = state.pending.length;
+      state.pending = state.pending.filter(
+        (notice) => notice.workerId !== workerId,
+      );
+      let dropped = state.pending.length !== before;
+
+      const ready = state.ready;
+      if (ready !== null && canJoinBackground(ready.source)) {
+        const kept = ready.settledWorkers.filter(
+          (notice) => notice.workerId !== workerId,
+        );
+        if (kept.length !== ready.settledWorkers.length) {
+          dropped = true;
+          const externalJobs = ready.externalJobs ?? [];
+          if (kept.length === 0 && externalJobs.length === 0) {
+            
+            
+            
+            setReady(state, null);
+            state.pendingOwner = null;
+          } else {
+            state.ready = { ...ready, settledWorkers: kept };
+          }
+        }
+      }
+      return dropped;
+    },
+
+    dropPendingRedrive(sessionId: string): boolean {
+      const state = sessions.get(sessionId);
+      if (state === undefined) return false;
+      let dropped = state.pendingRedrive;
+      state.pendingRedrive = false;
+      const ready = state.ready;
+      if (
+        ready !== null &&
+        ready.source === "timer" &&
+        ready.settledWorkers.length === 0 &&
+        (ready.externalJobs ?? []).length === 0
+      ) {
+        setReady(state, null);
+        state.pendingOwner = null;
+        dropped = true;
+      }
+      return dropped;
     },
 
     isBusy(sessionId: string): boolean {

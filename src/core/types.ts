@@ -98,6 +98,28 @@ export interface SpawnOptions {
 
 
 
+
+
+
+
+
+export interface AdoptSpawnedWorkerRequest {
+  
+  readonly workerId: string;
+  
+  readonly parentSessionId: string;
+  
+
+
+
+
+  readonly label?: string | null;
+}
+
+
+
+
+
 export type ModelOptionPurpose = "leader" | "worker" | "worker-default";
 
 

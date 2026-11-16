@@ -15,4 +15,4 @@
 
 
 
-export const SETTINGS_NAMESPACE = "multitask-dispatcher";
+export const SETTINGS_NAMESPACE = "dsh-bot";

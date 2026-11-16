@@ -16,7 +16,6 @@
 
 
 
-
 import type { Multitask } from "../core/multitask.js";
 import type {
   DispatcherSpawnOptions,
@@ -38,15 +37,10 @@ import type {
   PolicyLanguage,
 } from "../core/policy/prompts.js";
 import {
-  AWAIT_AGENT_TOOL,
-  CHECK_WORKERS_TOOL,
   DELIVER_RESULT_TOOL,
   MESSAGE_AGENT_TOOL,
   SEND_PEER_TOOL,
   SPAWN_DISPATCHER_TOOL,
-  SPAWN_WORKER_TOOL,
-  STEER_WORKER_TOOL,
-  STOP_WORKER_TOOL,
 } from "../core/policy/prompts.js";
 
 
@@ -79,6 +73,7 @@ export interface RegisterableTool {
   };
   readonly execute: (args: unknown, exec?: unknown) => Promise<unknown>;
 }
+
 
 
 
@@ -133,6 +128,7 @@ function displayString(value: unknown): string | null {
 
 
 
+
 export function projectDisplaySubject(
   toolName: string,
   args: unknown,
@@ -141,29 +137,7 @@ export function projectDisplaySubject(
 ): ToolviewDisplaySubject | null {
   const argRecord = displayRecord(args);
   const resultRecord = displayRecord(value);
-  const workerSubject = (
-    id: string | null,
-    title?: string | null,
-  ): ToolviewDisplaySubject | null => {
-    if (id === null) return null;
-    const workerTitle = multitask.getWorker(id)?.title ?? title ?? null;
-    return withTitle("worker", id, workerTitle);
-  };
   switch (toolName) {
-    case SPAWN_WORKER_TOOL:
-      return workerSubject(
-        displayString(resultRecord?.worker_id),
-        displayString(resultRecord?.title),
-      );
-    case CHECK_WORKERS_TOOL:
-      return workerSubject(displayString(argRecord?.worker_id));
-    case STEER_WORKER_TOOL:
-    case STOP_WORKER_TOOL:
-      return workerSubject(
-        displayString(resultRecord?.worker_id) ??
-          displayString(argRecord?.worker_id),
-        displayString(resultRecord?.title),
-      );
     case DELIVER_RESULT_TOOL: {
       const todoId =
         displayString(resultRecord?.todo_completed) ??
@@ -187,11 +161,6 @@ export function projectDisplaySubject(
         displayString(resultRecord?.title),
       );
     }
-    case AWAIT_AGENT_TOOL:
-      return workerSubject(
-        displayString(resultRecord?.target) ??
-          displayString(argRecord?.target),
-      );
     case SPAWN_DISPATCHER_TOOL: {
       const dispatcherId = displayString(resultRecord?.dispatcher_id);
       if (dispatcherId === null) return null;
@@ -386,7 +355,6 @@ export function toRegisterableTool(
       
       
       
-      
       return def.execute(record, exec);
     },
   };
@@ -409,6 +377,11 @@ export interface RegisterDispatcherToolsOptions {
 
   readonly getSessionId: () => string | null;
   readonly deliverToUser?: DeliverToUserFn;
+  
+
+
+
+
   readonly recentActivity?: RecentActivityFn;
   
   readonly lastActivityAtMs?: (workerId: string) => number | null;
@@ -447,7 +420,6 @@ export interface RegisterDispatcherToolsOptions {
 
   readonly language?: PolicyLanguage;
   
-
 
 
 

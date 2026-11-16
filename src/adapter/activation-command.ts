@@ -14,6 +14,7 @@ import type {
   CommandResultLike,
 } from "./cordis-dsh-host.js";
 import type { ActivationOutcome } from "./parent-agent.js";
+import { userTurnMessage } from "./wake-copy.js";
 
 
 
@@ -30,6 +31,20 @@ export const LEGACY_DISPATCHER_START_COMMAND = "dispatcher-start";
 
 export const DISPATCHER_START_DESCRIPTION =
   "Turn this chat into the multitask dispatcher for this session.";
+
+
+
+
+
+
+
+
+
+
+
+
+export const DISPATCHER_START_INPUT_HINT =
+  "Optional first message; leave blank to only activate.";
 
 
 
@@ -59,7 +74,27 @@ export const DISPATCHER_START_SUCCESS =
 
 
 
+
 export const ACTIVATION_NOTICE_SUMMARY = "Dispatcher active in this chat.";
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export const ACTIVATION_COMMAND_CARD_TEXT =
+  "Dispatcher active. Results arrive here; /dispatcher-steer to nudge.";
 
 
 export const DISPATCHER_START_ALREADY_HERE =
@@ -96,11 +131,23 @@ export interface RegisterDispatcherStartCommandOptions {
 }
 
 
+
+
+
+
+
+function dispatcherStartMessage(rawInput: string | undefined): string {
+  return rawInput === undefined ? "" : rawInput.trim();
+}
+
+
 export function activationResultCopy(
   outcome: ActivationOutcome,
 ): CommandResultLike {
   if (outcome.ok) {
-    return { kind: "success", text: DISPATCHER_START_SUCCESS };
+    
+    
+    return { kind: "success", text: ACTIVATION_COMMAND_CARD_TEXT };
   }
   switch (outcome.reason) {
     case "not-top-level":
@@ -119,6 +166,10 @@ export function createDispatcherStartCommand(options: RegisterDispatcherStartCom
   return {
     name: DISPATCHER_START_COMMAND,
     description: DISPATCHER_START_DESCRIPTION,
+    
+    
+    
+    input: { hint: DISPATCHER_START_INPUT_HINT },
     handler(invocation) {
       const agent: AgentLike | undefined = invocation?.agent;
       if (agent == null || agent.session == null) {
@@ -130,7 +181,30 @@ export function createDispatcherStartCommand(options: RegisterDispatcherStartCom
       if (current !== null && current === sessionId) {
         return { kind: "success", text: DISPATCHER_START_ALREADY_HERE };
       }
-      return activationResultCopy(options.activate(agent));
+      const outcome = options.activate(agent);
+      
+      
+      
+      const message = dispatcherStartMessage(invocation.rawInput);
+      if (outcome.ok && message.length > 0) {
+        try {
+          
+          
+          
+          
+          
+          
+          void Promise.resolve(agent.followup(userTurnMessage(message))).catch(
+            () => {
+              
+            },
+          );
+        } catch {
+          
+          
+        }
+      }
+      return activationResultCopy(outcome);
     },
   };
 }

@@ -139,16 +139,63 @@ export interface WakeUserMessage {
 
 let wakeMessageSeq = 0;
 
-export function activationNoticeMessage(
+
+
+
+
+
+export function noticeMessage(
+  idPrefix: string,
   text: string,
   summary: string,
 ): WakeUserMessage {
   wakeMessageSeq += 1;
   return {
-    id: `multitask-activation-notice-${Date.now()}-${wakeMessageSeq}`,
+    id: `${idPrefix}-${Date.now()}-${wakeMessageSeq}`,
     role: "user",
     content: textBlocks(text),
     source: { kind: WAKE_SOURCE_KIND, form: "notice", summary },
+  };
+}
+
+
+export function activationNoticeMessage(
+  text: string,
+  summary: string,
+): WakeUserMessage {
+  return noticeMessage("multitask-activation-notice", text, summary);
+}
+
+
+
+
+
+
+export function restartNoticeMessage(
+  text: string,
+  summary: string,
+): WakeUserMessage {
+  return noticeMessage("multitask-restart-notice", text, summary);
+}
+
+
+
+
+
+
+
+
+
+
+
+
+export function userTurnMessage(text: string): WakeUserMessage {
+  wakeMessageSeq += 1;
+  return {
+    id: `multitask-user-turn-${Date.now()}-${wakeMessageSeq}`,
+    role: "user",
+    content: textBlocks(text),
+    source: { kind: "user" },
   };
 }
 

@@ -12,67 +12,30 @@
 
 
 
+
 import type { Multitask } from "./multitask.js";
+import { assembleTurnReminder } from "./policy/assembler.js";
 import {
-  deriveWorkerLiveness,
-  type WorkerLiveness,
-} from "./liveness.js";
-import { deriveWorkerStage, type WorkerStage } from "./worker-stage.js";
-import {
-  assembleTurnReminder,
-} from "./policy/assembler.js";
-import {
-  CHECK_WORKERS_TOOL,
   DELIVER_RESULT_TOOL,
   MESSAGE_AGENT_TOOL,
-  SPAWN_WORKER_TOOL,
-  STEER_WORKER_TOOL,
-  STOP_WORKER_TOOL,
-  AWAIT_AGENT_TOOL,
   SPAWN_DISPATCHER_TOOL,
-  TOOL_DESCRIPTIONS,
   toolDescriptionsFor,
   type DispatcherOrigin,
   type PolicyLanguage,
 } from "./policy/prompts.js";
-import { AWAIT_INVALID_TIMEOUT_DETAIL } from "./settle-records.js";
 import { sanitizeModelOptionValue } from "./model-option-value.js";
 import {
-  isWorkerReplyStatus,
-  workerReplySenderLabel,
-  type PeerEnvelope,
-  type PeerSendAck,
-  type WorkerReplyOrigin,
-  type WorkerReplyStatus,
-} from "./peer-types.js";
-import {
-  formatCheckSummary,
   formatDeliverResultRecorded,
   formatDeliverResultUnknownTarget,
   formatMessageAgentRateLimited,
   formatMessageAgentRefusal,
   formatMessageAgentSteerNote,
   formatMessageAgentDormantSteerNote,
-  formatDormantSteerNote,
   formatPeerSendAck,
-  formatSpawnAck,
   formatSpawnDispatcherNote,
-  formatStopHoldReleaseFailedNote,
-  formatUnknownWorkerDetail,
-  formatSteerNote,
-  formatStopNote,
-  formatStopUnknownStateNote,
-  toAwaitAgentToolResult,
-  toCheckRow,
-  type AwaitAgentToolResult,
-  type CheckWorkersToolResult,
   type DeliverResultToolResult,
   type MessageAgentToolResult,
   type SpawnDispatcherToolResult,
-  type SpawnWorkerToolResult,
-  type SteerWorkerToolResult,
-  type StopWorkerToolResult,
-  type WorkerCheckRow,
 } from "./tool-results.js";
 import type {
   DispatcherSpawnOptions,
@@ -81,8 +44,6 @@ import type {
   ModelOptionPurpose,
   ModelOptionResolution,
   ModelRoute,
-  SpawnResult,
-  WorkerSummary,
 } from "./types.js";
 
 
@@ -177,14 +138,12 @@ export interface DispatcherToolDeps {
 
   readonly deliverToUser?: DeliverToUserFn;
   
+
+
+
+
   readonly recentActivity?: RecentActivityFn;
   
-
-
-
-
-
-
   readonly lastActivityAtMs?: (workerId: string) => number | null;
   
 
@@ -226,7 +185,6 @@ export interface DispatcherToolDeps {
 
   readonly language?: PolicyLanguage;
   
-
 
 
 
@@ -296,42 +254,12 @@ function optionalStringArray(
   });
 }
 
-const STREAM_KEY_PARAM: ToolParameterNode = {
-  type: "string",
-  required: true,
-  description:
-    "Stable id for the logical stream. One live worker per key. Reuse the todo id when a todo exists.",
-};
-
-const TITLE_PARAM: ToolParameterNode = {
-  type: "string",
-  required: true,
-  description: "Short human title (3–8 words). Shown on wake and in check.",
-};
-
-const PROMPT_PARAM: ToolParameterNode = {
-  type: "string",
-  required: true,
-  description:
-    "Self-contained work instruction: goal, constraints, relevant context, success criteria, report format. The worker does not see this chat.",
-};
 
 
 
 
 
 
-
-
-const SPAWN_WORKER_MODEL_PARAM: ToolParameterNode = {
-  type: "string",
-  required: false,
-  description:
-    "Optional model for this worker. Use provider/model-id (for example " +
-    '"deepseek/deepseek-reasoner"). A bare model id is accepted when it is ' +
-    "unique, or when it is shared but owned by your provider; otherwise it " +
-    "is ambiguous and falls back. Omit to inherit your default worker route.",
-};
 
 const SPAWN_DISPATCHER_MODEL_PARAM: ToolParameterNode = {
   type: "string",
@@ -349,13 +277,7 @@ const SPAWN_DISPATCHER_WORKER_MODEL_PARAM: ToolParameterNode = {
   description:
     "Optional default model for every worker this team leader later spawns. " +
     "Use provider/model-id. Omit to let workers inherit the team leader's " +
-    "own route. An explicit model on spawn_worker still wins for that worker.",
-};
-
-const WORKER_ID_PARAM: ToolParameterNode = {
-  type: "string",
-  required: true,
-  description: "Target worker id.",
+    "own route. An explicit model on a worker spawn still wins for that worker.",
 };
 
 
@@ -380,47 +302,8 @@ export const PEER_DIRECT_CONVERSATION_ID = "direct";
 
 
 
-
-
-
-export const REPLY_TO_DISPATCHER_TOOL = "reply_to_dispatcher";
-
-
-
-
-
-
-
-
-
-
-export const WORKER_REPLY_TEXT_MAX_CHARS = SEND_PEER_TEXT_MAX_CHARS;
-
-
-export const WORKER_REPLY_STATUSES: readonly WorkerReplyStatus[] = [
-  "progress",
-  "blocked",
-  "note",
-];
-
-
-
-
-
-
-
-
-
 export const MESSAGE_AGENT_RATE_LIMIT = 8;
 export const MESSAGE_AGENT_RATE_WINDOW_MS = 60_000;
-
-
-
-
-
-
-export const WORKER_REPLY_RATE_LIMIT = MESSAGE_AGENT_RATE_LIMIT;
-export const WORKER_REPLY_RATE_WINDOW_MS = MESSAGE_AGENT_RATE_WINDOW_MS;
 
 
 
@@ -457,288 +340,18 @@ export function createAgentMessageBudget(): AgentMessageBudget {
 }
 
 
-export const REPLY_TO_DISPATCHER_TOOL_DESCRIPTION = [
-  "Report something to the dispatcher that spawned you without ending your turn.",
-  "Use it when the parent should know about a finding, a changed assumption, or a blocker before you finish.",
-  "It reaches only your parent dispatcher — never the user and never another worker.",
-  "It does not finish the task: keep working, and still end with your final answer.",
-  "text is capped at 8000 characters; status is one of progress, blocked, note.",
-].join(" ");
 
 
-export interface WorkerToolDef {
-  readonly name: string;
-  readonly description: string;
-  readonly parameters: ToolParameterNode;
-  readonly execute: (
-    args: Record<string, unknown>,
-    exec?: unknown,
-  ) => Promise<unknown>;
-}
 
 
-export interface WorkerReplyToolResult {
-  readonly ok: boolean;
-  readonly summary: string;
-  readonly message_id?: string;
-  readonly status?: WorkerReplyStatus;
-}
 
-export interface WorkerReplyToolDeps {
-  
 
 
 
 
-  readonly multitask: Pick<Multitask, "getWorker" | "sendPeer">;
-  
-
-
-
-
-  readonly resolveWorkerId: (exec: unknown) => string | null;
-  
-  readonly newMessageId?: () => string;
-  readonly now?: () => number;
-}
-
-
-
-
-
-
-
-
-export function createWorkerReplyTool(
-  deps: WorkerReplyToolDeps,
-): WorkerToolDef {
-  const now = deps.now ?? (() => Date.now());
-  const newMessageId =
-    deps.newMessageId ?? (() => `worker-reply-${crypto.randomUUID()}`);
-  
-
-
-
-
-
-  const budget = createAgentMessageBudget();
-
-  function refuse(summary: string): WorkerReplyToolResult {
-    return { ok: false, summary };
-  }
-
-  return {
-    name: REPLY_TO_DISPATCHER_TOOL,
-    description: REPLY_TO_DISPATCHER_TOOL_DESCRIPTION,
-    parameters: {
-      type: "object",
-      additionalProperties: false,
-      properties: {
-        text: {
-          type: "string",
-          required: true,
-          description:
-            "The update itself. Short and concrete: what changed, what you found, or what blocks you.",
-        },
-        status: {
-          type: "string",
-          required: false,
-          enum: [...WORKER_REPLY_STATUSES],
-          description:
-            "Optional status word: progress, blocked, or note. It is metadata, not a completion signal.",
-        },
-      },
-    },
-
-    async execute(
-      args: Record<string, unknown>,
-      exec?: unknown,
-    ): Promise<WorkerReplyToolResult> {
-      const workerId = deps.resolveWorkerId(exec);
-      if (workerId === null) {
-        return refuse(
-          "reply_to_dispatcher is only available to workers; no reply was sent.",
-        );
-      }
-      const record = deps.multitask.getWorker(workerId);
-      if (record === undefined) {
-        return refuse(
-          "reply_to_dispatcher is only available to workers; no reply was sent.",
-        );
-      }
-
-      const textRaw = args.text;
-      if (typeof textRaw !== "string") {
-        return refuse("text is required and must be a non-empty string.");
-      }
-      const text = textRaw.trim();
-      if (text.length === 0) {
-        return refuse("text is required and must be a non-empty string.");
-      }
-      if (text.length > WORKER_REPLY_TEXT_MAX_CHARS) {
-        return refuse(
-          `text is ${text.length} characters; a mid-task reply is capped at ` +
-            `${WORKER_REPLY_TEXT_MAX_CHARS} — shorten it and try again.`,
-        );
-      }
-
-      const statusRaw = args.status;
-      let status: WorkerReplyStatus | undefined;
-      if (statusRaw !== undefined && statusRaw !== null) {
-        if (!isWorkerReplyStatus(statusRaw)) {
-          return refuse(
-            `status must be one of ${WORKER_REPLY_STATUSES.join(", ")} when provided.`,
-          );
-        }
-        status = statusRaw;
-      }
-
-      const at = now();
-      if (!budget.hasCapacity(workerId, at)) {
-        return refuse(
-          `rate limit reached: at most ${WORKER_REPLY_RATE_LIMIT} replies per ` +
-            `${WORKER_REPLY_RATE_WINDOW_MS / 1000} seconds. Nothing was sent; ` +
-            `batch your next update.`,
-        );
-      }
-
-      const origin: WorkerReplyOrigin = {
-        kind: "worker-reply",
-        workerId,
-        ...(status !== undefined ? { status } : {}),
-      };
-      const envelope: PeerEnvelope = {
-        messageId: newMessageId(),
-        fromAgentId: workerId,
-        fromName: workerReplySenderLabel(record.title, status),
-        to: { kind: "agent", agentId: record.parentSessionId },
-        conversationId: PEER_DIRECT_CONVERSATION_ID,
-        text,
-        
-        
-        priority: false,
-        createdAtMs: at,
-        origin,
-      };
-
-      const ack: PeerSendAck = deps.multitask.sendPeer(
-        record.parentSessionId,
-        envelope,
-      );
-      if (!ack.ok) {
-        return refuse(
-          `the reply was not delivered (${ack.reason}): ${ack.detail}`,
-        );
-      }
-
-      budget.record(workerId, at);
-      return {
-        ok: true,
-        message_id: ack.messageId,
-        ...(status !== undefined ? { status } : {}),
-        summary:
-          "Reply sent to your dispatcher. Keep working — this did not end your turn; " +
-          "your final answer is still required.",
-      };
-    },
-  };
-}
-
-
-
-
-
-
-
-export interface RegisterableWorkerTool {
-  readonly name: string;
-  readonly description: string;
-  readonly parameters: unknown;
-  readonly output: {
-    readonly schema: unknown;
-    readonly render: (
-      args: unknown,
-      value: unknown,
-    ) => Array<{ readonly type: string; readonly text?: string }>;
-  };
-  readonly execute: (args: unknown, exec?: unknown) => Promise<unknown>;
-}
-
-
-export function toRegisterableWorkerTool(
-  def: WorkerToolDef,
-): RegisterableWorkerTool {
-  return {
-    name: def.name,
-    description: def.description,
-    
-    
-    parameters: toToolParametersSchema(def.parameters),
-    output: {
-      schema: { type: "object" },
-      render: (_args, value) => {
-        const record = value as { summary?: unknown } | null | undefined;
-        return [
-          {
-            type: "text",
-            text:
-              record != null && typeof record.summary === "string"
-                ? record.summary
-                : "",
-          },
-        ];
-      },
-    },
-    execute(args: unknown, exec?: unknown): Promise<unknown> {
-      const record =
-        args !== null && typeof args === "object"
-          ? (args as Record<string, unknown>)
-          : {};
-      return def.execute(record, exec);
-    },
-  };
-}
-
-
-export interface WorkerToolSurface {
-  register(definition: unknown): () => void;
-}
-
-
-
-
-
-
-export function createWorkerLocalToolDefs(
-  deps: WorkerReplyToolDeps,
-): readonly RegisterableWorkerTool[] {
-  return [toRegisterableWorkerTool(createWorkerReplyTool(deps))];
-}
-
-
-
-
-
-
-
-
-export function registerWorkerLocalTools(
-  surface: WorkerToolSurface,
-  deps: WorkerReplyToolDeps,
-): Array<() => void> {
-  return [surface.register(toRegisterableWorkerTool(createWorkerReplyTool(deps)))];
-}
-
-
-
-
-
-
-
-
-
-
-
+export const DISPATCHER_WITHHELD_HOST_TOOLS: readonly string[] = [
+  "subagent_fork",
+];
 
 
 
@@ -780,10 +393,11 @@ export interface DispatcherScopedToolSurface {
 export function withheldHostSpawnTools(
   knownToolNames: ReadonlySet<string>,
 ): string[] {
-  return HOST_SPAWN_TOOL_CANDIDATES.filter((name) =>
+  return DISPATCHER_WITHHELD_HOST_TOOLS.filter((name) =>
     knownToolNames.has(name),
   );
 }
+
 
 
 
@@ -835,6 +449,50 @@ export function withholdHostSpawnTools(
 
 
 
+
+
+
+
+
+
+export type StaleWorkerHoldReleaseOutcome =
+  | { readonly kind: "not-held" }
+  | { readonly kind: "released"; readonly streamKey: string }
+  | { readonly kind: "hold-release-failed"; readonly detail: string };
+
+export async function releaseStaleWorkerHold(
+  multitask: Pick<
+    Multitask,
+    "listUnknownStateHolds" | "releaseUnknownStateHoldOutcome"
+  >,
+  sessionId: string,
+  workerId: string,
+): Promise<StaleWorkerHoldReleaseOutcome> {
+  const hold = multitask
+    .listUnknownStateHolds(sessionId)
+    .find((held) => held.workerId === workerId);
+  if (hold === undefined) return { kind: "not-held" };
+  const release = await multitask.releaseUnknownStateHoldOutcome(workerId);
+  if (release.ok) return { kind: "released", streamKey: hold.streamKey };
+  if (release.reason === "hold-release-failed") {
+    return { kind: "hold-release-failed", detail: release.detail };
+  }
+  
+  
+  return { kind: "not-held" };
+}
+
+
+
+
+
+
+
+
+
+
+
+
 export function createDispatcherTools(
   deps: DispatcherToolDeps,
 ): DispatcherToolDef[] {
@@ -864,21 +522,6 @@ export function createDispatcherTools(
       throw new Error("no dispatcher session bound");
     }
     return sessionId;
-  }
-
-  
-
-
-
-
-
-
-  function pruneIfUnlinked(createdTodoId: string | null): void {
-    if (createdTodoId === null) return;
-    const entry = multitask.todos.get(createdTodoId);
-    if (entry === undefined) return;
-    if (entry.workerId !== null) return;
-    multitask.todos.prune(createdTodoId);
   }
 
   
@@ -942,384 +585,9 @@ export function createDispatcherTools(
     };
   }
 
-  const spawnWorker: DispatcherToolDef = {
-    name: SPAWN_WORKER_TOOL,
-    description: descriptions[SPAWN_WORKER_TOOL],
-    parameters: {
-      type: "object",
-      additionalProperties: false,
-      properties: {
-        stream_key: STREAM_KEY_PARAM,
-        title: TITLE_PARAM,
-        prompt: PROMPT_PARAM,
-        model: SPAWN_WORKER_MODEL_PARAM,
-        todo_id: {
-          type: "string",
-          required: false,
-          description:
-            "Links an existing todo entry; an unknown id is refused. " +
-            "When omitted, the spawn creates the entry from the title.",
-        },
-      },
-    },
-    async execute(args): Promise<SpawnWorkerToolResult> {
-      const parentSessionId = requireSessionId();
-      const streamKey = requireString(args, "stream_key");
-      const title = requireString(args, "title");
-      const prompt = requireString(args, "prompt");
-      const todoId = optionalString(args, "todo_id");
-      
-      
-      
-      const resolvedModel = await resolveModelArg(
-        optionalString(args, "model"),
-        "model",
-        "worker",
-      );
-
-      
-      
-      
-      
-      
-      if (todoId !== undefined) {
-        const existing = multitask.todos.get(todoId);
-        if (existing === undefined || existing.sessionId !== parentSessionId) {
-          return {
-            ok: false,
-            reason: "unknown-todo-id",
-            detail:
-              `todo entry "${todoId}" does not exist in this session; omit ` +
-              `todo_id to let the spawn create the entry, or pass an existing id`,
-          };
-        }
-        if (existing.workerId !== null) {
-          return {
-            ok: false,
-            reason: "todo-already-linked",
-            detail:
-              `todo entry "${todoId}" is already linked to worker ` +
-              `${existing.workerId}; steer that worker or omit todo_id for a ` +
-              `new entry`,
-          };
-        }
-      }
-
-      
-      
-      
-      
-      
-      
-      let createdTodoId: string | null = null;
-      if (todoId === undefined) {
-        createdTodoId = multitask.createTodo({
-          sessionId: parentSessionId,
-          title,
-          streamKey,
-        }).id;
-      }
-      const linkedTodoId = todoId ?? createdTodoId ?? undefined;
-      const request = {
-        parentSessionId,
-        streamKey,
-        title,
-        prompt,
-        ...(linkedTodoId !== undefined ? { todoId: linkedTodoId } : {}),
-        ...(resolvedModel.route !== undefined
-          ? { model: resolvedModel.route }
-          : {}),
-      };
-      let result: SpawnResult;
-      try {
-        result = await multitask.spawnWorker(request);
-      } catch (error) {
-        
-        
-        
-        
-        
-        
-        
-        pruneIfUnlinked(createdTodoId);
-        throw error;
-      }
-      if (!result.ok) {
-        pruneIfUnlinked(createdTodoId);
-        return {
-          ok: false,
-          reason: "duplicate-stream-key",
-          detail: result.detail,
-        };
-      }
-      return {
-        ok: true,
-        worker_id: result.workerId,
-        stream_key: streamKey,
-        title,
-        ack: formatSpawnAck({
-          title,
-          workerId: result.workerId,
-          streamKey,
-          prompt,
-          ...(resolvedModel.fallback !== undefined
-            ? { modelFallbacks: [resolvedModel.fallback] }
-            : {}),
-        }),
-        ...(resolvedModel.fallback !== undefined
-          ? { model_fallbacks: [resolvedModel.fallback] }
-          : {}),
-      };
-    },
-  };
-
-  const checkWorkers: DispatcherToolDef = {
-    name: CHECK_WORKERS_TOOL,
-    description: descriptions[CHECK_WORKERS_TOOL],
-    parameters: {
-      type: "object",
-      additionalProperties: false,
-      properties: {
-        worker_id: {
-          type: "string",
-          required: false,
-          description:
-            "When set, return one worker; when omitted, return the roster.",
-        },
-      },
-    },
-    async execute(args): Promise<CheckWorkersToolResult> {
-      const parentSessionId = requireSessionId();
-      const workerId = optionalString(args, "worker_id");
-      const activity = deps.recentActivity;
-      const lastActivityAtMs = deps.lastActivityAtMs;
-      
-
-
-
-
-
-      const livenessOf = (summary: WorkerSummary): WorkerLiveness | null => {
-        if (lastActivityAtMs === undefined) return null;
-        return deriveWorkerLiveness(
-          {
-            status: summary.status,
-            startedAtMs: summary.startedAtMs,
-            toolCallCount: summary.toolCallCount,
-            lastActivityAtMs: lastActivityAtMs(summary.workerId) ?? null,
-          },
-          Date.now(),
-        );
-      };
-      
-
-
-
-
-
-      const todosById = new Map(
-        multitask.listTodos(parentSessionId).map((t) => [t.id, t]),
-      );
-      const stageOf = (summary: WorkerSummary): WorkerStage =>
-        deriveWorkerStage({
-          status: summary.status,
-          linkedTodo:
-            summary.todoId !== null ? todosById.get(summary.todoId) : undefined,
-        });
-
-      if (workerId !== undefined) {
-        const record = multitask.getWorker(workerId);
-        if (
-          record === undefined ||
-          record.parentSessionId !== parentSessionId
-        ) {
-          return {
-            ok: false,
-            reason: "unknown-worker",
-            detail: formatUnknownWorkerDetail(workerId),
-          };
-        }
-        const summaries = multitask.listWorkers(parentSessionId);
-        const summary = summaries.find((row) => row.workerId === workerId);
-        if (summary === undefined) {
-          return {
-            ok: false,
-            reason: "unknown-worker",
-            detail: formatUnknownWorkerDetail(workerId),
-          };
-        }
-        const row = toCheckRow(
-          summary,
-          activity?.(workerId) ?? null,
-          livenessOf(summary),
-          stageOf(summary),
-        );
-        return {
-          ok: true,
-          rows: [row],
-          summary: formatCheckSummary([row]),
-        };
-      }
-
-      const summaries = multitask.listWorkers(parentSessionId);
-      const rows: WorkerCheckRow[] = summaries.map((summary) =>
-        toCheckRow(
-          summary,
-          activity?.(summary.workerId) ?? null,
-          livenessOf(summary),
-          stageOf(summary),
-        ),
-      );
-      return {
-        ok: true,
-        rows,
-        summary: formatCheckSummary(rows),
-      };
-    },
-  };
-
-  const steerWorker: DispatcherToolDef = {
-    name: STEER_WORKER_TOOL,
-    description: descriptions[STEER_WORKER_TOOL],
-    parameters: {
-      type: "object",
-      additionalProperties: false,
-      properties: {
-        worker_id: WORKER_ID_PARAM,
-        message: {
-          type: "string",
-          required: true,
-          description: "The correction itself, not a meta-sentence.",
-        },
-      },
-    },
-    async execute(args): Promise<SteerWorkerToolResult> {
-      const sessionId = requireSessionId();
-      const workerId = requireString(args, "worker_id");
-      const message = requireString(args, "message");
-      
-      
-      
-      
-      const owner =
-        multitask.getWorker(workerId)?.parentSessionId ??
-        multitask.durableWorkerParent(workerId);
-      if (owner !== undefined && owner !== sessionId) {
-        return {
-          ok: false,
-          reason: "unknown-worker",
-          detail: formatUnknownWorkerDetail(workerId),
-        };
-      }
-      const result = await multitask.steerWorker(workerId, message);
-      if (!result.ok) {
-        return {
-          ok: false,
-          reason: result.reason,
-          detail: result.detail,
-        };
-      }
-      const record = multitask.getWorker(workerId);
-      const title = record?.title ?? workerId;
-      return {
-        ok: true,
-        worker_id: workerId,
-        ...(record !== undefined ? { title: record.title } : {}),
-        ...(result.dormant === true ? { dormant: true as const } : {}),
-        
-        
-        note:
-          result.dormant === true
-            ? formatDormantSteerNote(title)
-            : formatSteerNote(title),
-      };
-    },
-  };
-
-  const stopWorker: DispatcherToolDef = {
-    name: STOP_WORKER_TOOL,
-    description: descriptions[STOP_WORKER_TOOL],
-    parameters: {
-      type: "object",
-      additionalProperties: false,
-      properties: {
-        worker_id: WORKER_ID_PARAM,
-      },
-    },
-    async execute(args): Promise<StopWorkerToolResult> {
-      const sessionId = requireSessionId();
-      const workerId = requireString(args, "worker_id");
-      const record = multitask.getWorker(workerId);
-      
-      
-      
-      if (record !== undefined && record.parentSessionId !== sessionId) {
-        return {
-          ok: false,
-          reason: "already-settled",
-          detail: formatUnknownWorkerDetail(workerId),
-        };
-      }
-      if (record === undefined) {
-        
-        
-        
-        
-        
-        const hold = multitask
-          .listUnknownStateHolds(sessionId)
-          .find((held) => held.workerId === workerId);
-        if (hold !== undefined) {
-          
-          
-          
-          
-          const release =
-            await multitask.releaseUnknownStateHoldOutcome(workerId);
-          if (release.ok) {
-            return {
-              ok: true,
-              worker_id: workerId,
-              mode: "released-hold",
-              note: formatStopUnknownStateNote(workerId, hold.streamKey),
-            };
-          }
-          if (release.reason === "hold-release-failed") {
-            return {
-              ok: false,
-              reason: "hold-release-failed",
-              detail: formatStopHoldReleaseFailedNote(workerId),
-            };
-          }
-          
-          
-          
-        }
-        
-        
-        return {
-          ok: false,
-          reason: "already-settled",
-          detail: formatUnknownWorkerDetail(workerId),
-        };
-      }
-      const result = await multitask.abortWorker(workerId);
-      if (!result.ok) {
-        return {
-          ok: false,
-          reason: "already-settled",
-          detail: result.detail,
-        };
-      }
-      return {
-        ok: true,
-        worker_id: workerId,
-        title: record.title,
-        mode: "stopped",
-        note: formatStopNote(),
-      };
-    },
-  };
+  
+  
+  
 
   const deliverResult: DispatcherToolDef = {
     name: DELIVER_RESULT_TOOL,
@@ -1477,6 +745,8 @@ export function createDispatcherTools(
 
 
 
+
+
   const messageAgent: DispatcherToolDef = {
     name: MESSAGE_AGENT_TOOL,
     description: descriptions[MESSAGE_AGENT_TOOL],
@@ -1488,7 +758,7 @@ export function createDispatcherTools(
           type: "string",
           required: true,
           description:
-            "Who the message is for: one of YOUR worker ids (from a spawn ack) or another dispatcher's session id (from a message you received).",
+            "Another dispatcher's session id (from a message you received). For one of your own workers use send_message, addressed to its id.",
         },
         text: {
           type: "string",
@@ -1500,7 +770,7 @@ export function createDispatcherTools(
           type: "boolean",
           required: false,
           description:
-            "Dispatcher targets only: ask for attention now. May interrupt only the peer's background work — never a turn their user is driving. Ignored for worker targets (a worker message always folds in at the next step boundary). Default false.",
+            "Ask for attention now. May interrupt only the peer's background work — never a turn their user is driving. Default false.",
         },
       },
     },
@@ -1682,79 +952,6 @@ export function createDispatcherTools(
 
 
 
-  const awaitAgent: DispatcherToolDef = {
-    name: AWAIT_AGENT_TOOL,
-    description: descriptions[AWAIT_AGENT_TOOL],
-    parameters: {
-      type: "object",
-      additionalProperties: false,
-      properties: {
-        target: {
-          type: "string",
-          required: true,
-          description:
-            "Worker id to wait for. One of YOUR workers only — a dispatcher session is not awaitable.",
-        },
-        timeout_ms: {
-          type: "number",
-          required: false,
-          description:
-            "Max wait, 0–120000 ms. 0 returns the current state immediately. Default 30000.",
-        },
-      },
-    },
-    async execute(args, exec): Promise<AwaitAgentToolResult> {
-      const target = requireString(args, "target");
-      
-      
-      
-      
-      const timeoutRaw = args.timeout_ms;
-      if (
-        timeoutRaw !== undefined &&
-        typeof timeoutRaw !== "number"
-      ) {
-        return {
-          ok: false,
-          reason: "invalid-timeout",
-          detail: AWAIT_INVALID_TIMEOUT_DETAIL,
-        };
-      }
-      const sessionId = requireSessionId();
-      const outcome = await multitask.awaitWorker(
-        sessionId,
-        target,
-        typeof timeoutRaw === "number" ? timeoutRaw : undefined,
-        readExecSignal(exec),
-      );
-      return toAwaitAgentToolResult(target, outcome);
-    },
-  };
-
-  
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
   const spawnDispatcher: DispatcherToolDef = {
     name: SPAWN_DISPATCHER_TOOL,
@@ -1883,15 +1080,7 @@ export function createDispatcherTools(
 
   
   
-  const tools: DispatcherToolDef[] = [
-    spawnWorker,
-    checkWorkers,
-    steerWorker,
-    stopWorker,
-    deliverResult,
-    messageAgent,
-    awaitAgent,
-  ];
+  const tools: DispatcherToolDef[] = [deliverResult, messageAgent];
   if (maySummonDispatchers) tools.push(spawnDispatcher);
   return tools;
 }

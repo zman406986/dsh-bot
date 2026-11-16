@@ -1,4 +1,3 @@
-import { REPLY_TO_DISPATCHER_TOOL } from "../core/tools.js";
 import { buildWorkerSystemPrompt, type WorkerPromptLanguage } from "./prompt.js";
 import {
   buildWorkerToolFilter,
@@ -10,13 +9,6 @@ import {
 
 
 
-
-
-
-
-
-
-export const WORKER_LOCAL_TOOL_NAMES = [REPLY_TO_DISPATCHER_TOOL] as const;
 
 
 

@@ -17,6 +17,10 @@ import {
   buildWakeInstructionsBlock,
   buildWorkerReplyWakeInstructionsBlock,
   EMPTY_LEDGER_LINE,
+  PEER_ROSTER_EMPTY_LINE,
+  PEER_ROSTER_EMPTY_LINE_ZH,
+  PEER_ROSTER_FRESHNESS_LINE,
+  PEER_ROSTER_FRESHNESS_LINE_ZH,
   PEER_ROSTER_INTRO,
   PEER_ROSTER_INTRO_ZH,
   PEER_ROSTER_SECTION_HEADING,
@@ -25,6 +29,10 @@ import {
   PEER_WAKE_SECTION_HEADINGS_ZH,
   REMINDER_SECTION_HEADINGS,
   REMINDER_SECTION_HEADINGS_ZH,
+  WAKE_RE_PRESENTED_HEADING,
+  WAKE_RE_PRESENTED_HEADING_ZH,
+  WAKE_RE_PRESENTED_INTRO,
+  WAKE_RE_PRESENTED_INTRO_ZH,
   WAKE_SECTION_HEADINGS,
   WAKE_SECTION_HEADINGS_ZH,
   type DispatcherOrigin,
@@ -36,6 +44,21 @@ import {
 
 
 export interface WakeNotice {
+  readonly workerId: string;
+  readonly title: string;
+  readonly status: TerminalWorkerStatus;
+  readonly report: string;
+  readonly transcriptRef: string | null;
+}
+
+
+
+
+
+
+
+export interface RePresentedNotice {
+  readonly todoId: string;
   readonly workerId: string;
   readonly title: string;
   readonly status: TerminalWorkerStatus;
@@ -92,6 +115,14 @@ export function formatLedgerLine(todo: TodoItem): string {
 
 
 
+
+
+
+
+
+
+
+
 export function assembleTurnReminder(
   todos: readonly TodoItem[],
   peers?: PeerRosterSnapshot | null,
@@ -111,9 +142,21 @@ export function assembleTurnReminder(
     buildStandingRulesBlock(language, origin),
   ];
   const roster = renderPeerRoster(peers, language);
+  sections.push("");
   if (roster !== null) {
-    sections.push("");
     sections.push(roster);
+  } else {
+    
+    
+    
+    
+    sections.push(
+      language === "zh" ? PEER_ROSTER_SECTION_HEADING_ZH : PEER_ROSTER_SECTION_HEADING,
+    );
+    sections.push("");
+    sections.push(
+      language === "zh" ? PEER_ROSTER_EMPTY_LINE_ZH : PEER_ROSTER_EMPTY_LINE,
+    );
   }
   return sections.join("\n");
 }
@@ -386,6 +429,15 @@ export function renderPeerRoster(
         : `- … and ${more} more (${entries.length} total; ${PEER_ROSTER_MAX_ROWS} shown).`,
     );
   }
+  
+  
+  
+  lines.push("");
+  lines.push(
+    language === "zh"
+      ? PEER_ROSTER_FRESHNESS_LINE_ZH
+      : PEER_ROSTER_FRESHNESS_LINE,
+  );
   return lines.join("\n");
 }
 
@@ -409,12 +461,55 @@ export function noticeFromSettled(
 
 
 
+function appendRePresentedSection(
+  sections: string[],
+  items: readonly RePresentedNotice[],
+  language: PolicyLanguage,
+): void {
+  if (items.length === 0) return;
+  const zh = language === "zh";
+  sections.push("");
+  sections.push(
+    zh ? WAKE_RE_PRESENTED_HEADING_ZH : WAKE_RE_PRESENTED_HEADING,
+  );
+  sections.push("");
+  sections.push(zh ? WAKE_RE_PRESENTED_INTRO_ZH : WAKE_RE_PRESENTED_INTRO);
+  for (const item of items) {
+    sections.push("");
+    sections.push(`### ${item.title} — ${item.status}`);
+    sections.push(`${zh ? "待办" : "Todo"}: ${item.todoId}`);
+    sections.push(`${zh ? "工作者" : "Worker"}: ${item.workerId}`);
+    sections.push(
+      item.transcriptRef !== null
+        ? `${zh ? "记录" : "Transcript"}: ${item.transcriptRef}`
+        : `${zh ? "记录" : "Transcript"}: ${zh ? "（无）" : "(none)"}`,
+    );
+    sections.push("");
+    
+    
+    
+    
+    sections.push(
+      item.status === "completed"
+        ? item.report
+        : formatWakeReportBody(item.status, item.report, item.transcriptRef),
+    );
+  }
+}
+
+
+
+
+
+
+
 
 
 export function assembleWakeTurn(
   notices: readonly WakeNotice[],
   language: PolicyLanguage = "en",
   origin: DispatcherOrigin = "user",
+  rePresented: readonly RePresentedNotice[] = [],
 ): string {
   const zh = language === "zh";
   const headings = zh ? WAKE_SECTION_HEADINGS_ZH : WAKE_SECTION_HEADINGS;
@@ -446,6 +541,8 @@ export function assembleWakeTurn(
       );
     }
   }
+
+  appendRePresentedSection(sections, rePresented, language);
 
   sections.push("");
   sections.push(buildWakeInstructionsBlock(language, origin));

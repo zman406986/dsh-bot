@@ -1,16 +1,22 @@
 import type { Multitask } from "../core/multitask.js";
+import { isTerminalStatus } from "../core/types.js";
 import {
   assembleSessionPolicy,
   assembleTurnReminder,
   buildPeerRosterSnapshot,
 } from "../core/policy/assembler.js";
-import { textBlocks } from "./content-blocks.js";
+import {
+  blocksToText,
+  textBlocks,
+  type ContentBlock,
+} from "./content-blocks.js";
 import type { AdapterContext, AgentLike, CordisDshHost } from "./cordis-dsh-host.js";
 import {
-  activationNoticeMessage,
+  noticeMessage,
   WAKE_SOURCE_KIND,
   wakeUserMessage,
 } from "./wake-copy.js";
+import { RESTART_NOTICE_SUMMARY } from "./restart-notice.js";
 import {
   ACTIVATION_NOTICE_SUMMARY,
   DISPATCHER_START_SUCCESS,
@@ -137,6 +143,90 @@ function isCommittedProducerMessage(event: TranscriptEventLike): boolean {
     return false;
   }
   return record.source.kind === WAKE_SOURCE_KIND;
+}
+
+
+
+
+
+
+
+
+export type TeamLeaderStopReason =
+  | "completed"
+  | "error"
+  | "aborted"
+  | "max-tokens"
+  | "interrupted"
+  | "blocked"
+  | "forked";
+
+
+const TEAM_LEADER_STOP_REASONS: ReadonlySet<string> = new Set([
+  "completed",
+  "error",
+  "aborted",
+  "max-tokens",
+  "interrupted",
+  "blocked",
+  "forked",
+]);
+
+
+
+
+
+
+
+export interface TeamLeaderIdleSignal {
+  readonly text: string;
+  readonly stopReason: TeamLeaderStopReason | null;
+  
+
+
+
+
+
+
+
+  readonly stopSeq?: number;
+  
+
+
+
+
+  readonly obligationsOpen?: boolean;
+}
+
+
+
+
+
+
+
+function assistantMessageText(event: TranscriptEventLike): string {
+  const data = event.data;
+  if (typeof data !== "object" || data === null) return "";
+  const message = (data as { readonly message?: unknown }).message;
+  if (typeof message !== "object" || message === null) return "";
+  const content = (message as { readonly content?: unknown }).content;
+  if (!Array.isArray(content)) return "";
+  return blocksToText(content as readonly ContentBlock[]);
+}
+
+
+function turnEndStopReason(
+  event: TranscriptEventLike,
+): TeamLeaderStopReason | null {
+  const data = event.data;
+  if (typeof data !== "object" || data === null) return null;
+  const reason = (data as { readonly reason?: unknown }).reason;
+  if (typeof reason !== "object" || reason === null) return null;
+  const kind = (reason as { readonly kind?: unknown }).kind;
+  if (typeof kind !== "string" || !TEAM_LEADER_STOP_REASONS.has(kind)) {
+    return null;
+  }
+  return kind as TeamLeaderStopReason;
 }
 
 
@@ -473,10 +563,106 @@ function tryWake(agent: AgentLike, text: string): void {
 
 
 
-const pendingActivationNotices = new WeakSet<AgentLike>();
 
 
 
+interface PendingNotice {
+  readonly text: string;
+  readonly summary: string;
+  readonly idPrefix: string;
+  
+
+
+
+  readonly requiredUserEpoch: number | null;
+}
+
+
+const pendingNotices = new WeakMap<AgentLike, PendingNotice[]>();
+
+
+const realUserMessageEpoch = new WeakMap<AgentLike, number>();
+
+function enqueueNotice(agent: AgentLike, notice: PendingNotice): void {
+  const queue = pendingNotices.get(agent);
+  if (queue === undefined) {
+    pendingNotices.set(agent, [notice]);
+  } else {
+    queue.push(notice);
+  }
+  
+  
+  tryFlushNotices(agent, false);
+}
+
+
+
+
+
+
+
+
+
+function tryFlushNotices(agent: AgentLike, defer: boolean): void {
+  const queue = pendingNotices.get(agent);
+  if (queue === undefined || queue.length === 0) return;
+  
+  
+  
+  
+  
+  
+  
+  if (surfaceHeadState(agent) === "empty") return;
+  const seen = realUserMessageEpoch.get(agent) ?? 0;
+  while (queue.length > 0) {
+    const next = queue[0];
+    if (next === undefined) break;
+    if (next.requiredUserEpoch !== null && seen < next.requiredUserEpoch) {
+      break;
+    }
+    queue.shift();
+    
+    
+    
+    
+    
+    
+    if (defer) {
+      queueMicrotask(() => {
+        appendNotice(agent, next);
+      });
+    } else {
+      appendNotice(agent, next);
+    }
+  }
+  if (queue.length === 0) pendingNotices.delete(agent);
+}
+
+
+
+
+
+
+function appendNotice(agent: AgentLike, notice: PendingNotice): void {
+  const append = agent.session.append;
+  if (typeof append !== "function") return;
+  try {
+    const event = append.call(
+      agent.session,
+      "user/message",
+      noticeMessage(notice.idPrefix, notice.text, notice.summary),
+      { surfaceOp: "append" },
+    );
+    
+    
+    void Promise.resolve(event).catch(() => {
+      
+    });
+  } catch {
+    
+  }
+}
 
 
 
@@ -501,59 +687,11 @@ const pendingActivationNotices = new WeakSet<AgentLike>();
 
 
 function tryActivationNotice(agent: AgentLike): void {
-  
-  
-  
-  
-  
-  
-  
-  if (surfaceHeadState(agent) === "empty") {
-    pendingActivationNotices.add(agent);
-    return;
-  }
-  appendActivationNotice(agent);
-}
-
-
-
-
-
-
-function appendActivationNotice(agent: AgentLike): void {
-  const append = agent.session.append;
-  if (typeof append !== "function") return;
-  try {
-    const event = append.call(
-      agent.session,
-      "user/message",
-      activationNoticeMessage(DISPATCHER_START_SUCCESS, ACTIVATION_NOTICE_SUMMARY),
-      { surfaceOp: "append" },
-    );
-    
-    
-    void Promise.resolve(event).catch(() => {
-      
-    });
-  } catch {
-    
-  }
-}
-
-
-
-
-
-
-
-
-
-
-
-function flushActivationNotice(agent: AgentLike): void {
-  if (!pendingActivationNotices.delete(agent)) return;
-  queueMicrotask(() => {
-    appendActivationNotice(agent);
+  enqueueNotice(agent, {
+    text: DISPATCHER_START_SUCCESS,
+    summary: ACTIVATION_NOTICE_SUMMARY,
+    idPrefix: "multitask-activation-notice",
+    requiredUserEpoch: null,
   });
 }
 
@@ -633,6 +771,17 @@ export interface BindDispatcherLifecycleResult {
     options?: DispatcherActivationOptions,
   ): ActivationOutcome;
   
+
+
+
+
+
+
+
+
+  queueNotice(sessionId: string, text: string, summary?: string): void;
+  
+
 
 
 
@@ -749,6 +898,23 @@ export interface BindDispatcherLifecycleOptions {
 
 
   readonly peerLabelOf?: (session: unknown) => string | null;
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  readonly onTeamLeaderIdle?: (
+    sessionId: string,
+    signal: TeamLeaderIdleSignal,
+  ) => void;
 }
 
 
@@ -784,12 +950,20 @@ export function bindDispatcherLifecycle(
   const onActivated = options?.onActivated;
   const onDeactivated = options?.onDeactivated;
   const peerLabelOf = options?.peerLabelOf;
+  const onTeamLeaderIdle = options?.onTeamLeaderIdle;
   
 
 
 
 
   const sessions = new Map<string, AgentLike>();
+  
+
+
+
+
+
+  const activationUserMessageEpoch = new Map<string, number>();
   
 
 
@@ -834,6 +1008,28 @@ export function bindDispatcherLifecycle(
 
 
   const origins = new Map<string, DispatcherOrigin>();
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  const leaderLastText = new Map<string, string>();
+  const leaderStopReasons = new Map<string, TeamLeaderStopReason>();
+  
+
+
+
+
+
+  const leaderStopSeqs = new Map<string, number>();
   let activationSeq = 0;
   let unbound = false;
   const disposers: Array<() => void> = [];
@@ -869,14 +1065,21 @@ export function bindDispatcherLifecycle(
     const boundAgent = sessions.get(sessionId);
     sessions.delete(sessionId);
     policyInjectInFlight.delete(sessionId);
+    activationUserMessageEpoch.delete(sessionId);
     
     
-    if (boundAgent !== undefined) pendingActivationNotices.delete(boundAgent);
+    if (boundAgent !== undefined) {
+      pendingNotices.delete(boundAgent);
+      realUserMessageEpoch.delete(boundAgent);
+    }
     
     
     
     
     origins.delete(sessionId);
+    leaderLastText.delete(sessionId);
+    leaderStopReasons.delete(sessionId);
+    leaderStopSeqs.delete(sessionId);
     
     
     
@@ -905,9 +1108,16 @@ export function bindDispatcherLifecycle(
 
 
 
+
+
+
+
+
   function peerRosterFor(selfSessionId: string) {
     const candidates = [...sessions.entries()]
-      .filter(([sessionId]) => sessionId !== selfSessionId)
+      .filter(([sessionId]) =>
+        multitask.canSeePeer(selfSessionId, sessionId),
+      )
       .map(([sessionId, peerAgent]) => {
         const tool = host.peerToolActivity(sessionId);
         return {
@@ -931,6 +1141,45 @@ export function bindDispatcherLifecycle(
       
       return null;
     }
+  }
+
+  
+
+
+
+
+
+
+
+
+
+  function notifyTeamLeaderIdle(sessionId: string): void {
+    if (onTeamLeaderIdle === undefined) return;
+    if (origins.get(sessionId) !== "spawned") return;
+    const liveWorker = multitask
+      .listWorkers(sessionId)
+      .some((worker) => !isTerminalStatus(worker.status));
+    if (liveWorker) return;
+    if (multitask.wakeBus.isBusy(sessionId)) return;
+    if (multitask.wakeBus.peek(sessionId) !== undefined) return;
+    const text = leaderLastText.get(sessionId);
+    if (text === undefined || text.length === 0) return;
+    
+    
+    
+    const obligationsOpen = multitask
+      .listTodos(sessionId)
+      .some(
+        (todo) =>
+          !todo.delivered &&
+          (todo.status === "pending" || todo.status === "in_progress"),
+      );
+    onTeamLeaderIdle(sessionId, {
+      text,
+      stopReason: leaderStopReasons.get(sessionId) ?? null,
+      stopSeq: leaderStopSeqs.get(sessionId) ?? 0,
+      obligationsOpen,
+    });
   }
 
   disposers.push(
@@ -1018,6 +1267,15 @@ export function bindDispatcherLifecycle(
           
           policyInjectInFlight.delete(agentSessionId);
           multitask.wakeBus.noteTurnEnded(agentSessionId);
+          
+          
+          
+          
+          
+          
+          
+          
+          notifyTeamLeaderIdle(agentSessionId);
         }
         return;
       }
@@ -1057,11 +1315,74 @@ export function bindDispatcherLifecycle(
         if (headSessionId === null) return;
         const waiting = sessions.get(headSessionId);
         if (waiting === undefined) return;
-        if (!pendingActivationNotices.has(waiting)) return;
         
         
         if (surfaceHeadState(waiting) !== "system") return;
-        flushActivationNotice(waiting);
+        tryFlushNotices(waiting, true);
+        return;
+      }
+      if (type === "user/message") {
+        
+        
+        
+        const source = (
+          rawEvent as {
+            readonly data?: {
+              readonly source?: { readonly kind?: unknown };
+            };
+          }
+        ).data?.source;
+        if (source?.kind !== "user") return;
+        const promptSessionId = sessionIdOfRef(sessionRef);
+        if (promptSessionId === null) return;
+        const waiting = sessions.get(promptSessionId);
+        if (waiting === undefined) return;
+        realUserMessageEpoch.set(
+          waiting,
+          (realUserMessageEpoch.get(waiting) ?? 0) + 1,
+        );
+        tryFlushNotices(waiting, true);
+        return;
+      }
+      
+      
+      
+      
+      
+      
+      if (type === "assistant/message") {
+        const textSessionId = sessionIdOfRef(sessionRef);
+        if (textSessionId === null || !sessions.has(textSessionId)) return;
+        const text = assistantMessageText(
+          rawEvent as TranscriptEventLike,
+        ).trim();
+        if (text.length === 0) return;
+        leaderLastText.set(textSessionId, text);
+        return;
+      }
+      
+      
+      
+      
+      if (type === "turn/end") {
+        const stopSessionId = sessionIdOfRef(sessionRef);
+        if (stopSessionId === null || !sessions.has(stopSessionId)) return;
+        const stopEvent = rawEvent as TranscriptEventLike;
+        const stopReason = turnEndStopReason(stopEvent);
+        if (stopReason !== null) {
+          leaderStopReasons.set(stopSessionId, stopReason);
+        }
+        
+        
+        
+        const observedSeq = stopEvent.seq;
+        const previousSeq = leaderStopSeqs.get(stopSessionId) ?? 0;
+        leaderStopSeqs.set(
+          stopSessionId,
+          typeof observedSeq === "number" && Number.isFinite(observedSeq)
+            ? observedSeq
+            : previousSeq + 1,
+        );
         return;
       }
       if (type !== "compaction/end") {
@@ -1117,6 +1438,12 @@ export function bindDispatcherLifecycle(
     
     
     sessions.set(sessionId, agent);
+    
+    
+    activationUserMessageEpoch.set(
+      sessionId,
+      realUserMessageEpoch.get(agent) ?? 0,
+    );
     
     origins.set(sessionId, origin);
     
@@ -1217,8 +1544,25 @@ export function bindDispatcherLifecycle(
       return activateSession(agent, options);
     },
 
-    wakeNotice(sessionId: string, text: string): void {
+    queueNotice(sessionId: string, text: string, summary?: string): void {
+      const agent = sessions.get(sessionId);
+      if (agent === undefined) return;
       
+      
+      
+      
+      const activationEpoch =
+        activationUserMessageEpoch.get(sessionId) ??
+        (realUserMessageEpoch.get(agent) ?? 0);
+      enqueueNotice(agent, {
+        text,
+        summary: summary ?? RESTART_NOTICE_SUMMARY,
+        idPrefix: "multitask-restart-notice",
+        requiredUserEpoch: activationEpoch + 1,
+      });
+    },
+
+    wakeNotice(sessionId: string, text: string): void {
       
       
       

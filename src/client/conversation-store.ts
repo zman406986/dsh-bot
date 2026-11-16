@@ -83,7 +83,6 @@
 
 
 import { describeToolview, type ToolviewModel } from "./toolviews.js";
-import { SPAWN_WORKER_TOOL } from "../core/policy/prompts.js";
 import {
   projectDispatchCard,
   type WorkerDispatchCard,
@@ -158,6 +157,7 @@ export type ConversationItem =
       
       readonly view: ToolviewModel;
       
+
 
 
 
@@ -475,14 +475,14 @@ export function reduceConversationWindow(
           
           
           
-          dispatch:
-            call.item.toolName === SPAWN_WORKER_TOOL
-              ? projectDispatchCard({
-                  callId,
-                  args: call.args,
-                  result: resultRecord,
-                })
-              : null,
+          
+          
+          dispatch: projectDispatchCard({
+            toolName: call.item.toolName,
+            callId,
+            args: call.args,
+            result: resultRecord,
+          }),
           failed: toolResultIsError(data.message, data),
           settled: true,
         };

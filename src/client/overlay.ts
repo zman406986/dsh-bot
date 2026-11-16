@@ -44,7 +44,7 @@ export const ROSTER_ENTRY_ID = "multitask-dispatcher-roster";
 export const ROSTER_OVERLAY_ORDER = -10;
 
 
-export const LOCALE_NAMESPACE = "multitask-dispatcher";
+export const LOCALE_NAMESPACE = "dsh-bot";
 
 
 export interface SlotRegistrationOptions {

@@ -180,6 +180,7 @@ export interface RegisterDispatcherSteerCommandOptions {
 
 
 
+
   readonly steer: (workerId: string, message: string) => Promise<SteerResult>;
   
 

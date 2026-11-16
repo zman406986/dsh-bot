@@ -107,6 +107,13 @@ export interface AgentLike {
 
 
 
+  readonly status?: string;
+  
+
+
+
+
+
   readonly model?: {
     current(): unknown;
   };
@@ -323,6 +330,29 @@ export interface ToolsLike {
 
 
 
+
+
+
+
+
+
+
+
+
+export interface SubagentListEntryLike {
+  readonly id: string;
+  readonly label?: string;
+  readonly mode?: string;
+  readonly kind?: "diagnostic";
+  readonly reason?: string;
+  readonly parentId?: string;
+  readonly depth?: number;
+}
+
+
+
+
+
 export interface CommandInvocationLike {
   readonly commandId: string;
   
@@ -386,6 +416,31 @@ export interface AdapterContext {
       content: ContentBlock[],
       options: { signal: AbortSignal },
     ): Promise<unknown>;
+    
+
+
+
+
+
+
+
+
+    listChildren?(
+      parentSessionId: string,
+      signal?: AbortSignal,
+    ): Promise<readonly SubagentListEntryLike[]>;
+    
+
+
+
+
+
+
+
+    listDescendants?(
+      rootSessionId: string,
+      signal?: AbortSignal,
+    ): Promise<readonly SubagentListEntryLike[]>;
   };
   agents: {
     get(id: unknown): AgentLike | undefined;
@@ -605,6 +660,33 @@ export interface CordisDshHostOptions {
 
 
   onWorkerReattached?: (workerId: string, parentSessionId: string) => void;
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  onStockWorkerAdopted?: (
+    workerId: string,
+    parentSessionId: string,
+    childSession: unknown,
+  ) => void;
 }
 
 
@@ -693,6 +775,37 @@ export interface CordisDshHost extends DshHost {
 
 
   isDurablyMarkedDispatcher(sessionId: string): boolean;
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  dispatcherParentOf(sessionId: string): string | undefined;
+  
+
+
+
+
+
+
+
+
+
+  dispatcherCwdOf(sessionId: string): string | undefined;
   
 
 
@@ -1690,6 +1803,7 @@ export function createCordisDshHost(
   const onDispatcherSpawned = options?.onDispatcherSpawned;
   const dispatcherGenerationOf = options?.dispatcherGenerationOf;
   const onWorkerReattachedRaw = options?.onWorkerReattached;
+  const onStockWorkerAdoptedRaw = options?.onStockWorkerAdopted;
   const onUserDispatcherResumed = options?.onUserDispatcherResumed;
   const sessionKindOfSession = options?.sessionKindOf;
   const dispatcherClassOfSession = options?.dispatcherClassOf;
@@ -3497,11 +3611,107 @@ export function createCordisDshHost(
 
 
 
+
+
+
+
+  function isStockWorkerChild(
+    childSessionId: string,
+    parentSessionId: string,
+    header:
+      | { origin?: unknown; delegationDepth?: unknown }
+      | undefined,
+  ): boolean {
+    if (childSessionId === "" || parentSessionId === "") return false;
+    if (!parents.has(parentSessionId)) return false;
+    if (header?.origin !== "subagent") return false;
+    
+    
+    const depth = Number(header.delegationDepth ?? 0);
+    if (!Number.isFinite(depth) || depth < 1) return false;
+    if (reservedDispatcherIds.has(childSessionId)) return false;
+    if (dispatcherMarks.has(childSessionId)) return false;
+    if (workers.has(childSessionId)) return false;
+    if (workerSessions.has(childSessionId)) return false;
+    if (spawnedWorkerIds.has(childSessionId)) return false;
+    if (settledWorkerIds.has(childSessionId)) return false;
+    return true;
+  }
+
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  function registerStockWorker(
+    childSession: unknown,
+    childSessionId: string,
+    parentSessionId: string,
+  ): void {
+    workers.set(childSessionId, {
+      parentSessionId,
+      agentSessionId: childSessionId,
+    });
+    spawnedWorkerIds.add(childSessionId);
+    if (onStockWorkerAdoptedRaw === undefined) return;
+    try {
+      onStockWorkerAdoptedRaw(childSessionId, parentSessionId, childSession);
+    } catch (error) {
+      try {
+        console.warn(
+          `[multitask-dispatcher] stock worker ${childSessionId} could not be adopted by the core:`,
+          error,
+        );
+      } catch {
+        
+      }
+    }
+  }
+
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
   const offAgentCreated = ctx.on("agent/created", (payload: never) => {
     const record = payload as {
       agent?: {
         session?: {
-          header?: { parentSession?: unknown; delegationDepth?: unknown };
+          header?: {
+            parentSession?: unknown;
+            delegationDepth?: unknown;
+            origin?: unknown;
+          };
           id?: unknown;
         };
         ctx?: unknown;
@@ -3576,8 +3786,18 @@ export function createCordisDshHost(
       
       if (adopted) return;
     }
+    
+    
+    
+    
+    
+    const stockWorker =
+      childSessionId !== "" &&
+      isStockWorkerChild(childSessionId, parentSessionId, child.session?.header);
     if (workerAgentDef === undefined) return;
-    if ((pendingSpawns.get(parentSessionId) ?? 0) === 0) return;
+    
+    
+    if (!stockWorker && (pendingSpawns.get(parentSessionId) ?? 0) === 0) return;
     if (typeof child.ctx !== "object" || child.ctx === null) return;
     
     
@@ -3596,6 +3816,13 @@ export function createCordisDshHost(
       );
     } catch (error) {
       refuseWorkerComposition(child as AgentLike, childSessionId, error);
+    }
+    
+    
+    
+    
+    if (stockWorker) {
+      registerStockWorker(child.session, childSessionId, parentSessionId);
     }
   });
 
@@ -3717,6 +3944,47 @@ export function createCordisDshHost(
 
     isDurablyMarkedDispatcher(sessionId: string): boolean {
       return dispatcherMarks.has(sessionId);
+    },
+
+    dispatcherParentOf(sessionId: string): string | undefined {
+      
+      
+      
+      
+      if (dispatcherMarks.has(sessionId)) {
+        const parent = dispatcherMarks.get(sessionId);
+        return parent === "" ? undefined : parent;
+      }
+      
+      
+      
+      
+      const store = markers;
+      if (store === undefined || store.peekDispatcherMark === undefined) {
+        return undefined;
+      }
+      try {
+        const answer = store.peekDispatcherMark(sessionId);
+        if (answer.kind !== "dispatcher") return undefined;
+        const parent = answer.mark.parentSessionId;
+        return parent === "" ? undefined : parent;
+      } catch {
+        return undefined;
+      }
+    },
+
+    dispatcherCwdOf(sessionId: string): string | undefined {
+      
+      
+      
+      const agent = liveAgentOf(sessionId);
+      if (agent === undefined) return undefined;
+      try {
+        const cwd = agent.session?.header?.cwd;
+        return typeof cwd === "string" && cwd.trim() !== "" ? cwd : undefined;
+      } catch {
+        return undefined;
+      }
     },
 
     recordDispatcherClass(sessionId: string, origin: DispatcherOrigin): void {

@@ -1,4 +1,5 @@
 import z from "@deepseek-ai/schemastery";
+import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import {
@@ -6,12 +7,17 @@ import {
   type InboxJobResolution,
   type Multitask,
 } from "./core/multitask.js";
+import {
+  canSeeDispatcherPeer,
+  type DispatcherVisibilityNode,
+} from "./core/dispatcher-visibility.js";
 import type { DshHost } from "./core/dsh-host.js";
 import {
   assemblePeerWakeTurn,
   assembleTurnReminder,
   assembleWakeTurn,
   noticeFromSettled,
+  type RePresentedNotice,
   type WakeNotice,
 } from "./core/policy/assembler.js";
 import type {
@@ -30,7 +36,6 @@ import {
   registerDispatcherTools,
   registerSessionKindProjection,
   registerMicrocompact,
-  resolveExecSessionId,
   resolveInboxJobText,
   resolveSessionProjections,
   RESTART_DEGRADED_NOTICE,
@@ -49,6 +54,7 @@ import {
   type DispatcherSpawnOptions,
   type SessionProjectionChildLike,
   type DispatcherMarkProbe,
+  type TeamLeaderIdleSignal,
   type MicrocompactPassOutcome,
   type StorageDomainDurability,
   type TokenMeterLike,
@@ -68,8 +74,17 @@ import {
   registerRacoonsMount,
   type RacoonsMountHandle,
 } from "./adapter/racoons-mount.js";
-import { clampActivity } from "./core/report-clamp.js";
-import { createWorkerLocalToolDefs, withholdHostSpawnTools } from "./core/tools.js";
+import { registerListAgentsFence } from "./adapter/list-agents-fence.js";
+import { clampActivity, emptyReportPlaceholder } from "./core/report-clamp.js";
+import {
+  PEER_DIRECT_CONVERSATION_ID,
+  withholdHostSpawnTools,
+} from "./core/tools.js";
+import type {
+  AgentMessageWakeOrigin,
+  PeerEnvelope,
+  PeerSendAck,
+} from "./core/peer-types.js";
 import { createWorkerAgentDef } from "./worker/agent-def.js";
 import { resolveHostPolicyLanguage } from "./adapter/locale-preference.js";
 
@@ -492,6 +507,44 @@ function inProcessErrorReport(transcriptRef: string): string {
 
 
 
+function unavailableRepresentedReport(transcriptRef: string): string {
+  const pointer =
+    transcriptRef.length > 0
+      ? ` Transcript: ${transcriptRef}.`
+      : " See the transcript for details.";
+  return `(This result was already presented; its text is no longer held in this process.${pointer})`;
+}
+
+
+
+
+
+
+
+
+function representedReportBody(
+  status: "completed" | "error",
+  storedText: string | undefined,
+  transcriptRef: string,
+  restored: boolean,
+): string {
+  const text = (storedText ?? "").trim();
+  if (text.length > 0 && text !== emptyReportPlaceholder()) return text;
+  if (status === "error") {
+    return restored
+      ? restoredErrorReport(transcriptRef)
+      : inProcessErrorReport(transcriptRef);
+  }
+  return unavailableRepresentedReport(transcriptRef);
+}
+
+
+
+
+
+
+
+
 
 
 
@@ -593,27 +646,30 @@ export function composeWakeText(
 
   
   
+  
+  
+  
+  
   const seen = new Set(notices.map((n) => n.workerId));
+  const rePresented: RePresentedNotice[] = [];
   for (const todo of drained.reconcile.landedUndelivered) {
     if (todo.workerId === null || seen.has(todo.workerId)) continue;
     const summary = byId.get(todo.workerId);
     if (summary === undefined) continue;
     if (summary.status !== "completed" && summary.status !== "error") continue;
+    const status = summary.status;
     const transcriptRef = summary.transcriptRef ?? todo.workerId;
-    notices.push({
+    rePresented.push({
+      todoId: todo.id,
       workerId: todo.workerId,
       title: summary.title,
-      status: summary.status,
-      
-      
-      
-      
-      report:
-        summary.status === "error"
-          ? options?.restoredWorkerOf?.(todo.workerId) === true
-            ? restoredErrorReport(transcriptRef)
-            : inProcessErrorReport(transcriptRef)
-          : "",
+      status,
+      report: representedReportBody(
+        status,
+        multitask.settleRecords?.lookup(sessionId, todo.workerId)?.resultText,
+        transcriptRef,
+        options?.restoredWorkerOf?.(todo.workerId) === true,
+      ),
       transcriptRef,
     });
     seen.add(todo.workerId);
@@ -627,7 +683,11 @@ export function composeWakeText(
   
   const externalJobs = drained.wake.externalJobs ?? [];
 
-  if (notices.length === 0 && externalJobs.length === 0) {
+  if (
+    notices.length === 0 &&
+    rePresented.length === 0 &&
+    externalJobs.length === 0
+  ) {
     return null;
   }
 
@@ -637,7 +697,7 @@ export function composeWakeText(
     language,
     origin,
   );
-  const wake = assembleWakeTurn(notices, language, origin);
+  const wake = assembleWakeTurn(notices, language, origin, rePresented);
   const inboxSection = assembleInboxJobsSection(
     externalJobs,
     options?.inboxSourceOf,
@@ -1129,29 +1189,19 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     
     
     
+    
+    
     workerLocalTools: (workerSessionId) => {
-      if (multitaskRef === null) return [];
-      const tools = createWorkerLocalToolDefs({
-        multitask: multitaskRef,
-        
-        
-        
-        resolveWorkerId: (exec) => {
-          const sessionId = resolveExecSessionId(exec);
-          if (sessionId === null) return null;
-          return host.owns(sessionId) ? sessionId : null;
-        },
-      });
       
       
       
       
       
       
-      if (racoonsMount === null) return tools;
+      if (racoonsMount === null) return [];
       const sessionId = typeof workerSessionId === "string" ? workerSessionId : "";
-      if (sessionId === "") return tools;
-      return [...tools, ...racoonsMount.recallToolDefs(sessionId)];
+      if (sessionId === "") return [];
+      return racoonsMount.recallToolDefs(sessionId);
     },
     
     
@@ -1260,6 +1310,31 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     
     onWorkerReattached: (workerId, parentSessionId) => {
       multitaskRef?.reclaimWorker(workerId, parentSessionId);
+      
+      
+      
+      teamLeaderPush.noteEpisodeReset(parentSessionId);
+    },
+    
+    
+    
+    
+    
+    
+    onStockWorkerAdopted: (workerId, parentSessionId, childSession) => {
+      let label: string | null = null;
+      try {
+        label = subagentLabelOf(resolveSessionProjections(ctx), childSession);
+      } catch {
+        
+        
+        label = null;
+      }
+      multitaskRef?.adoptSpawnedWorker({ workerId, parentSessionId, label });
+      
+      
+      
+      teamLeaderPush.noteEpisodeReset(parentSessionId);
     },
   });
   
@@ -1286,10 +1361,54 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   const multitaskHost = Object.create(host) as DshHost;
   multitaskHost.requestDispatcherWakeup = async (sessionId, origin) => {
     if (tearingDown) return;
+    
+    
+    
+    
+    teamLeaderPush.noteWakeOrigin(sessionId, origin);
     await host.requestDispatcherWakeup(sessionId, origin);
+  };
+  
+  
+  
+  
+  const spawnWorkerOnHost = host.spawnWorker.bind(host);
+  multitaskHost.spawnWorker = async (prompt, opts) => {
+    const workerId = await spawnWorkerOnHost(prompt, opts);
+    teamLeaderPush.noteEpisodeReset(opts.parentSessionId);
+    return workerId;
+  };
+  
+
+
+
+
+
+
+
+
+
+  const dispatcherVisibilityNode = (
+    sessionId: string,
+  ): DispatcherVisibilityNode => {
+    const parentSessionId = host.dispatcherParentOf(sessionId);
+    const cwd = host.dispatcherCwdOf(sessionId);
+    return {
+      sessionId,
+      marked: host.isDurablyMarkedDispatcher(sessionId),
+      ...(parentSessionId === undefined ? {} : { parentSessionId }),
+      ...(cwd === undefined ? {} : { cwd }),
+    };
   };
   const multitask: Multitask = createMultitask(multitaskHost, {
     durability: markers,
+    
+    
+    canSeePeer: (fromSessionId, toSessionId) =>
+      canSeeDispatcherPeer(
+        dispatcherVisibilityNode(fromSessionId),
+        dispatcherVisibilityNode(toSessionId),
+      ),
     
     
     ...(wakeCoalesceWindowMs > 0
@@ -1332,6 +1451,46 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     onInboxJobResolved: writeInboxResolution,
   });
   multitaskRef = multitask;
+  
+
+
+
+
+
+
+
+  const teamLeaderPush = createTeamLeaderPusher({
+    host,
+    
+    
+    sendPeer: multitask.sendPeer.bind(multitask),
+    classOfSession: (sessionId) =>
+      dispatcherClassBySession.get(sessionId) ?? null,
+    logWarning,
+  });
+
+  
+
+
+
+
+
+
+  const rawSendPeer = multitask.sendPeer.bind(multitask);
+  multitask.sendPeer = (sessionId, envelope) => {
+    const ack = rawSendPeer(sessionId, envelope);
+    if (ack.ok) {
+      const parentSessionId = host.dispatcherParentOf(envelope.fromAgentId);
+      if (
+        parentSessionId !== undefined &&
+        parentSessionId !== "" &&
+        envelope.to.agentId === parentSessionId
+      ) {
+        teamLeaderPush.noteManualReport(envelope.fromAgentId, envelope.text);
+      }
+    }
+    return ack;
+  };
 
   
   
@@ -1352,6 +1511,9 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   host.onDispatcherUserMessage((sessionId) => {
     multitask.releaseWaits(sessionId, "user-message");
+    
+    
+    teamLeaderPush.noteEpisodeReset(sessionId);
   });
 
   
@@ -1479,13 +1641,16 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       
       
+      
       const withholdDisposer = withholdHostSpawnTools(scopedSurface, agent);
       if (withholdDisposer !== null) disposers.push(withholdDisposer);
       
       
       
       
-      const registrationSurface: ToolsLike = {
+      const registrationSurface: ToolsLike & {
+        register(definition: unknown): () => void;
+      } = {
         schemas: (scope?: unknown) => scopedSurface.schemas(scope),
         register: (definition: unknown): (() => void) => {
           const dispose = registerTool.call(scopedSurface, definition);
@@ -1497,6 +1662,40 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
         ctx: { tools: registrationSurface },
         ...toolDeps,
       });
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      const hostListChildren = ctx.subagents.listChildren;
+      const hostListDescendants = ctx.subagents.listDescendants;
+      const listAgentsDispose = registerListAgentsFence({
+        tools: registrationSurface,
+        scope: agent,
+        sessionId,
+        agents: ctx.agents,
+        ...(hostListChildren === undefined
+          ? {}
+          : { listChildren: hostListChildren.bind(ctx.subagents) }),
+        ...(hostListDescendants === undefined
+          ? {}
+          : { listDescendants: hostListDescendants.bind(ctx.subagents) }),
+      });
+      if (
+        listAgentsDispose !== null &&
+        !disposers.includes(listAgentsDispose)
+      ) {
+        disposers.push(listAgentsDispose);
+      }
       
       
       
@@ -1581,6 +1780,18 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     
     
     
+    try {
+      await multitask.sweepUnknownStateHolds(sessionId);
+    } catch (error) {
+      logWarning(`unknown-state sweep for ${sessionId} failed`, error);
+    }
+    
+    
+    
+    
+    
+    
+    
     
     
     void host.refreshDispatcherMarks();
@@ -1596,8 +1807,7 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       
       
-      
-      lifecycle.wakeNotice(sessionId, notice);
+      lifecycle.queueNotice(sessionId, notice);
     }
     
     
@@ -1642,6 +1852,13 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
           return null;
         }
       },
+      
+      
+      
+      
+      
+      onTeamLeaderIdle: (sessionId, signal) =>
+        teamLeaderPush.onTeamLeaderIdle(sessionId, signal),
       onActivated: (sessionId) => {
         try {
           
@@ -2186,4 +2403,230 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     },
     "multitask-dispatcher: plugin teardown",
   );
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export interface TeamLeaderPushOptions {
+  
+  readonly host: Pick<CordisDshHost, "dispatcherParentOf">;
+  
+
+
+
+
+
+  readonly sendPeer: (sessionId: string, envelope: PeerEnvelope) => PeerSendAck;
+  
+
+
+
+
+
+  readonly classOfSession?: (sessionId: string) => DispatcherOrigin | null;
+  
+  readonly logWarning?: (message: string, error?: unknown) => void;
+}
+
+
+export interface TeamLeaderPusher {
+  
+
+
+
+
+  onTeamLeaderIdle(sessionId: string, signal: TeamLeaderIdleSignal): void;
+  
+
+
+
+
+
+  noteEpisodeReset(sessionId: string): void;
+  
+
+
+
+
+
+  noteWakeOrigin(
+    sessionId: string,
+    origin: AgentMessageWakeOrigin | undefined,
+  ): void;
+  
+
+
+
+
+  noteManualReport(sessionId: string, text: string): void;
+}
+
+
+function leaderStopLine(stopReason: string): string {
+  return `Leader ended: ${stopReason}.`;
+}
+
+
+interface TeamLeaderPushState {
+  lastText: string;
+  lastStopSeq: number;
+  blocked: boolean;
+}
+
+
+
+
+
+
+export function createTeamLeaderPusher(
+  options: TeamLeaderPushOptions,
+): TeamLeaderPusher {
+  const stateBySession = new Map<string, TeamLeaderPushState>();
+  const log = options.logWarning;
+  const stateOf = (sessionId: string): TeamLeaderPushState => {
+    let state = stateBySession.get(sessionId);
+    if (state === undefined) {
+      state = { lastText: "", lastStopSeq: 0, blocked: false };
+      stateBySession.set(sessionId, state);
+    }
+    return state;
+  };
+
+  return {
+    noteEpisodeReset(sessionId: string): void {
+      stateOf(sessionId).blocked = false;
+    },
+
+    noteWakeOrigin(
+      sessionId: string,
+      origin: AgentMessageWakeOrigin | undefined,
+    ): void {
+      const state = stateOf(sessionId);
+      if (origin?.kind !== "agent-message") {
+        state.blocked = false;
+        return;
+      }
+      const parentSessionId = options.host.dispatcherParentOf(sessionId);
+      if (
+        parentSessionId !== undefined &&
+        parentSessionId !== "" &&
+        origin.senderSessionId === parentSessionId
+      ) {
+        
+        state.blocked = false;
+        return;
+      }
+      
+      
+      state.blocked = true;
+    },
+
+    noteManualReport(sessionId: string, text: string): void {
+      const trimmed = text.trim();
+      if (trimmed.length === 0) return;
+      stateOf(sessionId).lastText = trimmed;
+    },
+
+    onTeamLeaderIdle(sessionId: string, signal: TeamLeaderIdleSignal): void {
+      const state = stateOf(sessionId);
+      
+      if (state.blocked) {
+        state.blocked = false;
+        return;
+      }
+      
+      const text = signal.text.trim();
+      if (text.length === 0) return;
+      
+      
+      
+      if (options.classOfSession?.(sessionId) === "user") return;
+      
+      
+      const parentSessionId = options.host.dispatcherParentOf(sessionId);
+      if (parentSessionId === undefined || parentSessionId === "") return;
+      const stopReason = signal.stopReason;
+      const stopSeq = signal.stopSeq ?? 0;
+      
+      
+      
+      
+      
+      const stopLine =
+        stopReason !== null &&
+        stopReason !== "completed" &&
+        stopSeq > state.lastStopSeq
+          ? leaderStopLine(stopReason)
+          : null;
+      const textChanged = text !== state.lastText;
+      
+      
+      const stopLineSent = stopLine !== null;
+      let body: string;
+      if (textChanged) {
+        body =
+          stopLineSent && stopLine !== null ? `${text}\n${stopLine}` : text;
+      } else if (stopLineSent && stopLine !== null) {
+        body = stopLine;
+      } else {
+        return;
+      }
+      
+      
+      
+      const envelope: PeerEnvelope = {
+        messageId: `agent-${randomUUID()}`,
+        fromAgentId: sessionId,
+        fromName: sessionId,
+        to: { kind: "agent", agentId: parentSessionId },
+        conversationId: PEER_DIRECT_CONVERSATION_ID,
+        text: body,
+        priority: false,
+        createdAtMs: Date.now(),
+      };
+      const ack = options.sendPeer(parentSessionId, envelope);
+      if (!ack.ok) {
+        
+        
+        log?.(
+          `team leader ${sessionId} could not push its ${
+            signal.obligationsOpen === true ? "interim update" : "final answer"
+          } to ${parentSessionId}: ${ack.reason}`,
+          ack.detail,
+        );
+        return;
+      }
+      if (textChanged) state.lastText = text;
+      if (stopLineSent) state.lastStopSeq = stopSeq;
+    },
+  };
 }

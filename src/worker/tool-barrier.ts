@@ -18,8 +18,15 @@ export const WORKER_DENIED_TOOL_CANDIDATES: readonly string[] = [
   "present",
   "ask_user_question",
   
-  "send_message",
+  
+  
+  
   "interrupt_agent",
+  "list_agents",
+  "message_agent",
+  "deliver_result",
+  "spawn_dispatcher",
+  
   
   
   
@@ -33,27 +40,8 @@ export const WORKER_DENIED_TOOL_CANDIDATES: readonly string[] = [
   
   "todo_write",
   
-  "spawn_worker",
-  "check_workers",
-  "steer_worker",
-  "stop_worker",
-  "deliver_result",
-  
   
   "send_peer",
-  
-  
-  
-  "message_agent",
-  
-  
-  
-  
-  "await_agent",
-  
-  
-  
-  "spawn_dispatcher",
   
   
   
@@ -70,7 +58,6 @@ export const WORKER_DENIED_TOOL_CANDIDATES: readonly string[] = [
   "team_task_list",
   "team_task_update",
   "wait_agent",
-  "list_agents",
   "request_access",
 ] as const;
 

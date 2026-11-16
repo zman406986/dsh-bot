@@ -16,6 +16,17 @@
 
 
 
+
+
+
+
+
+import { SPAWN_WORKER_TOOL } from "../core/policy/prompts.js";
+
+
+export const SUBAGENT_TOOL = "subagent";
+
+
 export type WorkerDispatchGating =
   | "ungated"
   | "approval-allowed"
@@ -36,6 +47,16 @@ export interface WorkerDispatchCard {
   readonly toolCallId: string;
   readonly streamKey: string | null;
   readonly title: string | null;
+  
+
+
+
+  readonly task?: string | null;
+  
+
+
+
+  readonly model?: string | null;
   readonly outcome:
     | { readonly kind: "spawned"; readonly workerId: string }
     | { readonly kind: "refused"; readonly reason: string };
@@ -45,6 +66,11 @@ export interface WorkerDispatchCard {
 
 export interface SpawnToolCallRecord {
   readonly callId: string;
+  
+
+
+
+  readonly toolName?: string;
   
   readonly args: unknown;
   
@@ -68,15 +94,59 @@ function asString(value: unknown): string | null {
 
 
 
+function stockWorkerId(result: Record<string, unknown>): string | null {
+  const workerId = asString(result.subagentId);
+  if (workerId === null) return null;
+  if (result.kind === undefined) return workerId;
+  return result.kind === "activation" ? workerId : null;
+}
+
+
+
+
+
+
+
+function projectSubagentCard(
+  record: SpawnToolCallRecord,
+  result: Record<string, unknown>,
+): WorkerDispatchCard | null {
+  const workerId = stockWorkerId(result);
+  if (workerId === null) return null; 
+  const args = asRecord(record.args);
+  return {
+    cardKind: "worker-dispatch",
+    toolCallId: record.callId,
+    streamKey: null,
+    title: asString(args?.description),
+    task: asString(args?.prompt),
+    model: asString(args?.model),
+    outcome: { kind: "spawned", workerId },
+    gating: "ungated",
+  };
+}
+
+
+
+
+
+
 
 
 export function projectDispatchCard(
   record: SpawnToolCallRecord,
 ): WorkerDispatchCard | null {
-  const args = asRecord(record.args);
   const result = asRecord(record.result);
   if (result === null) return null; 
 
+  
+  if (record.toolName === SUBAGENT_TOOL) {
+    return projectSubagentCard(record, result);
+  }
+  
+  if ((record.toolName ?? SPAWN_WORKER_TOOL) !== SPAWN_WORKER_TOOL) return null;
+
+  const args = asRecord(record.args);
   let outcome: WorkerDispatchCard["outcome"];
   const ok = result.ok;
   if (ok === true) {
