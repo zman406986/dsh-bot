@@ -9,6 +9,8 @@ import type { TodoExternalOrigin } from "./todo-reconciler.js";
 
 export interface DurableWorkerMarker {
   readonly workerId: string;
+  
+  readonly runId?: string;
   readonly parentSessionId: string;
   readonly streamKey: string;
   readonly title: string;
@@ -188,6 +190,8 @@ export type DurableDispatcherMarkAnswer =
 export interface DurableWorkerSession {
   readonly sessionId: string;
   
+  readonly runId?: string;
+  
 
 
 
@@ -334,6 +338,8 @@ export interface DurabilityPort {
 
 export interface UnknownStateWorker {
   readonly workerId: string;
+  
+  readonly runId?: string;
   readonly parentSessionId: string;
   readonly streamKey: string;
   readonly title: string;
@@ -383,6 +389,7 @@ export function toDurableMarker(
 ): DurableWorkerMarker {
   return {
     workerId: record.workerId,
+    ...(record.runId !== undefined ? { runId: record.runId } : {}),
     parentSessionId: record.parentSessionId,
     streamKey: record.streamKey,
     title: record.title,

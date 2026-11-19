@@ -1,7 +1,7 @@
 import z from "@deepseek-ai/schemastery";
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   createMultitask,
   type InboxJobResolution,
@@ -12,6 +12,7 @@ import {
   type DispatcherVisibilityNode,
 } from "./core/dispatcher-visibility.js";
 import type { DshHost } from "./core/dsh-host.js";
+import type { RebuildReport } from "./core/durability.js";
 import {
   assemblePeerWakeTurn,
   assembleTurnReminder,
@@ -74,7 +75,9 @@ import {
   registerRacoonsMount,
   type RacoonsMountHandle,
 } from "./adapter/racoons-mount.js";
+import { scopeParentOf } from "@deepseek-ai/dsh-scope";
 import { registerListAgentsFence } from "./adapter/list-agents-fence.js";
+import { registerStockWorkerModelDefaultBridge, type StockWorkerToolDefinition } from "./adapter/stock-worker-model-default.js";
 import { clampActivity, emptyReportPlaceholder } from "./core/report-clamp.js";
 import {
   PEER_DIRECT_CONVERSATION_ID,
@@ -1321,7 +1324,7 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     
     
     
-    onStockWorkerAdopted: (workerId, parentSessionId, childSession) => {
+    onStockWorkerAdopted: (workerId, parentSessionId, childSession, runId) => {
       let label: string | null = null;
       try {
         label = subagentLabelOf(resolveSessionProjections(ctx), childSession);
@@ -1330,7 +1333,7 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
         
         label = null;
       }
-      multitaskRef?.adoptSpawnedWorker({ workerId, parentSessionId, label });
+      multitaskRef?.adoptSpawnedWorker({ workerId, parentSessionId, label, ...(runId !== undefined ? { runId } : {}) });
       
       
       
@@ -1665,6 +1668,30 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       
       
+      const getStockTool = scopedSurface.get;
+      const executableStockTool = scopedSurface.executable;
+      if (agent !== undefined && getStockTool !== undefined && executableStockTool !== undefined) {
+        disposers.push(registerStockWorkerModelDefaultBridge({
+          agent,
+          tools: {
+            get: (name, scope) => getStockTool.call(scopedSurface, name, scope) as StockWorkerToolDefinition | undefined,
+            executable: (name, scope) => executableStockTool.call(scopedSurface, name, scope) as StockWorkerToolDefinition | undefined,
+            register: (definition) => registerTool.call(scopedSurface, definition),
+          },
+          inherited: () => {
+            const parentScope = scopeParentOf(agent);
+            return {
+              definition: getStockTool.call(scopedSurface, "subagent", parentScope) as StockWorkerToolDefinition | undefined,
+              executable: executableStockTool.call(scopedSurface, "subagent", parentScope) as StockWorkerToolDefinition | undefined,
+            };
+          },
+          onToolsChange: (listener) => ctx.on("tools/change", listener),
+          getDefault: () => host.workerModelDefaultFor(agent),
+        }));
+      }
+      
+      
+      
       
       
       
@@ -1744,14 +1771,14 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     
     const activation = lifecycle.activationGeneration(sessionId);
     let notice: string | null = null;
+    let report: RebuildReport | null = null;
     try {
-      const report = await multitask.rebuildFromDurability(sessionId);
+      report = await multitask.rebuildFromDurability(sessionId);
       
       
       for (const restored of report.restored) {
         restoredWorkerIds.add(restored.workerId);
       }
-      notice = assembleRestartNotice(report);
     } catch {
       
       
@@ -1784,6 +1811,17 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       await multitask.sweepUnknownStateHolds(sessionId);
     } catch (error) {
       logWarning(`unknown-state sweep for ${sessionId} failed`, error);
+    }
+    
+    
+    if (lifecycle.activationGeneration(sessionId) !== activation) return;
+    if (report !== null) {
+      
+      
+      notice = assembleRestartNotice(
+        report,
+        multitask.listUnknownStateHolds(sessionId),
+      );
     }
     
     
@@ -2173,10 +2211,25 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       
       
-      const dirName = basename(checkpoint.jobDir);
-      const jobId = isValidInboxJobId(dirName)
-        ? dirName
-        : inboxJobIdFromCheckpointKey(checkpoint.jobId);
+      let jobId = checkpoint.jobId;
+      let resolvedDir = await resolveRecordedJobDir(
+        inboxRoot,
+        jobId,
+        checkpoint.jobDir,
+      );
+      const decodedJobId = inboxJobIdFromCheckpointKey(checkpoint.jobId);
+      if (
+        resolvedDir.dir === null &&
+        decodedJobId !== jobId &&
+        isValidInboxJobId(decodedJobId)
+      ) {
+        jobId = decodedJobId;
+        resolvedDir = await resolveRecordedJobDir(
+          inboxRoot,
+          jobId,
+          checkpoint.jobDir,
+        );
+      }
       if (!isValidInboxJobId(jobId)) {
         inboxError(
           new Error(
@@ -2186,11 +2239,6 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
         );
         continue;
       }
-      const resolvedDir = await resolveRecordedJobDir(
-        inboxRoot,
-        jobId,
-        checkpoint.jobDir,
-      );
       if (resolvedDir.dir === null) {
         inboxError(
           new Error(

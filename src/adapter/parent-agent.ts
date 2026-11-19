@@ -1281,7 +1281,7 @@ export function bindDispatcherLifecycle(
       }
 
       
-      const workerId = host.workerIdOf(agentSessionId);
+      const workerId = host.workerIdOf(agentSessionId, agent);
       if (workerId === undefined) return;
       if (status === "running") {
         

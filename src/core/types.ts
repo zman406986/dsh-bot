@@ -33,6 +33,8 @@ export interface WorkerRecord {
 
 
   redriveAttempts: number;
+  
+  runId?: string;
 }
 
 
@@ -114,6 +116,8 @@ export interface AdoptSpawnedWorkerRequest {
 
 
   readonly label?: string | null;
+  
+  readonly runId?: string;
 }
 
 
@@ -205,6 +209,8 @@ export interface SettledEvent {
   report: string;
   
   transcriptRef?: string;
+  
+  runId?: string;
 }
 
 

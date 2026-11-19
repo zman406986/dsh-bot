@@ -321,6 +321,9 @@ export interface JobSnapshotLike {
 
 
 export interface ToolsLike {
+  
+  get?(name: string, scope?: unknown): any;
+  executable?(name: string, scope?: unknown): any;
   schemas(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
   
   register?(definition: unknown): () => void;
@@ -686,6 +689,7 @@ export interface CordisDshHostOptions {
     workerId: string,
     parentSessionId: string,
     childSession: unknown,
+    runId?: string,
   ) => void;
 }
 
@@ -710,6 +714,8 @@ export interface CordisDshHost extends DshHost {
 
 
   parentAgentOf(sessionId: string): AgentLike | undefined;
+  
+  workerModelDefaultFor(agent: AgentLike): Promise<ModelRoute | undefined>;
   
 
 
@@ -854,7 +860,7 @@ export interface CordisDshHost extends DshHost {
 
   refreshWorkerSessionMarks(): Promise<void>;
   
-  workerIdOf(agentSessionId: string): string | undefined;
+  workerIdOf(agentSessionId: string, agent?: AgentLike): string | undefined;
   
   owns(workerId: string): boolean;
   
@@ -2114,6 +2120,18 @@ export function createCordisDshHost(
   
   
   
+  const workerRuns = new Map<string, { runId: string; agent: AgentLike }>();
+  const settledWorkerRuns = new Set<string>();
+  const composedWorkerAgents = new WeakSet<object>();
+  function isWorkerSettled(workerId: string): boolean {
+    const run = workerRuns.get(workerId);
+    return run === undefined
+      ? settledWorkerIds.has(workerId)
+      : settledWorkerRuns.has(run.runId);
+  }
+  
+  
+  
   
   const workerResults = new Map<string, RosterRecentResultSource>();
   
@@ -2762,14 +2780,45 @@ export function createCordisDshHost(
       });
   }
 
-  const offSubagentEnd = ctx.on("subagent/end", (info: never) => {    const end = info as {
+  const offSubagentStart = ctx.on("subagent/start", (info: never) => {
+    const start = info as { id?: unknown; runId?: unknown; local?: unknown };
+    if (start.local !== true || typeof start.id !== "string" ||
+        typeof start.runId !== "string" || start.runId.length === 0) return;
+    const workerId = start.id;
+    const child = liveAgentOf(workerId);
+    if (child === undefined || !composedWorkerAgents.has(child)) return;
+    const parentSessionId = String(child.session?.header?.parentSession ?? "");
+    if (!parents.has(parentSessionId)) return;
+    if (child.session?.header?.origin !== "subagent") return;
+    if (dispatcherMarks.has(workerId) || reservedDispatcherIds.has(workerId)) return;
+    const previous = workerRuns.get(workerId);
+    if (previous?.runId === start.runId || settledWorkerRuns.has(start.runId)) return;
+    
+    
+    if (previous !== undefined &&
+        (previous.agent === child || !settledWorkerRuns.has(previous.runId))) return;
+    workerRuns.set(workerId, { runId: start.runId, agent: child });
+    if (previous !== undefined) {
+      activityRing.clear(workerId);
+      workerResults.delete(workerId);
+    }
+    registerStockWorker(child.session, workerId, parentSessionId, start.runId);
+  });
+
+  const offSubagentEnd = ctx.on("subagent/end", (info: never) => {
+    const end = info as {
       id: unknown;
+      runId?: unknown;
       stopReason: string;
       lastAssistantMessage?: ContentBlock[];
     };
     const workerId = String(end.id);
+    const run = workerRuns.get(workerId);
     
-    if (settledWorkerIds.has(workerId)) return;
+    
+    if (run !== undefined && end.runId !== run.runId) return;
+    
+    if (isWorkerSettled(workerId)) return;
     
     
     
@@ -2790,9 +2839,11 @@ export function createCordisDshHost(
     
     
     settledWorkerIds.add(workerId);
+    if (run !== undefined) settledWorkerRuns.add(run.runId);
     const status = mapStopReason(end.stopReason);
     const event: SettledEvent = {
       workerId,
+      ...(run !== undefined ? { runId: run.runId } : {}),
       status,
       report: normalizeSettleReport(status, end.lastAssistantMessage),
       transcriptRef: workerId,
@@ -2881,6 +2932,10 @@ export function createCordisDshHost(
     }
     if (event.type !== "tool/call") return;
     if (!workers.has(workerId)) return;
+    
+    
+    const currentRun = workerRuns.get(workerId);
+    if (currentRun !== undefined && currentRun.agent.session !== sessionRef) return;
     
     
     
@@ -3621,6 +3676,7 @@ export function createCordisDshHost(
     header:
       | { origin?: unknown; delegationDepth?: unknown }
       | undefined,
+    compositionOnly = false,
   ): boolean {
     if (childSessionId === "" || parentSessionId === "") return false;
     if (!parents.has(parentSessionId)) return false;
@@ -3634,7 +3690,7 @@ export function createCordisDshHost(
     if (workers.has(childSessionId)) return false;
     if (workerSessions.has(childSessionId)) return false;
     if (spawnedWorkerIds.has(childSessionId)) return false;
-    if (settledWorkerIds.has(childSessionId)) return false;
+    if (!compositionOnly && settledWorkerIds.has(childSessionId)) return false;
     return true;
   }
 
@@ -3659,6 +3715,7 @@ export function createCordisDshHost(
     childSession: unknown,
     childSessionId: string,
     parentSessionId: string,
+    runId?: string,
   ): void {
     workers.set(childSessionId, {
       parentSessionId,
@@ -3667,7 +3724,7 @@ export function createCordisDshHost(
     spawnedWorkerIds.add(childSessionId);
     if (onStockWorkerAdoptedRaw === undefined) return;
     try {
-      onStockWorkerAdoptedRaw(childSessionId, parentSessionId, childSession);
+      onStockWorkerAdoptedRaw(childSessionId, parentSessionId, childSession, runId);
     } catch (error) {
       try {
         console.warn(
@@ -3794,10 +3851,12 @@ export function createCordisDshHost(
     const stockWorker =
       childSessionId !== "" &&
       isStockWorkerChild(childSessionId, parentSessionId, child.session?.header);
+    const continuationCandidate = settledWorkerIds.has(childSessionId) &&
+      isStockWorkerChild(childSessionId, parentSessionId, child.session?.header, true);
     if (workerAgentDef === undefined) return;
     
     
-    if (!stockWorker && (pendingSpawns.get(parentSessionId) ?? 0) === 0) return;
+    if (!stockWorker && !continuationCandidate && (pendingSpawns.get(parentSessionId) ?? 0) === 0) return;
     if (typeof child.ctx !== "object" || child.ctx === null) return;
     
     
@@ -3817,6 +3876,7 @@ export function createCordisDshHost(
     } catch (error) {
       refuseWorkerComposition(child as AgentLike, childSessionId, error);
     }
+    composedWorkerAgents.add(child);
     
     
     
@@ -3936,6 +3996,28 @@ export function createCordisDshHost(
 
     parentAgentOf(sessionId: string): AgentLike | undefined {
       return parents.get(sessionId);
+    },
+
+    async workerModelDefaultFor(agent: AgentLike): Promise<ModelRoute | undefined> {
+      const sessionId = String(agent.session.id);
+      const assertLive = (): void => {
+        if (parents.get(sessionId) !== agent || liveAgentOf(sessionId) !== agent) {
+          throw new Error("worker model default requires the exact live dispatcher agent");
+        }
+      };
+      assertLive();
+      const mirrored = workerModelDefaults.get(sessionId);
+      if (mirrored !== undefined) return { ...mirrored };
+      
+      
+      const mark = await markers?.readDispatcherMark?.(sessionId);
+      assertLive();
+      
+      const current = workerModelDefaults.get(sessionId);
+      if (current !== undefined) return { ...current };
+      const route = usableRoute(mark?.workerModel);
+      if (route !== undefined) workerModelDefaults.set(sessionId, route);
+      return route === undefined ? undefined : { ...route };
     },
 
     get markers(): DurabilityPort | undefined {
@@ -4138,6 +4220,8 @@ export function createCordisDshHost(
       
       
       settledWorkerIds.add(workerId);
+      const run = workerRuns.get(workerId);
+      if (run !== undefined) settledWorkerRuns.add(run.runId);
       spawnedWorkerIds.delete(workerId);
       workerSessions.delete(workerId);
       
@@ -4189,7 +4273,9 @@ export function createCordisDshHost(
       }
     },
 
-    workerIdOf(agentSessionId: string): string | undefined {
+    workerIdOf(agentSessionId: string, agent?: AgentLike): string | undefined {
+      const run = workerRuns.get(agentSessionId);
+      if (agent !== undefined && run !== undefined && run.agent !== agent) return undefined;
       return ownsSession(agentSessionId);
     },
 
@@ -4204,7 +4290,7 @@ export function createCordisDshHost(
     recentActivity(workerId: string): string | null {
       
       
-      if (settledWorkerIds.has(workerId)) return null;
+      if (isWorkerSettled(workerId)) return null;
       return activityRing.latest(workerId)?.phrase ?? null;
     },
 
@@ -4217,7 +4303,7 @@ export function createCordisDshHost(
 
     lastActivityAtMs(workerId: string): number | null {
       
-      if (settledWorkerIds.has(workerId)) return null;
+      if (isWorkerSettled(workerId)) return null;
       return activityRing.latest(workerId)?.atMs ?? null;
     },
 
@@ -5178,6 +5264,7 @@ export function createCordisDshHost(
       
       
       disposed = true;
+      offSubagentStart();
       offSubagentEnd();
       offSessionEvent();
       offAgentCreated();
@@ -5207,6 +5294,8 @@ export function createCordisDshHost(
       spawnedWorkerIds.clear();
       activityRing.clearAll();
       settledWorkerIds.clear();
+      workerRuns.clear();
+      settledWorkerRuns.clear();
       workerResults.clear();
       peerToolCalls.clear();
       settledCallbacks.length = 0;

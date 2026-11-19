@@ -57,11 +57,14 @@ export function restartUnknownStateLine(
   refs: readonly string[],
   streamKeys: readonly string[],
 ): string {
-  return (
+  const history =
     `Before the last restart, ${count} worker(s) were still running: ` +
     `${ids.join(", ")}. Their state is unknown — nothing was replayed. ` +
-    `Transcripts: ${refs.join(", ")}. ` +
-    `Stream(s) ${streamKeys.join(", ")} are held by them, so re-dispatching ` +
+    `Transcripts: ${refs.join(", ")}.`;
+  if (streamKeys.length === 0) return history;
+  return (
+    history +
+    ` Stream(s) ${streamKeys.join(", ")} are held by them, so re-dispatching ` +
     `onto those streams is refused. If one is still a live child, stop it ` +
     `with interrupt_agent; when there is no live child, the plugin's restart ` +
     `sweep releases the stale hold. Otherwise dispatch under a new stream ` +
@@ -83,8 +86,10 @@ export function restartRestoredLine(count: number): string {
 
 
 
+
 export function assembleRestartNotice(
   report: RebuildReport,
+  remainingHolds: RebuildReport["unknownState"],
 ): string | null {
   const lines: string[] = [];
   if (report.unknownState.length > 0) {
@@ -98,7 +103,7 @@ export function assembleRestartNotice(
         report.unknownState.length,
         report.unknownState.map((worker) => worker.workerId),
         refs,
-        report.unknownState.map((worker) => worker.streamKey),
+        remainingHolds.map((worker) => worker.streamKey),
       ),
     );
   }
