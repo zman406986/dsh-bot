@@ -1260,7 +1260,17 @@ export function bindDispatcherLifecycle(
           
           
           
-          if (policyEnabled) {
+          
+          
+          
+          
+          
+          
+          
+          
+          
+          
+          if (policyEnabled && multitask.wakeBus.isBusy(agentSessionId)) {
             multitask.redriveUndelivered(agentSessionId);
           }
           

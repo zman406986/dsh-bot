@@ -108,7 +108,6 @@ export const Config = z.object({
 
 
 
-
   enabled: z.boolean().default(true).volatile(),
   
 
@@ -1766,6 +1765,12 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
   
+  
+  
+  
+  
+  
+  
   const rebuildAndNotice = async (sessionId: string): Promise<void> => {
     
     
@@ -1853,7 +1858,6 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     
     
     
-    multitask.redriveUndelivered(sessionId);
     
     
     
@@ -1912,6 +1916,7 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
           );
           throw error;
         }
+        
         
         
         

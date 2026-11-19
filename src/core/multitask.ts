@@ -929,6 +929,16 @@ export function createMultitask(
 
 
 
+  function deliveredOf(todoId: string | null): boolean {
+    return todoId !== null && todoLedger.get(todoId)?.delivered === true;
+  }
+
+  
+
+
+
+
+
 
   function dropObligationMarker(workerId: string | null): void {
     if (durability === undefined || workerId === null) return;
@@ -936,6 +946,46 @@ export function createMultitask(
       `worker marker for ${workerId} could not be dropped`,
       () => durability.deleteWorkerMarker(workerId),
     );
+  }
+
+  
+
+
+
+
+
+
+
+
+
+
+  function upsertDeliveredTombstone(workerId: string | null): void {
+    if (durability === undefined || workerId === null) return;
+    const record = workers.get(workerId);
+    if (record === undefined) return;
+    durabilityBestEffort(
+      `worker marker for ${workerId} could not be acked`,
+      () =>
+        durability.writeWorkerMarker(
+          toDurableMarker(record, todoExternalOf(record.todoId), true),
+        ),
+    );
+  }
+
+  
+
+
+
+
+
+
+  function alreadySettledDetail(record: WorkerRecord): string {
+    const base = `worker ${record.workerId} is not running; it may already be done`;
+    const todoId = record.todoId;
+    if (todoId === null) return base;
+    const todo = todoLedger.get(todoId);
+    if (todo === undefined || todo.delivered) return base;
+    return `${base}; todo ${todoId} still owes delivery; close it with deliver_result(todo_id="${todoId}")`;
   }
 
   
@@ -1091,6 +1141,15 @@ export function createMultitask(
 
     readonly status: "pending" | "in_progress";
     readonly redriveAttempts: number;
+    
+
+
+
+
+
+
+    readonly delivered?: boolean;
+    readonly lost?: boolean;
     readonly external?: TodoExternalOrigin;
     readonly nowMs?: number;
   }): void {
@@ -1116,6 +1175,14 @@ export function createMultitask(
       ...(args.nowMs !== undefined ? { nowMs: args.nowMs } : {}),
     });
     todoLedger.linkWorker(todo.id, args.workerId, args.streamKey);
+    
+    
+    
+    if (args.delivered === true) {
+      todoLedger.markDelivered(todo.id, args.nowMs);
+    } else if (args.lost === true) {
+      todoLedger.markLost(todo.id, "max-redrives", args.nowMs);
+    }
     if (todo.id === args.todoId) return;
     
     
@@ -1128,7 +1195,7 @@ export function createMultitask(
         `worker marker for ${args.workerId} could not be re-linked to ${todo.id}`,
         () =>
           durability.writeWorkerMarker(
-            toDurableMarker(record, args.external ?? null),
+            toDurableMarker(record, args.external ?? null, args.delivered === true),
           ),
       );
     }
@@ -1183,6 +1250,37 @@ export function createMultitask(
           todoId: worker.todoId,
         })),
     });
+  }
+
+  
+
+
+
+
+
+
+
+
+
+
+
+  function persistRedriveCharges(toRedrive: readonly TodoItem[]): void {
+    for (const todo of toRedrive) {
+      const current = todo.workerId !== null ? workers.get(todo.workerId) : undefined;
+      const record = current?.todoId === todo.id ? current :
+        todo.workerId !== null ? [...(priorWorkerRuns.get(todo.workerId)?.values() ?? [])].find((run) => run.todoId === todo.id) : undefined;
+      if (record === undefined) continue;
+      record.redriveAttempts = todo.redriveAttempts;
+      if (durability !== undefined && record === current) {
+        durabilityBestEffort(
+          `worker marker for ${record.workerId} could not be written`,
+          () =>
+            durability.writeWorkerMarker(
+              toDurableMarker(record, todoExternalOf(record.todoId), deliveredOf(record.todoId)),
+            ),
+        );
+      }
+    }
   }
 
   
@@ -1275,7 +1373,7 @@ export function createMultitask(
           `worker marker for ${record.workerId} could not be written`,
           () =>
             durability.writeWorkerMarker(
-              toDurableMarker(record, todoExternalOf(record.todoId)),
+              toDurableMarker(record, todoExternalOf(record.todoId), deliveredOf(record.todoId)),
             ),
         );
       }
@@ -1781,7 +1879,7 @@ export function createMultitask(
             try {
               await Promise.resolve(
                 durability.writeWorkerMarker(
-                  toDurableMarker(record, todoExternalOf(record.todoId)),
+                  toDurableMarker(record, todoExternalOf(record.todoId), deliveredOf(record.todoId)),
                 ),
               );
             } catch (error) {
@@ -1851,10 +1949,11 @@ export function createMultitask(
         
         
         
+        
         return {
           ok: false,
           reason: "already-settled",
-          detail: `worker ${workerId} is not running; it may already be done`,
+          detail: alreadySettledDetail(record),
         };
       }
       const next = transition(workerId, { type: "aborted" });
@@ -1863,7 +1962,7 @@ export function createMultitask(
         return {
           ok: false,
           reason: "already-settled",
-          detail: `worker ${workerId} is not running; it may already be done`,
+          detail: alreadySettledDetail(record),
         };
       }
       
@@ -2071,7 +2170,7 @@ export function createMultitask(
           if (durability !== undefined) {
             durabilityBestEffort(
               `worker marker for ${workerId} could not be tagged`,
-              () => durability.writeWorkerMarker(toDurableMarker(previous, todoExternalOf(previous.todoId))),
+              () => durability.writeWorkerMarker(toDurableMarker(previous, todoExternalOf(previous.todoId), deliveredOf(previous.todoId))),
             );
             durabilityBestEffort(
               `worker session row for ${workerId} could not be tagged`,
@@ -2137,7 +2236,7 @@ export function createMultitask(
         }
         durabilityBestEffort(
           `worker marker for ${workerId} could not be written`,
-          () => durability.writeWorkerMarker(toDurableMarker(record, null)),
+          () => durability.writeWorkerMarker(toDurableMarker(record, null, deliveredOf(record.todoId))),
         );
         durabilityBestEffort(
           `worker session row for ${workerId} could not be written`,
@@ -2260,6 +2359,8 @@ export function createMultitask(
         
         if (before.workerId === null || workers.get(before.workerId)?.todoId === before.id) {
           dropQueuedWakesForDelivered(before);
+          
+          upsertDeliveredTombstone(before.workerId);
           dropObligationMarker(before.workerId);
         }
         return true;
@@ -2277,7 +2378,10 @@ export function createMultitask(
         notifyRosterChanged(todo.sessionId);
       }
       
+      
+      
       if (todo?.workerId == null || workers.get(todo.workerId)?.todoId === todo.id) {
+        upsertDeliveredTombstone(todo?.workerId ?? null);
         dropObligationMarker(todo?.workerId ?? null);
       }
       
@@ -2307,6 +2411,8 @@ export function createMultitask(
       const report = runReconcile(sessionId, effectiveWake);
       todoLedger.apply(report.mutations);
       
+      persistRedriveCharges(report.toRedrive);
+      
       
       notifyRosterChanged(sessionId);
       return report;
@@ -2317,6 +2423,8 @@ export function createMultitask(
       if (wake === undefined) return undefined;
       const reconcile = runReconcile(sessionId, wake);
       todoLedger.apply(reconcile.mutations);
+      
+      persistRedriveCharges(reconcile.toRedrive);
       notifyRosterChanged(sessionId);
       return { wake, reconcile };
     },
@@ -2335,6 +2443,8 @@ export function createMultitask(
       };
       const report = runReconcile(sessionId, effectiveWake);
       todoLedger.apply(report.mutations);
+      
+      persistRedriveCharges(report.toRedrive);
       
       
       
@@ -2355,26 +2465,6 @@ export function createMultitask(
       }
 
       if (changed) notifyRosterChanged(sessionId);
-
-      
-      
-      
-      for (const todo of report.toRedrive) {
-        const current = todo.workerId !== null ? workers.get(todo.workerId) : undefined;
-        const record = current?.todoId === todo.id ? current :
-          todo.workerId !== null ? [...(priorWorkerRuns.get(todo.workerId)?.values() ?? [])].find((run) => run.todoId === todo.id) : undefined;
-        if (record === undefined) continue;
-        record.redriveAttempts = todo.redriveAttempts;
-        if (durability !== undefined && record === current) {
-          durabilityBestEffort(
-            `worker marker for ${record.workerId} could not be written`,
-            () =>
-              durability.writeWorkerMarker(
-                toDurableMarker(record, todoExternalOf(record.todoId)),
-              ),
-          );
-        }
-      }
 
       if (report.toRedrive.length > 0) {
         
@@ -2539,6 +2629,29 @@ export function createMultitask(
         
         
         if (marker.status !== "aborted") {
+          
+          
+          const attempts = marker.redriveAttempts ?? 0;
+          const max = options?.maxRedrives ?? MAX_DELIVERY_REDRIVES;
+          let delivered = false;
+          let lost = false;
+          if (marker.delivered === true) {
+            
+            delivered = true;
+          } else if (marker.delivered === undefined) {
+            
+            
+            
+            
+            
+            delivered = true;
+          } else if (attempts >= max) {
+            
+            
+            lost = true;
+          }
+          
+          
           restoreLedgerLink({
             workerId: marker.workerId,
             sessionId: marker.parentSessionId,
@@ -2548,7 +2661,9 @@ export function createMultitask(
             status: "in_progress",
             
             
-            redriveAttempts: marker.redriveAttempts ?? 0,
+            redriveAttempts: attempts,
+            ...(delivered ? { delivered: true } : {}),
+            ...(lost ? { lost: true } : {}),
             
             
             ...(marker.external !== undefined

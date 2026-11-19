@@ -28,6 +28,9 @@ export interface DurableWorkerMarker {
   readonly redriveAttempts?: number;
   
 
+  readonly delivered?: boolean;
+  
+
 
 
 
@@ -383,9 +386,14 @@ export interface RebuildReport {
 
 
 
+
+
+
+
 export function toDurableMarker(
   record: WorkerRecord,
   external?: TodoExternalOrigin | null,
+  delivered = false,
 ): DurableWorkerMarker {
   return {
     workerId: record.workerId,
@@ -397,6 +405,7 @@ export function toDurableMarker(
     transcriptRef: record.transcriptRef,
     todoId: record.todoId,
     redriveAttempts: record.redriveAttempts,
+    delivered,
     ...(external ? { external } : {}),
     startedAtMs: record.startedAtMs,
     updatedAtMs: Date.now(),
