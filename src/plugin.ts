@@ -71,10 +71,6 @@ import {
 } from "./adapter/inbox-watcher.js";
 import { subagentLabelOf } from "./adapter/peer-label.js";
 import type { WorkerActivityEntry } from "./adapter/cordis-dsh-host.js";
-import {
-  registerRacoonsMount,
-  type RacoonsMountHandle,
-} from "./adapter/racoons-mount.js";
 import { scopeParentOf } from "@deepseek-ai/dsh-scope";
 import { registerListAgentsFence } from "./adapter/list-agents-fence.js";
 import { registerStockWorkerModelDefaultBridge, type StockWorkerToolDefinition } from "./adapter/stock-worker-model-default.js";
@@ -130,39 +126,6 @@ export const Config = z.object({
 
   inboxEnabled: z.boolean().default(false).volatile(),
   
-
-
-
-
-
-
-
-
-  racoonsEnabled: z.boolean().default(false).volatile(),
-  
-
-
-
-
-
-
-
-
-  racoonsRecordOnly: z.boolean().default(false).volatile(),
-  
-
-
-
-
-
-  racoonsStorageRoot: z.string().default("").volatile(),
-  
-
-
-
-
-  racoonsContextWindowTokens: z.number().min(0).default(0).volatile(),
-  
   inboxDir: z.string().default("").volatile(),
   
 
@@ -216,14 +179,6 @@ export interface PluginConfig {
 
 
   enabled: { get(): boolean };
-  
-  racoonsEnabled?: { get(): boolean | undefined };
-  
-  racoonsRecordOnly?: { get(): boolean | undefined };
-  
-  racoonsStorageRoot?: { get(): string | undefined };
-  
-  racoonsContextWindowTokens?: { get(): number | undefined };
   
   wakeCoalesceWindowMs?: { get(): number | undefined };
   
@@ -907,35 +862,6 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   const restoredWorkerIds = new Set<string>();
 
   
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  const racoonsEnabled = config.racoonsEnabled?.get() === true;
-  const racoonsEnforcement = config.racoonsRecordOnly?.get() === true
-    ? "record-only" as const
-    : "apply" as const;
-  const rawRacoonsRoot = config.racoonsStorageRoot?.get();
-  const racoonsStorageRoot =
-    typeof rawRacoonsRoot === "string" && rawRacoonsRoot.trim().length > 0
-      ? resolve(rawRacoonsRoot.trim())
-      : undefined;
-  const rawWindowTokens = config.racoonsContextWindowTokens?.get();
-  
-  
-  
-  const wholeWindowTokens =
-    typeof rawWindowTokens === "number" && Number.isFinite(rawWindowTokens)
-      ? Math.floor(rawWindowTokens)
-      : 0;
-  const racoonsContextWindowTokens = wholeWindowTokens >= 1 ? wholeWindowTokens : null;
-
-  
 
 
 
@@ -1123,13 +1049,6 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
 
 
 
-  let racoonsMount: RacoonsMountHandle | null = null;
-  
-
-
-
-
-
 
 
 
@@ -1192,19 +1111,6 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     
     
     
-    
-    workerLocalTools: (workerSessionId) => {
-      
-      
-      
-      
-      
-      
-      if (racoonsMount === null) return [];
-      const sessionId = typeof workerSessionId === "string" ? workerSessionId : "";
-      if (sessionId === "") return [];
-      return racoonsMount.recallToolDefs(sessionId);
-    },
     
     
     
@@ -1721,13 +1627,6 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
         !disposers.includes(listAgentsDispose)
       ) {
         disposers.push(listAgentsDispose);
-      }
-      
-      
-      
-      
-      if (racoonsMount !== null) {
-        disposers.push(racoonsMount.recallTools(scopedSurface, sessionId));
       }
     } catch (error) {
       
@@ -2344,35 +2243,6 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
         runIsolated("inbox watcher stop", () => inboxWatcher.stop());
       },
       "multitask-dispatcher: inbox watcher",
-    );
-  }
-
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  if (racoonsEnabled) {
-    ctx.effect(
-      () => {
-        const mount = registerRacoonsMount(ctx, {
-          enforcement: racoonsEnforcement,
-          ...(racoonsStorageRoot === undefined
-            ? {}
-            : { racoonsStorageRoot }),
-          contextWindowTokens: racoonsContextWindowTokens,
-        });
-        racoonsMount = mount;
-        return () => {
-          racoonsMount = null;
-          runIsolated("racoons mount dispose", () => mount.dispose());
-        };
-      },
-      "multitask-dispatcher: racoons",
     );
   }
 
