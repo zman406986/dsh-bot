@@ -97,8 +97,44 @@ export const ACTIVATION_COMMAND_CARD_TEXT =
   "Dispatcher active. Results arrive here; /dispatcher-steer to nudge.";
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export const ACTIVATION_COMMAND_CARD_NO_TURN_TEXT =
+  "Dispatcher active. No turn started; send a message to begin.";
+
+
 export const DISPATCHER_START_ALREADY_HERE =
   "The dispatcher is already active in this chat.";
+
+
+
+
+
+
+export const DISPATCHER_ALREADY_HERE_MESSAGE_SENT =
+  "Dispatcher already active. Your message opened a turn in this chat.";
+
+
+
+
+
+
+
+export const DISPATCHER_MESSAGE_NOT_SENT =
+  "The message did not send. Send it again as an ordinary chat message.";
 
 
 
@@ -141,19 +177,120 @@ function dispatcherStartMessage(rawInput: string | undefined): string {
 }
 
 
+
+
+
+
+
+
+
+
+
+
+function messageResultCopy(
+  outcome: ActivationOutcome,
+  agent: AgentLike,
+  message: string,
+): CommandResultLike {
+  if (!outcome.ok && outcome.reason !== "already-active-here") {
+    return activationResultCopy(outcome);
+  }
+  if (message.length === 0) {
+    return activationResultCopy(outcome);
+  }
+  if (!openUserTurn(agent, message)) {
+    
+    return { kind: "error", text: DISPATCHER_MESSAGE_NOT_SENT };
+  }
+  return activationResultCopy(outcome, { turnOpened: true });
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+function openUserTurn(agent: AgentLike, text: string): boolean {
+  try {
+    void Promise.resolve(agent.followup(userTurnMessage(text))).catch(
+      (error: unknown) => logFollowupFailure(error),
+    );
+    return true;
+  } catch (error) {
+    logFollowupFailure(error);
+    return false;
+  }
+}
+
+
+
+
+
+
+
+
+function logFollowupFailure(error: unknown): void {
+  try {
+    console.warn(
+      "[multitask-dispatcher] /dsh-bot could not open a turn for its " +
+        "message argument:",
+      error,
+    );
+  } catch {
+    
+  }
+}
+
+
+
+
+
+
+export interface ActivationCardFacts {
+  
+
+
+
+
+  readonly turnOpened: boolean;
+}
+
+
 export function activationResultCopy(
   outcome: ActivationOutcome,
+  facts?: ActivationCardFacts,
 ): CommandResultLike {
+  const turnOpened = facts?.turnOpened === true;
   if (outcome.ok) {
     
     
-    return { kind: "success", text: ACTIVATION_COMMAND_CARD_TEXT };
+    
+    return {
+      kind: "success",
+      text: turnOpened
+        ? ACTIVATION_COMMAND_CARD_TEXT
+        : ACTIVATION_COMMAND_CARD_NO_TURN_TEXT,
+    };
   }
   switch (outcome.reason) {
     case "not-top-level":
       return { kind: "error", text: DISPATCHER_START_NOT_TOP_LEVEL };
     case "already-active-here":
-      return { kind: "success", text: DISPATCHER_START_ALREADY_HERE };
+      return {
+        kind: "success",
+        text: turnOpened
+          ? DISPATCHER_ALREADY_HERE_MESSAGE_SENT
+          : DISPATCHER_START_ALREADY_HERE,
+      };
     case "unbound":
       
       
@@ -169,6 +306,7 @@ export function createDispatcherStartCommand(options: RegisterDispatcherStartCom
     
     
     
+    
     input: { hint: DISPATCHER_START_INPUT_HINT },
     handler(invocation) {
       const agent: AgentLike | undefined = invocation?.agent;
@@ -176,35 +314,21 @@ export function createDispatcherStartCommand(options: RegisterDispatcherStartCom
         
         return { kind: "error", text: DISPATCHER_START_UNRESOLVED };
       }
+      const message = dispatcherStartMessage(invocation.rawInput);
       const sessionId = String(agent.session.id);
       const current = options.activeSessionId();
       if (current !== null && current === sessionId) {
-        return { kind: "success", text: DISPATCHER_START_ALREADY_HERE };
+        
+        
+        
+        
+        return messageResultCopy(
+          { ok: false, reason: "already-active-here" },
+          agent,
+          message,
+        );
       }
-      const outcome = options.activate(agent);
-      
-      
-      
-      const message = dispatcherStartMessage(invocation.rawInput);
-      if (outcome.ok && message.length > 0) {
-        try {
-          
-          
-          
-          
-          
-          
-          void Promise.resolve(agent.followup(userTurnMessage(message))).catch(
-            () => {
-              
-            },
-          );
-        } catch {
-          
-          
-        }
-      }
-      return activationResultCopy(outcome);
+      return messageResultCopy(options.activate(agent), agent, message);
     },
   };
 }
