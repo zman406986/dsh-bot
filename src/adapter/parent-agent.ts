@@ -1249,6 +1249,7 @@ export function bindDispatcherLifecycle(
                 
                 
                 origins.get(agentSessionId) ?? "user",
+                agentSessionId,
               ),
             );
           }

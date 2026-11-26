@@ -40,6 +40,13 @@ import {
   type DispatcherOrigin,
   type PolicyLanguage,
 } from "./prompts.js";
+import {
+  ledgerRowSignature,
+  rememberReminderSignatures,
+  reminderSignaturesForSession,
+  sharedReminderDeltaStore,
+  type ReminderDeltaStore,
+} from "./reminder-delta.js";
 
 
 
@@ -66,6 +73,21 @@ export interface RePresentedNotice {
   readonly status: TerminalWorkerStatus;
   readonly report: string;
   readonly transcriptRef: string | null;
+  
+
+
+
+
+
+
+  readonly redriveAttempts?: number;
+  
+
+
+
+
+
+  readonly stub?: boolean;
 }
 
 
@@ -107,6 +129,111 @@ export function formatLedgerLine(todo: TodoItem): string {
 
 
 
+const LEDGER_SUMMARY_STATUS_ORDER = [
+  "pending",
+  "in_progress",
+  "completed",
+  "cancelled",
+  "lost",
+] as const;
+
+
+
+
+
+
+
+
+
+
+function renderReminderLedger(
+  todos: readonly TodoItem[],
+  language: PolicyLanguage,
+  sessionKey: string | undefined,
+  store: ReminderDeltaStore,
+): string[] {
+  if (sessionKey === undefined) {
+    return todos.length === 0
+      ? [`- ${EMPTY_LEDGER_LINE}`]
+      : todos.map(formatLedgerLine);
+  }
+
+  const previous = reminderSignaturesForSession(sessionKey, store);
+  if (previous === undefined) {
+    rememberReminderSignatures(todos, sessionKey, store);
+    return todos.length === 0
+      ? [`- ${EMPTY_LEDGER_LINE}`]
+      : todos.map(formatLedgerLine);
+  }
+
+  if (todos.length === 0) {
+    rememberReminderSignatures(todos, sessionKey, store);
+    return [`- ${EMPTY_LEDGER_LINE}`];
+  }
+
+  const changed: TodoItem[] = [];
+  const unchanged: TodoItem[] = [];
+  for (const todo of todos) {
+    if (previous.get(todo.id) === ledgerRowSignature(todo)) {
+      unchanged.push(todo);
+    } else {
+      changed.push(todo);
+    }
+  }
+  rememberReminderSignatures(todos, sessionKey, store);
+  return [
+    ...changed.map(formatLedgerLine),
+    ...renderUnchangedLedgerSummary(unchanged, language),
+  ];
+}
+
+
+function renderUnchangedLedgerSummary(
+  todos: readonly TodoItem[],
+  language: PolicyLanguage,
+): string[] {
+  const lines: string[] = [];
+  for (const status of LEDGER_SUMMARY_STATUS_ORDER) {
+    const entries = todos
+      .filter((todo) => todo.status === status)
+      .map(formatLedgerSummaryEntry);
+    if (entries.length === 0) continue;
+    lines.push(
+      language === "zh"
+        ? `- ${status}（未变）：${entries.join("、")}`
+        : `- ${status} (unchanged): ${entries.join(", ")}`,
+    );
+  }
+  return lines;
+}
+
+
+
+
+
+
+function formatLedgerSummaryEntry(todo: TodoItem): string {
+  if (todo.status === "lost") {
+    const reason = todo.dispositionReason ?? todo.disposition ?? "lost";
+    return `${todo.id} (${reason})`;
+  }
+  if (todo.disposition !== null && todo.disposition !== "delivered") {
+    return `${todo.id} (${todo.dispositionReason ?? todo.disposition})`;
+  }
+  return todo.id;
+}
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -135,13 +262,17 @@ export function assembleTurnReminder(
   peers?: PeerRosterSnapshot | null,
   language: PolicyLanguage = "en",
   origin: DispatcherOrigin = "user",
+  sessionKey?: string,
+  deltaStore: ReminderDeltaStore = sharedReminderDeltaStore,
 ): string {
   const headings =
     language === "zh" ? REMINDER_SECTION_HEADINGS_ZH : REMINDER_SECTION_HEADINGS;
-  const ledgerLines =
-    todos.length === 0
-      ? [`- ${EMPTY_LEDGER_LINE}`]
-      : todos.map(formatLedgerLine);
+  const ledgerLines = renderReminderLedger(
+    todos,
+    language,
+    sessionKey,
+    deltaStore,
+  );
   const sections: string[] = [
     headings[0],
     ...ledgerLines,
@@ -498,11 +629,35 @@ function appendRePresentedSection(
     sections.push(`### ${item.title} — ${item.status}`);
     sections.push(`${zh ? "待办" : "Todo"}: ${item.todoId}`);
     sections.push(`${zh ? "工作者" : "Worker"}: ${item.workerId}`);
+    
+    
     sections.push(
       item.transcriptRef !== null
         ? `${zh ? "记录" : "Transcript"}: ${item.transcriptRef}`
         : `${zh ? "记录" : "Transcript"}: ${zh ? "（无）" : "(none)"}`,
     );
+    const attempts = item.redriveAttempts;
+    const stub = item.stub === true || (attempts !== undefined && attempts >= 2);
+    if (stub) {
+      
+      
+      
+      
+      
+      
+      const retry = attempts === undefined
+        ? ""
+        : zh
+          ? `（第 ${attempts} 次重试）`
+          : ` (redrive attempt ${attempts})`;
+      sections.push("");
+      sections.push(
+        zh
+          ? `报告已在更早的唤醒中展示过，此处不再重复${retry}。`
+          : `The report was already shown in an earlier wake and is not repeated here${retry}.`,
+      );
+      continue;
+    }
     sections.push("");
     
     

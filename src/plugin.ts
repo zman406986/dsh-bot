@@ -1,5 +1,5 @@
 import z from "@deepseek-ai/schemastery";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -21,6 +21,7 @@ import {
   type RePresentedNotice,
   type WakeNotice,
 } from "./core/policy/assembler.js";
+import { clearReminderDeltaSession } from "./core/policy/reminder-delta.js";
 import type {
   DispatcherOrigin,
   PolicyLanguage,
@@ -558,6 +559,74 @@ export interface ComposeWakeTextOptions {
 
 
 
+export interface WakeIdentityInput {
+  readonly settledWorkers: readonly Pick<WakeNotice, "workerId" | "status">[];
+  readonly rePresented: readonly RePresentedNotice[];
+  readonly peerMessageIds?: readonly string[];
+  readonly externalJobIds?: readonly string[];
+}
+
+
+
+
+
+
+function reportFingerprint(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+
+
+
+
+
+
+
+export function composeWakeIdentity(input: WakeIdentityInput): string {
+  const settled = input.settledWorkers
+    .map((notice) => JSON.stringify([notice.workerId, notice.status]))
+    .sort();
+  const rePresented = input.rePresented
+    .map((item) =>
+      JSON.stringify([
+        item.todoId,
+        item.workerId,
+        item.status,
+        reportFingerprint(item.report),
+      ]),
+    )
+    .sort();
+  return JSON.stringify({
+    settled,
+    rePresented,
+    peerMessageIds: [...(input.peerMessageIds ?? [])].sort(),
+    externalJobIds: [...(input.externalJobIds ?? [])].sort(),
+  });
+}
+
+
+
+
+
+
+
+
+const lastWakeIdentityBySession = new Map<string, string>();
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -583,11 +652,19 @@ export function composeWakeText(
     drained.wake.source === "peer" &&
     (drained.wake.peerMessages ?? []).length > 0
   ) {
-    return assemblePeerWakeTurn(
-      drained.wake.peerMessages ?? [],
-      language,
-      origin,
+    const peerMessages = drained.wake.peerMessages ?? [];
+    
+    
+    
+    lastWakeIdentityBySession.set(
+      sessionId,
+      composeWakeIdentity({
+        settledWorkers: [],
+        rePresented: [],
+        peerMessageIds: peerMessages.map((notice) => notice.messageId),
+      }),
     );
+    return assemblePeerWakeTurn(peerMessages, language, origin);
   }
 
   const roster = multitask.listWorkers(sessionId);
@@ -628,6 +705,7 @@ export function composeWakeText(
         options?.restoredWorkerOf?.(todo.workerId) === true,
       ),
       transcriptRef,
+      redriveAttempts: todo.redriveAttempts,
     });
     seen.add(todo.workerId);
   }
@@ -648,13 +726,42 @@ export function composeWakeText(
     return null;
   }
 
+  
+  
+  
+  
+  
+  const identity = composeWakeIdentity({
+    settledWorkers: notices,
+    rePresented,
+    peerMessageIds: (drained.wake.peerMessages ?? []).map(
+      (notice) => notice.messageId,
+    ),
+    externalJobIds: externalJobs.map((job) => job.jobId),
+  });
+  const repeated = lastWakeIdentityBySession.get(sessionId) === identity;
+  
+  lastWakeIdentityBySession.set(sessionId, identity);
+  
+  
+  
+  const renderedRePresented: readonly RePresentedNotice[] = repeated
+    ? rePresented.map((item) => ({ ...item, stub: true }))
+    : rePresented;
+
   const reminder = assembleTurnReminder(
     multitask.listTodos(sessionId),
     null,
     language,
     origin,
+    sessionId,
   );
-  const wake = assembleWakeTurn(notices, language, origin, rePresented);
+  const wake = assembleWakeTurn(
+    notices,
+    language,
+    origin,
+    renderedRePresented,
+  );
   const inboxSection = assembleInboxJobsSection(
     externalJobs,
     options?.inboxSourceOf,
@@ -1831,6 +1938,10 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       onDeactivated: (sessionId) => {
         deactivateToolSurface(sessionId);
+        
+        
+        
+        clearReminderDeltaSession(sessionId);
         
         
         

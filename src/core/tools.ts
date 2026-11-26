@@ -1089,9 +1089,17 @@ export function createDispatcherTools(
 
 
 
+
+
 export function buildTurnReminderForSession(
   multitask: Multitask,
   sessionId: string,
 ): string {
-  return assembleTurnReminder(multitask.listTodos(sessionId));
+  return assembleTurnReminder(
+    multitask.listTodos(sessionId),
+    undefined,
+    "en",
+    "user",
+    sessionId,
+  );
 }
