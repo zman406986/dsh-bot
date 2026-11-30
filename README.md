@@ -54,7 +54,7 @@ The add hardlinks the checkout into the profile (`pnpm file:`). After you rebuil
 npm test
 ```
 
-This runs the offline suite. It needs no network and no model. `pretest` compiles the vendored libraries first. One test, `test/stock-worker-model-default.test.ts`, resolves the installed dsh host dynamically (a `DSH_HOST_DIR` environment override, then module resolution) and skips gracefully when no host is present; the rest of the suite stays offline.
+This runs the offline suite. It needs no network and no model; every test drives the shipped code through a public seam with a fake host, a fake clock, or a spy. `pretest` compiles the vendored libraries first. The suite is deliberately small — see AGENTS.md "Test policy" for what earns a test and the hard limit on the total.
 
 The offline suite is the default lane. A second harness, `npm run e2e`, drives a real local dsh process against a scripted model. It needs a dsh install, so it is optional.
 
