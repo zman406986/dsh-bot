@@ -1,22 +1,9 @@
 {
   // `typecheck:test` includes every test file (plus the client build script
-  // under `scripts/`) except the six below. Those six are the remaining
-  // pre-existing TEST-SIDE error files from the old 33-entry blanket list;
-  // re-probed on 2026-11-07, every one still has errors when included, so this
-  // is the smallest exclusion set that keeps them out. Delete an entry only
-  // after its errors are fixed (in the test file, never in src/):
-  //
-  //   test/adapter-dispatcher-tools.test.ts  mock AdapterContext lacks `on`; optional tools
-  //   test/client-face-scaffold.test.ts      `Function` vs `() => void`, unknown spreads/casts
-  //   test/client-session-kind.test.ts       no @types/jsdom; React prop typing
-  //   test/client-settings-card.test.ts      config-form mock misses `mutate`; Function
-  //   test/client-toolviews.test.ts          same client-mock class
-  //   test/composition-polish.test.ts        mock CordisContext vs exactOptionalPropertyTypes
-  //
-  // Why the gate can still be red: every OTHER test file is now included, so
-  // errors caused by in-flight src/ edits (the wake-bus callback and
-  // ClientSessions signatures, for example) surface instead of hiding behind
-  // this list. Do not re-add those files here; fix the test or the source.
+  // under `scripts/`); no test file is excluded. A test with a type error
+  // turns the gate red on purpose: fix the test, or delete it when the
+  // product behavior is correct (see AGENTS.md "Test policy"). Never fix a
+  // test error in src/.
   //
   // `scripts/**/*.ts` is included deliberately: `npm run typecheck` never
   // covered the client build script, so include it here (this config already
@@ -32,13 +19,5 @@
     "rootDir": "."
   },
   "include": ["src/**/*.ts", "src/**/*.tsx", "test/**/*.ts", "scripts/**/*.ts"],
-  "exclude": [
-    "src/client",
-    "test/adapter-dispatcher-tools.test.ts",
-    "test/client-face-scaffold.test.ts",
-    "test/client-session-kind.test.ts",
-    "test/client-settings-card.test.ts",
-    "test/client-toolviews.test.ts",
-    "test/composition-polish.test.ts"
-  ]
+  "exclude": ["src/client"]
 }
