@@ -326,7 +326,6 @@ function routeListFieldSpec(field: string, labelKey: string, hintKey: string): S
 
 
 
-
 export const SETTINGS_CARD_FIELDS: readonly SettingsCardFieldSpec[] = [
   booleanFieldSpec(
     "enabled",
@@ -342,26 +341,6 @@ export const SETTINGS_CARD_FIELDS: readonly SettingsCardFieldSpec[] = [
     "inboxEnabled",
     "settings.card.field.inboxEnabled.label",
     "settings.card.field.inboxEnabled.hint",
-  ),
-  booleanFieldSpec(
-    "racoonsEnabled",
-    "settings.card.field.racoonsEnabled.label",
-    "settings.card.field.racoonsEnabled.hint",
-  ),
-  booleanFieldSpec(
-    "racoonsRecordOnly",
-    "settings.card.field.racoonsRecordOnly.label",
-    "settings.card.field.racoonsRecordOnly.hint",
-  ),
-  stringFieldSpec(
-    "racoonsStorageRoot",
-    "settings.card.field.racoonsStorageRoot.label",
-    "settings.card.field.racoonsStorageRoot.hint",
-  ),
-  numberFieldSpec(
-    "racoonsContextWindowTokens",
-    "settings.card.field.racoonsContextWindowTokens.label",
-    "settings.card.field.racoonsContextWindowTokens.hint",
   ),
   stringFieldSpec(
     "inboxDir",
