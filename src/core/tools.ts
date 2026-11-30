@@ -40,6 +40,14 @@ import {
 } from "./model-choice-action.js";
 import type { ModelChoiceUpdatedBy } from "./model-choice.js";
 import {
+  modelRouteGateActive,
+  resolveModelRoute,
+  type ModelRouteGateSettings,
+  type ModelRouteRole,
+  valueNotAllowedMessage,
+} from "./model-route-gate.js";
+import { parseRouteToken } from "./model-choice-routes.js";
+import {
   formatDeliverResultRecorded,
   formatDeliverResultUnknownTarget,
   formatMessageAgentRateLimited,
@@ -231,6 +239,14 @@ export interface DispatcherToolDeps {
    * consults the fail-closed initial mirror.
    */
   readonly modelChoiceReady?: () => Promise<void>;
+  /**
+   * ADR-0039: the plugin's model-route settings, read live. With a NON-EMPTY
+   * allowed list the settings decide an explicit `model`/`worker_model` here:
+   * a route on the list passes whatever the command lock says, one off it is
+   * refused with the plain settings message. With an empty list (or no seam)
+   * the command-lock gate below decides exactly as before.
+   */
+  readonly modelRouteGate?: () => ModelRouteGateSettings | undefined;
   /**
    * Ticket 116: injectable clock for the message_agent rate budget (tests).
    * Default `Date.now`. The other tools' timestamps are unaffected.
@@ -1196,7 +1212,35 @@ export function createDispatcherTools(
           value !== null &&
           !(typeof value === "string" && value.trim() === ""),
       );
-      if (explicitChoice) {
+      // ADR-0039: with a NON-EMPTY allowed list the settings own the explicit
+      // routes — one on the list passes whatever the command lock says, one
+      // off it (or not a provider/model pair at all) is refused HERE, before
+      // any session exists, with the plain settings message. With an empty
+      // list the command-lock gate below decides exactly as before.
+      const routeSettings = deps.modelRouteGate?.();
+      const settingsOwnRoutes =
+        routeSettings !== undefined && modelRouteGateActive(routeSettings);
+      if (explicitChoice && settingsOwnRoutes) {
+        const allowed = routeSettings.allowedRoutes;
+        const named: ReadonlyArray<readonly [ModelRouteRole, unknown]> = [
+          ["leader", args.model],
+          ["worker", args.worker_model],
+        ];
+        for (const [role, value] of named) {
+          if (
+            value === undefined ||
+            value === null ||
+            (typeof value === "string" && value.trim() === "")
+          ) {
+            continue;
+          }
+          const token = typeof value === "string" ? value.trim() : String(value);
+          const route = parseRouteToken(token);
+          if (route instanceof Error) throw new Error(valueNotAllowedMessage(token, allowed));
+          const decision = resolveModelRoute(routeSettings, role, route);
+          if (decision.kind === "rejected") throw new Error(decision.message);
+        }
+      } else if (explicitChoice) {
         try {
           await deps.modelChoiceReady?.();
         } catch {

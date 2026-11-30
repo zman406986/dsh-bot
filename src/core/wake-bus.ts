@@ -49,6 +49,10 @@ export interface ExternalJobNotice {
   readonly jobId: string;
   readonly promptText: string;
   readonly jobDir: string;
+  /** Arrival stamp for the wake label (replay provenance); optional. */
+  readonly enqueuedAtMs?: number;
+  /** Origin label for the wake (usually the job directory); optional. */
+  readonly origin?: string;
 }
 
 /**
@@ -814,6 +818,42 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
     state.pendingOwner = "peer";
   }
 
+  /**
+   * Replace any queued notice for one workerId with the latest one, in
+   * place (pending list, or the ready wake's settled list when it is a
+   * joinable background batch — peer/user wakes are never touched).
+   * Returns where the replacement landed, or null when nothing queued.
+   * Shared by enqueueWorkerSettled: latest state wins per child id.
+   */
+  function replaceQueuedSettled(
+    state: SessionWakeState,
+    notice: SettledWorkerNotice,
+  ): "pending" | "ready" | null {
+    const queued = state.pending.findIndex(
+      (n) => n.workerId === notice.workerId,
+    );
+    if (queued !== -1) {
+      state.pending[queued] = notice;
+      return "pending";
+    }
+    const ready = state.ready;
+    if (ready !== null && canJoinBackground(ready.source)) {
+      const existing = ready.settledWorkers.findIndex(
+        (n) => n.workerId === notice.workerId,
+      );
+      if (existing !== -1) {
+        state.ready = {
+          ...ready,
+          settledWorkers: ready.settledWorkers.map((n, index) =>
+            index === existing ? notice : n,
+          ),
+        };
+        return "ready";
+      }
+    }
+    return null;
+  }
+
   return {
     enqueueWorkerSettled(input: EnqueueSettledInput): void {
       const state = ensure(input.parentSessionId);
@@ -823,6 +863,14 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
         title: input.title,
         resultText: input.resultText,
       };
+      // Latest state wins per child id: a re-settled worker replaces its
+      // queued notice in place, never batching a second one.
+      const replaced = replaceQueuedSettled(state, notice);
+      if (replaced === "pending") return;
+      if (replaced === "ready") {
+        retryFailedDelivery(input.parentSessionId, state);
+        return;
+      }
       // Join the batch already waiting for the next turn — one wake, not several.
       // Never join a peer wake (design-14: no mix). A pending redrive turn is
       // joinable: it exists only to surface undelivered work (ticket 58).
@@ -900,8 +948,18 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
             state,
             state.ready?.messageOrigin,
           );
+        } else if (state.ready.source === "peer") {
+          // Join the undelivered ready peer wake: the host was already told
+          // about it (or owes it via the deliveryFailed re-notify at turn
+          // end), so every queued notice rides that same turn instead of
+          // becoming one turn per notice. Priority/user and settled ranks
+          // are unchanged — this is the non-priority, non-settled case only.
+          state.ready = {
+            ...state.ready,
+            peerMessages: [...(state.ready.peerMessages ?? []), notice],
+          };
         } else {
-          // Separate turns: do not join a settled/peer ready wake.
+          // Separate turns: do not join a settled/background ready wake.
           state.normalPeers.push(notice);
         }
         return;

@@ -47,6 +47,8 @@ import type {
   SettingsPathOpLike,
 } from "./context.js";
 import { LOCALE_NAMESPACE } from "./overlay.js";
+import { formatRoute, formatRouteList, parseRouteToken } from "../core/model-choice-routes.js";
+import { normalizeAllowedRoutes, usableModelRoute } from "../core/model-route-gate.js";
 
 /**
  * The shipped keyed slot for one plugin row's configuration page. dsh-owned;
@@ -97,6 +99,13 @@ export const SETTINGS_CARD_FAILED_KEY = "settings.card.failed";
 export const SETTINGS_CARD_OVERRIDDEN_KEY = "settings.card.overridden";
 export const SETTINGS_CARD_RESET_KEY = "settings.card.reset";
 export const SETTINGS_CARD_INVALID_KEY = "settings.card.invalid";
+/** ADR-0039: the route pickers' own copy (dropdowns when the catalog is reachable). */
+export const SETTINGS_CARD_ROUTE_NONE_KEY = "settings.card.route.none";
+export const SETTINGS_CARD_ROUTE_PROVIDER_KEY = "settings.card.route.provider";
+export const SETTINGS_CARD_ROUTE_MODEL_KEY = "settings.card.route.model";
+export const SETTINGS_CARD_ROUTE_ADD_KEY = "settings.card.route.add";
+export const SETTINGS_CARD_ROUTE_REMOVE_KEY = "settings.card.route.remove";
+export const SETTINGS_CARD_ROUTE_EMPTY_KEY = "settings.card.route.empty";
 
 /** One write a staged draft plans. An empty draft stages a clear. */
 export type SettingsCardWrite =
@@ -112,12 +121,23 @@ export type SettingsCardWrite =
 export interface SettingsCardFieldSpec {
   /** Field name inside the namespace section. */
   readonly field: string;
-  /** Which control the card renders for this field. */
-  readonly kind: "boolean" | "number" | "string";
+  /**
+   * Which control the card renders for this field. The two route halves
+   * (ADR-0039: provider and model of a default worker/leader route) are plain
+   * string fields drawn as catalog-backed dropdowns; the route list is the
+   * allowed-routes array, drawn as a list editor. When the catalog is
+   * unreachable every route kind degrades to its free-text input.
+   */
+  readonly kind: "boolean" | "number" | "string" | "route-provider" | "route-model" | "route-list";
   /** Locale key of the visible label. */
   readonly labelKey: string;
   /** Locale key of the one-line explanation under the control. */
   readonly hintKey: string;
+  /**
+   * For a route-model field: the sibling route-provider field whose draft
+   * filters this dropdown's models. Absent for every other kind.
+   */
+  readonly pairField?: string;
   /** Render a stored value as draft text; "" when the section carries none. */
   format(value: unknown): string;
   /** The write this draft stages, or undefined when it is not accepted. */
@@ -224,18 +244,88 @@ function stringFieldSpec(
 }
 
 /**
+ * ADR-0039: one half of a default route — a plain string field (same draft
+ * codec as a string) that the card draws as a catalog-backed dropdown. The
+ * empty draft clears the half, which unsets the default as a whole.
+ */
+function routeHalfSpec(
+  field: string,
+  half: "provider" | "model",
+  labelKey: string,
+  hintKey: string,
+  pairField?: string,
+): SettingsCardFieldSpec {
+  return {
+    field,
+    kind: half === "provider" ? "route-provider" : "route-model",
+    labelKey,
+    hintKey,
+    ...(pairField === undefined ? {} : { pairField }),
+    format: formatString,
+    parse: (text) => parseString(field, text),
+  };
+}
+
+/**
+ * Stored allowed list -> draft text: comma+space separated provider/model
+ * tokens, the same vocabulary the model_choice command reads. Unreadable
+ * entries are dropped, never rendered as garbage.
+ */
+function formatRouteListDraft(value: unknown): string {
+  const routes = normalizeAllowedRoutes(value);
+  return routes.length === 0 ? "" : formatRouteList(routes);
+}
+
+/**
+ * Draft text -> allowed-list write. The empty draft clears the field (the
+ * schema default is an empty list, i.e. the gate off); otherwise every token
+ * must be a provider/model pair — one bad token blocks the save rather than
+ * being dropped — and duplicates are removed.
+ */
+function parseRouteListDraft(field: string, text: string): SettingsCardWrite | undefined {
+  const trimmed = text.trim();
+  if (trimmed === "") return { kind: "clear", field };
+  const routes: { provider: string; model: string }[] = [];
+  for (const token of trimmed.split(/[\s,]+/).filter((piece) => piece !== "")) {
+    const parsed = parseRouteToken(token);
+    if (parsed instanceof Error) return undefined;
+    if (routes.some((route) => route.provider === parsed.provider && route.model === parsed.model)) {
+      continue;
+    }
+    routes.push(parsed);
+  }
+  return routes.length === 0 ? undefined : { kind: "set", field, value: routes };
+}
+
+/** The allowed-routes list field spec (ADR-0039). */
+function routeListFieldSpec(field: string, labelKey: string, hintKey: string): SettingsCardFieldSpec {
+  return {
+    field,
+    kind: "route-list",
+    labelKey,
+    hintKey,
+    format: formatRouteListDraft,
+    parse: (text) => parseRouteListDraft(field, text),
+  };
+}
+
+/**
  * The schema fields this card edits — EXACTLY the fields of the host half's
  * `Config` (`src/plugin.ts`: `enabled`,
  * `wakeCoalesceWindowMs`, `inboxEnabled`, `racoonsEnabled`,
  * `racoonsRecordOnly`, `racoonsStorageRoot`, `racoonsContextWindowTokens`,
  * `inboxDir`, `inboxRescanIntervalMs`, `microcompactEnabled`), in schema
- * order. The pair
+ * order, followed by the ADR-0039 model-route settings (`workerDefaultProvider`,
+ * `workerDefaultModel`, `leaderDefaultProvider`, `leaderDefaultModel`,
+ * `allowedRoutes`). The pair
  * is pinned offline against `Config.dict`, so a field added to the schema
  * without a control fails the suite instead of silently rendering an editable
  * card that hides part of the namespace.
  *
  * The `enabled` hint phrases the flag as the SETTING (ADR-0005): a saved change
- * lands in NEW chats, never as a live toggle of the running session.
+ * lands in NEW chats, never as a live toggle of the running session. The
+ * model-route settings are the exception the ADR names: they are re-read on
+ * every spawn, so a saved change reaches running dispatchers too.
  */
 export const SETTINGS_CARD_FIELDS: readonly SettingsCardFieldSpec[] = [
   booleanFieldSpec(
@@ -288,6 +378,40 @@ export const SETTINGS_CARD_FIELDS: readonly SettingsCardFieldSpec[] = [
     "settings.card.field.microcompactEnabled.label",
     "settings.card.field.microcompactEnabled.hint",
   ),
+  // ADR-0039: the model-route settings, in schema order. Each default is a
+  // provider/model pair split over two flat fields; the model dropdown is
+  // filtered by its pair's chosen provider.
+  routeHalfSpec(
+    "workerDefaultProvider",
+    "provider",
+    "settings.card.field.workerDefaultProvider.label",
+    "settings.card.field.workerDefaultProvider.hint",
+  ),
+  routeHalfSpec(
+    "workerDefaultModel",
+    "model",
+    "settings.card.field.workerDefaultModel.label",
+    "settings.card.field.workerDefaultModel.hint",
+    "workerDefaultProvider",
+  ),
+  routeHalfSpec(
+    "leaderDefaultProvider",
+    "provider",
+    "settings.card.field.leaderDefaultProvider.label",
+    "settings.card.field.leaderDefaultProvider.hint",
+  ),
+  routeHalfSpec(
+    "leaderDefaultModel",
+    "model",
+    "settings.card.field.leaderDefaultModel.label",
+    "settings.card.field.leaderDefaultModel.hint",
+    "leaderDefaultProvider",
+  ),
+  routeListFieldSpec(
+    "allowedRoutes",
+    "settings.card.field.allowedRoutes.label",
+    "settings.card.field.allowedRoutes.hint",
+  ),
 ];
 
 /**
@@ -312,9 +436,11 @@ export interface SettingsCardSnapshotInput {
 /** One field as the card's control renders it. */
 export interface SettingsCardFieldBox {
   readonly field: string;
-  readonly kind: "boolean" | "number" | "string";
+  readonly kind: SettingsCardFieldSpec["kind"];
   readonly labelKey: string;
   readonly hintKey: string;
+  /** For a route-model box: the sibling provider field whose draft filters it. */
+  readonly pairField?: string;
   /** Draft text the control renders. */
   readonly text: string;
   /**
@@ -406,6 +532,7 @@ export function describeSettingsCard(
       kind: spec.kind,
       labelKey: spec.labelKey,
       hintKey: spec.hintKey,
+      ...(spec.pairField === undefined ? {} : { pairField: spec.pairField }),
       text,
       checked: typeof preview === "boolean" ? preview : null,
       overridden: carries(snapshot.user, spec.field),
@@ -578,6 +705,25 @@ function isFreshReadBack(
   return identityFresh && revisionFresh;
 }
 
+/**
+ * Whether a landed section value IS the written value. Primitives compare by
+ * identity; the allowed-routes list compares as a normalized route list (the
+ * Host may hand the entries back in another key order or with the same routes
+ * spelled differently), so a saved list is never misread as not landed.
+ */
+function sameWrittenValue(landed: unknown, written: unknown): boolean {
+  if (landed === written) return true;
+  if (Array.isArray(landed) && Array.isArray(written)) {
+    const allRoutes = [...landed, ...written].every((entry) => usableModelRoute(entry) !== undefined);
+    if (!allRoutes) return JSON.stringify(landed) === JSON.stringify(written);
+    return (
+      formatRouteList(normalizeAllowedRoutes(landed)) ===
+      formatRouteList(normalizeAllowedRoutes(written))
+    );
+  }
+  return false;
+}
+
 /** Whether an accepted write set is absent from the document `landed` read. */
 function writeSetMissing(
   landed: ConfigFormSnapshotLike | undefined,
@@ -586,7 +732,7 @@ function writeSetMissing(
   const section = asRecord(landed?.value);
   return writes.some((write) => {
     if (write.kind === "set") {
-      return section === null ? false : section[write.field] !== write.value;
+      return section === null ? false : !sameWrittenValue(section[write.field], write.value);
     }
     return carries(landed?.user, write.field);
   });

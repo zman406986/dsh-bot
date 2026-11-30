@@ -317,6 +317,32 @@ export const localeDictionary: LocaleDictionary = {
       "Microcompact old tool results",
     "settings.card.field.microcompactEnabled.hint":
       "When on, older tool output is emptied once a chat fills past a fixed share of the model window, keeping the newest few. This rewrites history, so the provider's prompt cache restarts from the oldest cleared entry.",
+    // ADR-0039: the model-route settings. Unlike the fields above, these are
+    // re-read on every spawn, so the hints say plainly that a saved change
+    // reaches running dispatchers too — and that an empty allowed list means
+    // the plugin adds no restriction of its own.
+    "settings.card.field.workerDefaultProvider.label": "Default worker provider",
+    "settings.card.field.workerDefaultProvider.hint":
+      "Provider of the route new workers run on when the dispatcher names none. Takes effect on the next spawn, including in chats that already exist. Leave empty to inherit the dispatcher's route.",
+    "settings.card.field.workerDefaultModel.label": "Default worker model",
+    "settings.card.field.workerDefaultModel.hint":
+      "Model of the default worker route. Both halves must be set for the default to apply.",
+    "settings.card.field.leaderDefaultProvider.label": "Default team-leader provider",
+    "settings.card.field.leaderDefaultProvider.hint":
+      "Provider of the route a newly summoned team leader runs on when the spawn names none. Leave empty to inherit the current route.",
+    "settings.card.field.leaderDefaultModel.label": "Default team-leader model",
+    "settings.card.field.leaderDefaultModel.hint":
+      "Model of the default team-leader route. Both halves must be set for the default to apply.",
+    "settings.card.field.allowedRoutes.label": "Allowed model routes",
+    "settings.card.field.allowedRoutes.hint":
+      "Routes an explicit spawn may name, as provider/model. Empty: the plugin adds no restriction (the model_choice command decides as before). Non-empty: a route off the list is refused, defaults off the list are ignored, and the list is also written to DSH's stock subagent allowlist so new chats agree. Takes effect on the next spawn.",
+    // The route pickers' own copy (dropdowns when the catalog is reachable).
+    "settings.card.route.none": "(none — inherit)",
+    "settings.card.route.provider": "Provider",
+    "settings.card.route.model": "Model",
+    "settings.card.route.add": "Add route",
+    "settings.card.route.remove": "Remove",
+    "settings.card.route.empty": "No routes yet. The list is empty.",
     // Owner ruling 2026-11-05: racoons is an optional test feature, off by
     // default. The card's first racoons control is the switch; the three
     // tuning fields below only matter while it is on.
@@ -648,6 +674,31 @@ export const localeDictionary: LocaleDictionary = {
     "settings.card.field.microcompactEnabled.label": "微压缩旧工具结果",
     "settings.card.field.microcompactEnabled.hint":
       "开启后，当会话占用超过模型窗口的固定比例时，清空较早的工具输出，只保留最新的若干条。这会改写历史，因此从最早被清空的位置起，提供方的提示缓存会重新开始。",
+    // ADR-0039：模型路由设置。与上面的字段不同，这些设置在每次派生时重新读取，
+    // 因此提示语如实说明：保存后的更改对已有会话同样生效；允许列表为空时
+    // 插件自身不加任何限制。
+    "settings.card.field.workerDefaultProvider.label": "默认工作单元提供方",
+    "settings.card.field.workerDefaultProvider.hint":
+      "调度器未指定路由时，新工作单元所用路由的提供方。下一次派生即生效，包括已存在的会话。留空则继承调度器的路由。",
+    "settings.card.field.workerDefaultModel.label": "默认工作单元模型",
+    "settings.card.field.workerDefaultModel.hint":
+      "默认工作单元路由的模型。两半都填写后默认路由才会生效。",
+    "settings.card.field.leaderDefaultProvider.label": "默认团队负责人提供方",
+    "settings.card.field.leaderDefaultProvider.hint":
+      "召唤团队负责人而未指定路由时，其运行路由的提供方。留空则继承当前路由。",
+    "settings.card.field.leaderDefaultModel.label": "默认团队负责人模型",
+    "settings.card.field.leaderDefaultModel.hint":
+      "默认团队负责人路由的模型。两半都填写后默认路由才会生效。",
+    "settings.card.field.allowedRoutes.label": "允许的模型路由",
+    "settings.card.field.allowedRoutes.hint":
+      "显式派生可以指定的路由，格式为 提供方/模型。为空：插件不加限制（仍由 model_choice 命令决定，与之前一致）。非空：不在列表中的路由会被拒绝，不在列表中的默认路由会被忽略，并且该列表也会写入 DSH 自带的 subagent 允许列表，使新会话保持一致。下一次派生即生效。",
+    // 路由选择器自身的文案（目录可达时显示为下拉框）。
+    "settings.card.route.none": "（无 — 继承）",
+    "settings.card.route.provider": "提供方",
+    "settings.card.route.model": "模型",
+    "settings.card.route.add": "添加路由",
+    "settings.card.route.remove": "移除",
+    "settings.card.route.empty": "暂无路由。列表为空。",
     // Ticket 77（ADR-0020 切片 1）：外壳的界面文案。主 surface 的一行是
     // 诚实的骨架状态——会话表面随 ticket 80 接入，文案如实说明。命名与措辞
     // 均为自创（例外 B9：不逐字复制参考文本）。

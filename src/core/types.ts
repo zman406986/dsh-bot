@@ -273,7 +273,14 @@ export type SteerResult =
     }
   | {
       readonly ok: false;
-      readonly reason: "unknown-worker" | "not-running";
+      readonly reason:
+        | "unknown-worker"
+        | "not-running"
+        /**
+         * A dormant revive for this worker is already in flight; the host
+         * holds the first correction and no second wake was issued.
+         */
+        | "already-reviving";
       readonly detail: string;
     };
 

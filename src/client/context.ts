@@ -365,6 +365,15 @@ export interface ClientRemoteLike {
       attachments: readonly unknown[],
     ): Promise<unknown>;
   };
+  /**
+   * ADR-0039: the host's model catalog for the settings card's route pickers,
+   * behind the remote session service. Optional on purpose — the feed reads
+   * it lazily and the route fields degrade to free text when a host does not
+   * serve it.
+   */
+  session?: { modelCatalog?(): Promise<unknown> };
+  /** Host re-read triggers the catalog feed subscribes to; optional likewise. */
+  $on?(event: string, listener: () => void): () => void;
 }
 
 /**

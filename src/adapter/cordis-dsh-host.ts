@@ -22,6 +22,13 @@ import type {
 } from "../core/types.js";
 import type { RosterRecentResultSource } from "../core/roster-snapshot.js";
 import {
+  NO_MODEL_ROUTE_GATE,
+  resolveModelRoute,
+  usableModelRoute,
+  type ModelRouteGateSettings,
+  type ModelRouteRole,
+} from "../core/model-route-gate.js";
+import {
   normalizeWorkerErrorReport,
   normalizeWorkerReport as normalizeWorkerTextReport,
 } from "../worker/report.js";
@@ -290,7 +297,15 @@ export interface ActivationSpecLike {
     readonly agentOptions?: {
       readonly provider: string;
       readonly model: string;
+      /**
+       * ADR-0039: only the DIRECT stock-verb fallback sends an effort — the
+       * one the stock request named, exactly as the stock tool would have
+       * forwarded it. dsh-bot's own spawn options never carry one.
+       */
+      readonly reasoningEffort?: string;
     };
+    /** ADR-0039: the direct stock-verb fallback forwards the request's cwd. */
+    readonly cwd?: string;
   };
   /**
    * Cancellation before publication only. Once the activation is live, stop
@@ -539,6 +554,15 @@ export interface CordisDshHostOptions {
    */
   language?: PolicyLanguage;
   /**
+   * ADR-0039: the plugin's model-route settings, read LIVE. The host calls
+   * this on every spawn (never caches the answer), so a change in the settings
+   * card reaches dispatchers and workers that already exist — the property
+   * stock's own per-chat snapshot lacks. Omitted means no gate and no
+   * defaults: resolution is exactly what it was before (explicit -> stored
+   * default -> inherit).
+   */
+  modelRouteGate?: () => ModelRouteGateSettings;
+  /**
    * Compose the user-visible wake follow-up text for a background settle.
    * Return null to fall back to the short cue. The plugin supplies this so
    * drainWake + assembleWakeTurn land the notices in model context.
@@ -732,6 +756,19 @@ export interface CordisDshHost extends DshHost {
   currentRouteFor(sessionId: string): ModelRoute | undefined;
   /** Resolve this exact live leader's default after durable mark readiness. */
   workerModelDefaultFor(agent: AgentLike): Promise<ModelRoute | undefined>;
+  /**
+   * ADR-0039: the stock `subagent` verb's direct-spawn fallback. After the
+   * plugin's gate accepted a route and stock refused it with its frozen
+   * per-chat policy, spawn the worker through the same `startActivation`
+   * stock would have called, with the same request fields, and answer the
+   * stock result shape. `agent` must be the exact live dispatcher; the gate
+   * decides the route again inside (defense in depth).
+   */
+  spawnWorkerDirect(
+    agent: AgentLike,
+    args: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<{ kind: "activation"; subagentId: string }>;
   /**
    * Ticket 118 (ADR-0025 mitosis): spawn ANOTHER DISPATCHER from a bound
    * dispatcher session, returning the host-assigned child session id.
@@ -1821,6 +1858,42 @@ export function createCordisDshHost(
   const hostLanguage: PolicyLanguage = options?.language ?? "en";
   const resumeWakeCue = resumeWakeCueFor(hostLanguage);
   const settleWakeCue = wakeCueFor(hostLanguage);
+  /**
+   * ADR-0039: the plugin's model-route settings as they are NOW. Read on
+   * every call; the settings card's current values decide this spawn, not a
+   * copy taken at apply.
+   */
+  const modelRouteSettings = (): ModelRouteGateSettings =>
+    options?.modelRouteGate?.() ?? NO_MODEL_ROUTE_GATE;
+  /**
+   * Resolve one spawn's route through the settings gate: explicit (when
+   * allowed) -> stored default -> settings default -> inherit. A refused
+   * explicit route throws the gate's plain message — the caller is a tool
+   * execution, so the message reaches the model verbatim. The notices (a
+   * skipped default) are logged once here.
+   */
+  const resolveSpawnRoute = (
+    role: ModelRouteRole,
+    explicit: ModelRoute | undefined,
+    storedDefaults: readonly ModelRoute[] = [],
+  ): ModelRoute | undefined => {
+    const resolution = resolveModelRoute(modelRouteSettings(), role, explicit, storedDefaults);
+    if (resolution.kind === "rejected") throw new Error(resolution.message);
+    for (const notice of resolution.notices) console.warn(`[multitask-dispatcher] ${notice}`);
+    return resolution.kind === "route" ? resolution.route : undefined;
+  };
+  /**
+   * Refuse an explicit route the settings do not allow, and do nothing
+   * otherwise: for a value that is not a route decision of its own (a default
+   * this spawn binds for later workers) the gate still must not let a
+   * disallowed route in, but it never resolves anything here.
+   */
+  const refuseDisallowedRoute = (role: ModelRouteRole, route: unknown): void => {
+    const explicit = usableModelRoute(route);
+    if (explicit === undefined) return;
+    const resolution = resolveModelRoute(modelRouteSettings(), role, explicit);
+    if (resolution.kind === "rejected") throw new Error(resolution.message);
+  };
   const markers = options?.markers;
   const composeWakeText = options?.composeWakeText;
   const workerLocalTools = options?.workerLocalTools;
@@ -2413,10 +2486,11 @@ export function createCordisDshHost(
    *   resume MUST be paired with an explicit `followup`, which is what opens
    *   the turn (`:806-808`). Never "resume and hope".
    *
-   * The payload is the resume cue, NOT the peer text: the peer message itself
-   * is drained from our wake bus once the target is announced
-   * (`pendingWakeTurns` → `openWakeTurn` → `composeWakeText`), so it is never
-   * delivered twice and always carries its `agent-message` origin.
+   * The payload is the resume cue PLUS any wake text already ready for the
+   * target (B1b): the body is composed here and the parked entry is consumed,
+   * so the peer message lands inside the resume turn, is never delivered
+   * twice, and still carries its `agent-message` origin. A failed delivery
+   * re-parks the exact body for the activation hook.
    *
    * Graceful degradation: a host without the facade (only the web-app profile
    * mounts it) keeps the pre-ADR-0032 parent→child `subagents.sendMessage`
@@ -2464,6 +2538,26 @@ export function createCordisDshHost(
       return;
     }
     resumeRequested.add(sessionId);
+    // B1b: the resume turn is self-contained. If a wake is parked for this
+    // session (or the bus still holds a ready one), compose it HERE and ride
+    // it after the cue in the SAME followup, consuming the parked entry so no
+    // separate wake turn drips out on activation. A failed delivery re-parks
+    // the exact body, mirroring `openWakeTurn`'s failure rule.
+    const parked = pendingWakeTurns.get(sessionId);
+    let wakeBody = parked?.text ?? null;
+    if (wakeBody === null && composeWakeText !== undefined) {
+      try {
+        wakeBody = composeWakeText(sessionId);
+      } catch {
+        wakeBody = null;
+      }
+    }
+    if (wakeBody !== null) pendingWakeTurns.delete(sessionId);
+    const reParkBody = (): void => {
+      if (wakeBody !== null) parkWakeTurn(sessionId, parked?.origin, wakeBody);
+    };
+    const resumeBody =
+      wakeBody === null ? resumeWakeCue : `${resumeWakeCue}\n\n${wakeBody}`;
     void Promise.resolve()
       .then(async () => {
         let facadeRefused = false;
@@ -2499,12 +2593,13 @@ export function createCordisDshHost(
               // turn when the resumed session is announced.
               try {
                 const result = found.agent.followup(
-                  wakeUserMessage(resumeWakeCue),
+                  wakeUserMessage(resumeBody, parked?.origin),
                 );
                 // A live driver may return a rejected promise; the
                 // synchronous try/catch cannot see that, and an unhandled
                 // rejection is fatal in dsh.
                 await Promise.resolve(result).catch((error: unknown) => {
+                  reParkBody();
                   try {
                     console.warn(
                       `[multitask-dispatcher] dispatcher ${sessionId} was resumed but its followup failed; ` +
@@ -2567,7 +2662,7 @@ export function createCordisDshHost(
           await ctx.subagents.sendMessage(
             sender,
             sessionId,
-            textBlocks(resumeWakeCue),
+            textBlocks(resumeBody),
             { signal: new AbortController().signal },
           );
           return;
@@ -2609,7 +2704,9 @@ export function createCordisDshHost(
         }
       })
       .catch((error) => {
-        // Retry on the NEXT send: the resume never reached the host.
+        // Retry on the NEXT send: the resume never reached the host. The
+        // composed body is re-parked so the wake text is not lost with it.
+        reParkBody();
         resumeRequested.delete(sessionId);
         try {
           console.warn(
@@ -4048,6 +4145,71 @@ export function createCordisDshHost(
       return route === undefined ? undefined : { ...route };
     },
 
+    /**
+     * ADR-0039: spawn a worker DIRECTLY for the stock `subagent` verb, after
+     * the plugin's gate accepted the route and stock refused it with its
+     * frozen per-chat policy. This is the same `ctx.subagents.startActivation`
+     * the stock tool would have called, carrying the same request fields it
+     * would have sent (cwd, prompt, parent, the chosen route, the child's
+     * depth ceiling). The child id is NOT reserved: `agent/created` composes
+     * it exactly as it composes any stock-spawned worker.
+     *
+     * `agent` must be the exact live dispatcher. The gate decides the route
+     * again here (defense in depth): an explicit route is spawned only when
+     * the settings allow it. Answers the stock result shape so the caller can
+     * hand it back verbatim.
+     */
+    async spawnWorkerDirect(
+      agent: AgentLike,
+      args: Record<string, unknown>,
+      signal: AbortSignal,
+    ): Promise<{ kind: "activation"; subagentId: string }> {
+      const sessionId = String(agent.session.id);
+      if (parents.get(sessionId) !== agent || liveAgentOf(sessionId) !== agent) {
+        throw new Error("direct worker spawn requires the exact live dispatcher agent");
+      }
+      const prompt = typeof args["prompt"] === "string" ? args["prompt"] : "";
+      if (prompt.trim() === "") {
+        throw new Error(
+          "direct worker spawn: the subagent request carries no prompt, so nothing was spawned",
+        );
+      }
+      const explicit = usableModelRoute({ provider: args["provider"], model: args["model"] });
+      const route = resolveSpawnRoute("worker", explicit);
+      const cwd = typeof args["cwd"] === "string" ? args["cwd"] : undefined;
+      const reasoningEffort =
+        typeof args["reasoning_effort"] === "string" ? args["reasoning_effort"] : undefined;
+      const parentDelegationDepth = agent.session.header?.delegationDepth ?? 0;
+      const maxDepth = workerSpawnMaxDepth(
+        parentDelegationDepth,
+        workerAgentDef?.maxDepth ?? WORKER_MAX_DEPTH,
+      );
+      const request: ActivationSpecLike["request"] = {
+        ...(cwd === undefined ? {} : { cwd }),
+        prompt: textBlocks(prompt),
+        parent: agent,
+        ...(route === undefined
+          ? {}
+          : {
+              agentOptions: {
+                provider: route.provider,
+                model: route.model,
+                ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+              },
+            }),
+        maxDepth,
+      };
+      const description = typeof args["description"] === "string" ? args["description"] : "";
+      const activation = await ctx.subagents.startActivation({
+        provider: SPAWN_PROVIDER,
+        label: description === "" ? "worker" : description,
+        request,
+        signal,
+        delivery: "parent",
+      });
+      return { kind: "activation", subagentId: String(activation.childId) };
+    },
+
     get markers(): DurabilityPort | undefined {
       return markers;
     },
@@ -4463,7 +4625,16 @@ export function createCordisDshHost(
       const storedDefault = usableRoute(
         workerModelDefaults.get(opts.parentSessionId),
       );
-      const workerRoute = explicitWorker ?? storedDefault;
+      // ADR-0039: the settings gate decides, read live on every spawn —
+      // explicit (refused with a plain message when not allowed) -> the
+      // default this leader was given -> the settings worker default ->
+      // inherit. With an empty allowed list and no settings default this is
+      // exactly the two-step resolution described above.
+      const workerRoute = resolveSpawnRoute(
+        "worker",
+        explicitWorker,
+        storedDefault === undefined ? [] : [storedDefault],
+      );
       const request: ActivationSpecLike["request"] = {
         prompt: textBlocks(prompt),
         parent,
@@ -4782,16 +4953,25 @@ export function createCordisDshHost(
       // the chosen one. A malformed route is absent (one warning inside
       // `usableRoute`) and the inherited route stands.
       const explicitLeader = usableRoute(opts.model);
+      // ADR-0039: the settings gate decides, read live on every spawn. An
+      // explicit leader route is refused (plain message) when the allowed
+      // list excludes it; with none, the settings leader default applies; with
+      // neither, the inherited route stands exactly as before.
+      const leaderRoute = resolveSpawnRoute("leader", explicitLeader);
+      // The worker default this summon binds is an explicit choice in the
+      // call, so it must be on the allowed list too — refused here, BEFORE
+      // any leader session exists, never after.
+      refuseDisallowedRoute("worker", opts.workerModel);
       const leaderAgentOptions: AgentOptionsLike | undefined =
-        explicitLeader === undefined
+        leaderRoute === undefined
           ? agentOptions
           : agentOptions !== undefined &&
-              agentOptions.provider === explicitLeader.provider &&
-              agentOptions.model === explicitLeader.model
+              agentOptions.provider === leaderRoute.provider &&
+              agentOptions.model === leaderRoute.model
             ? agentOptions
             : {
-                provider: explicitLeader.provider,
-                model: explicitLeader.model,
+                provider: leaderRoute.provider,
+                model: leaderRoute.model,
               };
       // Ticket 118 chunk 3: the child id is still RESERVED here — identity is
       // what lets `agent/created` recognise the summoning session as ours

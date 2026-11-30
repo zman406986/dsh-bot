@@ -113,6 +113,10 @@ export interface EnqueueExternalJobInput {
   readonly promptText: string;
   /** Ledger title; defaults to a short inbox-flavored line. */
   readonly title?: string;
+  /** Arrival stamp carried to the wake for labeling (replay provenance). */
+  readonly enqueuedAtMs?: number;
+  /** Where the job came from, surfaced as the wake label's origin. */
+  readonly origin?: string;
 }
 
 /** Result of {@link Multitask.enqueueExternalJob} (ticket 113). */
@@ -320,7 +324,17 @@ export interface MultitaskOptions {
    * agent is gone with no recorded result: the wait reports `gone`.
    */
   readonly isAgentAlive?: (workerId: string) => boolean;
+  /** Injectable clock (test seams); defaults to `Date.now`. */
+  readonly now?: () => number;
 }
+
+/**
+ * How long a dormant cold-resume is considered "in flight" after its wake was
+ * issued. The host never reports a FAILED resume, and its own retry trigger is
+ * the NEXT send — so the mark must expire (a provider outage resume failing
+ * must not lock the worker out of a later revive until restart).
+ */
+export const DORMANT_WAKE_IN_FLIGHT_TTL_MS = 10 * 60_000;
 
 /**
  * Public multitask-core surface.
@@ -736,6 +750,16 @@ export function createMultitask(
    * correction again.
    */
   const steerSendInFlight = new Set<string>();
+  /**
+   * Worker ids with a dormant cold-resume (host `wakeDormantWorker`) in
+   * flight, stamped with the mark time. One revive covers every dormant steer
+   * that arrives before the host reports the activation back; the guard is
+   * cleared by `reclaimWorker` / `adoptSpawnedWorker`, when the wake
+   * rejects, or after `DORMANT_WAKE_IN_FLIGHT_TTL_MS` (the host retries a
+   * failed resume on the next send, so the mark must not outlive that).
+   */
+  const dormantWakeInFlight = new Map<string, number>();
+  const nowMs = options?.now ?? Date.now;
   /**
    * Ticket 195: worker ids where a step boundary arrived while a steer send
    * was in flight. That boundary is the only delivery opportunity a newer
@@ -2010,10 +2034,31 @@ export function createMultitask(
         if (durable !== undefined) {
           const wake = host.wakeDormantWorker;
           if (wake !== undefined) {
-            // Accepted either way: the mark is the whole permission. A wake
-            // that cannot be issued is the host's to log (it keeps the text
-            // parked for the next activation); it never becomes a refusal.
-            await wake.call(host, workerId, wrapParentCorrection(message));
+            // One revive in flight per worker (mirrors the dispatcher's
+            // `resumeRequested` guard): a second dormant steer while the
+            // cold resume is still pending is a no-op refusal — the host
+            // already holds the first text, and a second wake would stack
+            // another N stock completion notices onto the resumed turn.
+            // Cleared when the host reports the activation (`reclaimWorker`
+            // / `adoptSpawnedWorker`), or when the wake itself rejects.
+            const markedAt = dormantWakeInFlight.get(workerId);
+            if (
+              markedAt !== undefined &&
+              nowMs() - markedAt < DORMANT_WAKE_IN_FLIGHT_TTL_MS
+            ) {
+              return {
+                ok: false,
+                reason: "already-reviving",
+                detail: `a dormant revive for worker ${workerId} is already in flight; the correction rides it`,
+              };
+            }
+            dormantWakeInFlight.set(workerId, nowMs());
+            try {
+              await wake.call(host, workerId, wrapParentCorrection(message));
+            } catch (error) {
+              dormantWakeInFlight.delete(workerId);
+              throw error;
+            }
             return { ok: true, dormant: true };
           }
         }
@@ -2095,6 +2140,9 @@ export function createMultitask(
         // instead of turning that evidence into a stream-key hold.
         if (!workers.has(workerId)) {
           adoptedAwaitingMarker.set(workerId, parentSessionId);
+          // The activation is reported: a revive in flight for this id is
+          // done, and a further dormant steer may wake it again.
+          dormantWakeInFlight.delete(workerId);
         }
         return false;
       }
@@ -2121,6 +2169,8 @@ export function createMultitask(
         redriveAttempts: hold.redriveAttempts ?? 0,
         ...(hold.runId !== undefined ? { runId: hold.runId } : {}),
       });
+      // The activation is reported: a revive in flight for this id is done.
+      dormantWakeInFlight.delete(workerId);
       // The roster is back but the ledger is not: recreate the item the
       // marker links to, exactly like the terminal rebuild path. A worker
       // the hold reports as not-yet-started has a pending item; anything
@@ -2222,6 +2272,8 @@ export function createMultitask(
         history.set(previous.runId, previous);
       }
       workers.set(workerId, record);
+      // The activation is reported: a revive in flight for this id is done.
+      dormantWakeInFlight.delete(workerId);
       // The structural link a spawn establishes at registration (ADR-0007).
       todoLedger.linkWorker(todo.id, workerId, streamKey);
       // The same two durable rows `spawnWorker` writes, best-effort: a store
@@ -2331,6 +2383,8 @@ export function createMultitask(
           jobId: input.jobId,
           promptText: input.promptText,
           jobDir: input.jobDir,
+          ...(input.enqueuedAtMs !== undefined ? { enqueuedAtMs: input.enqueuedAtMs } : {}),
+          ...(input.origin !== undefined ? { origin: input.origin } : {}),
         },
       });
       notifyRosterChanged(input.sessionId);

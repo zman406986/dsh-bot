@@ -2,9 +2,26 @@
  * Per-dispatcher shadow for stock `subagent`. It supplies a stored worker route
  * as an ordinary stock selection request, so stock's Session allowlist,
  * preflight, Runtime authority and manager still decide whether a child starts.
+ *
+ * ADR-0039 adds two things on top. The plugin's model-route settings, when
+ * their allowed list is non-empty, decide here first: an explicit route off the
+ * list is refused with a plain message, one on the list goes to stock regardless
+ * of the command lock, and the settings worker default applies after the
+ * dispatcher's stored one. And when stock then refuses an accepted route with
+ * its frozen per-chat policy (the chat began before the route existed), the
+ * worker is spawned directly through `spawnDirect` and the result carries a
+ * one-line notice — the remedy the command unlock never had.
  */
 
 import { MODEL_CHOICE_UNLOCK_COMMANDS } from "../core/model-choice-action.js";
+import { parseRouteToken } from "../core/model-choice-routes.js";
+import {
+  modelRouteGateActive,
+  resolveModelRoute,
+  usableModelRoute,
+  type ModelRouteGateSettings,
+} from "../core/model-route-gate.js";
+import type { ModelRoute } from "../core/types.js";
 
 /**
  * Rejection for an explicit route while the profile-wide switch is locked.
@@ -61,6 +78,61 @@ export interface StockWorkerModelDefaultBridgeOptions {
    * gate so a cold process never reads the fail-closed initial mirror.
    */
   readonly modelChoiceReady?: () => Promise<void>;
+  /**
+   * ADR-0039: the plugin's model-route settings, read LIVE on every call.
+   * Absent, or an empty allowed list, keeps the command-lock flow exactly as
+   * it was. A NON-EMPTY allowed list makes the settings authoritative here:
+   * an explicit route must be on the list (and the command lock does not
+   * additionally refuse it), and the settings worker default applies after
+   * the dispatcher's stored one.
+   */
+  readonly modelRouteGate?: () => ModelRouteGateSettings | undefined;
+  /**
+   * ADR-0039: spawn the worker directly when stock refuses an accepted route
+   * with its frozen per-chat policy. Called with the request that was sent to
+   * stock (injected route included) and the tool execution; its answer is
+   * handed back as the tool result with a one-line bypass notice. Absent, the
+   * frozen rejection is translated as before and nothing is spawned.
+   */
+  readonly spawnDirect?: (
+    request: Record<string, unknown>,
+    exec: unknown,
+  ) => Promise<unknown>;
+  /**
+   * ADR-0039: whether the model_choice command's CURRENT policy allows a
+   * route — `all` allows every route, `subset` only its own routes, `locked`
+   * none. The frozen-policy bypass is licensed by the SETTINGS gate when their
+   * allowed list is non-empty, and otherwise by THIS alone: a stale chat must
+   * get the remedy, but never widen what the user's command allowlist
+   * excludes. Absent, no route is licensed and the frozen rejection is
+   * translated as before.
+   */
+  readonly commandRouteAllowed?: (route: ModelRoute) => boolean;
+}
+
+/** Result property carrying dsh-bot's one-line notice for the model. */
+export const STOCK_WORKER_NOTICE_KEY = "dshBotNotice";
+
+/** The notice for a frozen stock policy the plugin bypassed per its settings. */
+export function frozenPolicyBypassedNotice(route: string): string {
+  return (
+    `dsh-bot: this chat's frozen stock model policy refused route "${route}"; ` +
+    "the worker was spawned directly on it per the dsh-bot plugin settings."
+  );
+}
+
+/** Attach the notices to a plain-object result; any other result is returned as is. */
+function withNotice(result: unknown, notices: readonly string[]): unknown {
+  if (notices.length === 0) return result;
+  if (result === null || typeof result !== "object" || Array.isArray(result)) return result;
+  return { ...(result as Record<string, unknown>), [STOCK_WORKER_NOTICE_KEY]: notices.join("\n") };
+}
+
+/** The notice a tool result carries, when it carries one. */
+export function stockWorkerNotice(value: unknown): string | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  const notice = (value as Record<string, unknown>)[STOCK_WORKER_NOTICE_KEY];
+  return typeof notice === "string" ? notice : undefined;
 }
 
 /**
@@ -174,9 +246,22 @@ export function registerStockWorkerModelDefaultBridge(
             : undefined;
 
           /**
+           * ADR-0039: the settings gate, read live on this call. Active (a
+           * non-empty allowed list) it is authoritative for the whole flow and
+           * licenses the bypass below on its own; inactive, the command-lock
+           * flow decides as before and only the command's CURRENT allowlist
+           * licenses a bypass.
+           */
+          const settings = options.modelRouteGate?.();
+          const gateActive = settings !== undefined && modelRouteGateActive(settings);
+          /**
            * Single catch point for every call into the original stock tool.
-           * Stock reports a frozen-session route rejection in internal terms;
-           * translate that one failure and rethrow everything else untouched.
+           * Stock reports a frozen-session route rejection in internal terms.
+           * A route the plugin licensed — the settings gate, else the command's
+           * current allowlist — is then spawned directly (`spawnDirect`,
+           * ADR-0039) and the result carries a one-line notice; unlicensed, or
+           * without that seam, the one failure is translated and rethrown as
+           * before. Everything else is rethrown untouched.
            */
           const callStock = async (callArgs: unknown): Promise<unknown> => {
             try {
@@ -186,7 +271,19 @@ export function registerStockWorkerModelDefaultBridge(
               if (message === undefined || !message.includes(FROZEN_SESSION_ROUTE_MARKER)) throw error;
               const route = requestedRoute(request) ?? quotedRoute(message);
               if (route === undefined) throw error;
-              throw frozenSessionRouteError(route);
+              const parsed = parseRouteToken(route);
+              const licensed =
+                gateActive ||
+                (parsed instanceof Error === false &&
+                  options.commandRouteAllowed !== undefined &&
+                  options.commandRouteAllowed(parsed));
+              if (options.spawnDirect === undefined || !licensed) throw frozenSessionRouteError(route);
+              // The same request stock was sent, route included.
+              const sent = callArgs !== null && typeof callArgs === "object" && !Array.isArray(callArgs)
+                ? (callArgs as Record<string, unknown>)
+                : (request ?? {});
+              const spawned = await options.spawnDirect(sent, exec);
+              return withNotice(spawned, [frozenPolicyBypassedNotice(route)]);
             }
           };
 
@@ -204,6 +301,58 @@ export function registerStockWorkerModelDefaultBridge(
               throw new Error("stock subagent definition is no longer active for this dispatcher");
             }
           }
+
+          /**
+           * ADR-0039: the settings gate, read live. Active (a non-empty allowed
+           * list) it is authoritative: an explicit route off the list is refused
+           * with the plain settings message; one on the list goes to stock
+           * whatever the command lock says; with no explicit route the
+           * dispatcher's stored default, then the settings worker default,
+           * apply (each ignored with a notice when off the list), else inherit.
+           * Inactive, the command-lock flow below is exactly what it was.
+           */
+          if (settings !== undefined && gateActive) {
+            const explicit = usableModelRoute({ provider: request.provider, model: request.model });
+            if (explicit !== undefined) {
+              const decision = resolveModelRoute(settings, "worker", explicit);
+              if (decision.kind === "rejected") throw new Error(decision.message);
+              return callStock(args);
+            }
+            const stored = await getDefault(agent);
+            if (!active || current !== wrapper) {
+              throw new Error("stock subagent definition is no longer active for this dispatcher");
+            }
+            const decision = resolveModelRoute(
+              settings,
+              "worker",
+              undefined,
+              stored === undefined ? [] : [stored],
+            );
+            // Unreachable by construction (no explicit route was named), kept
+            // so the narrowing below reads the notices without a cast.
+            if (decision.kind === "rejected") throw new Error(decision.message);
+            if (decision.kind === "route") {
+              // Carry the stored effort only when the stored route is the one
+              // that won; an explicit caller reasoning_effort stays authoritative.
+              const fromStored =
+                stored !== undefined &&
+                stored.provider === decision.route.provider &&
+                stored.model === decision.route.model
+                  ? stored.reasoning_effort
+                  : undefined;
+              const routed: Record<string, unknown> = {
+                ...request,
+                provider: decision.route.provider,
+                model: decision.route.model,
+              };
+              if (routed.reasoning_effort === undefined && fromStored !== undefined) {
+                routed.reasoning_effort = fromStored;
+              }
+              return withNotice(await callStock(routed), decision.notices);
+            }
+            return withNotice(await callStock(args), decision.notices);
+          }
+
           if (!unlockedNow()) {
             // Locked means inherited only: never let stock create a child on an
             // explicitly chosen route, and never supply the stored default.
@@ -241,6 +390,30 @@ export function registerStockWorkerModelDefaultBridge(
           return callStock(forwarded);
         },
       };
+      /**
+       * ADR-0039: surface the notice the result carries. The stock render
+       * stays authoritative for the stock text; the notice is one more text
+       * block after it, so the model reads "started subagent X" and then the
+       * one line dsh-bot added. Only when the stock definition renders.
+       */
+      const sourceRender = source.render;
+      if (typeof sourceRender === "function") {
+        const stockRender = sourceRender as (args: unknown, value: unknown) => unknown;
+        wrapper = {
+          ...wrapper,
+          render(args: unknown, value: unknown): unknown {
+            const rendered = stockRender.call(source, args, value);
+            const notice = stockWorkerNotice(value);
+            if (notice === undefined) return rendered;
+            const blocks = Array.isArray(rendered)
+              ? rendered
+              : typeof rendered === "string"
+                ? [{ type: "text", text: rendered }]
+                : [];
+            return [...blocks, { type: "text", text: notice }];
+          },
+        };
+      }
       current = wrapper;
       capturedSource = source;
       disposeCurrent = tools.register(wrapper);

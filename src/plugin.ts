@@ -108,6 +108,13 @@ import {
   type SubagentModelSelectionSettingsSeam,
   type SubagentModelSelectionSnapshot,
 } from "./adapter/model-choice-settings.js";
+import { createModelRouteStockRowSync } from "./adapter/model-route-settings-sync.js";
+import { SETTINGS_NAMESPACE } from "./adapter/settings-section.js";
+import {
+  readModelRouteGateSettings,
+  routeAllowed,
+  type ModelRouteGateSettings,
+} from "./core/model-route-gate.js";
 import { clampActivity, emptyReportPlaceholder } from "./core/report-clamp.js";
 import {
   PEER_DIRECT_CONVERSATION_ID,
@@ -212,6 +219,24 @@ export const Config = z.object({
    * lands in the next session.
    */
   microcompactEnabled: z.boolean().default(false).volatile(),
+  /**
+   * Model-route settings (ADR-0039): the plugin's OWN choice of the default
+   * worker and team-leader routes plus the routes an explicit spawn may name,
+   * edited in the dsh-bot settings card. Unlike the fields above these are
+   * NOT read once at apply: the host re-reads them on every spawn, so a
+   * change reaches sessions that already exist. Flat keys on purpose (the
+   * card maps Config rows 1:1 to controls); a default is a provider/model
+   * pair split over two strings, and is unset when either half is blank.
+   * An empty allowed list means dsh-bot adds no route restriction of its own.
+   */
+  workerDefaultProvider: z.string().default("").volatile(),
+  workerDefaultModel: z.string().default("").volatile(),
+  leaderDefaultProvider: z.string().default("").volatile(),
+  leaderDefaultModel: z.string().default("").volatile(),
+  allowedRoutes: z
+    .array(z.object({ provider: z.string().default(""), model: z.string().default("") }))
+    .default([])
+    .volatile(),
 });
 
 export const name = "multitask-dispatcher";
@@ -264,6 +289,15 @@ export interface PluginConfig {
   inboxRescanIntervalMs?: { get(): number | undefined };
   /** Ticket 124: deterministic microcompact on dispatcher sessions. */
   microcompactEnabled?: { get(): boolean | undefined };
+  /**
+   * ADR-0039: model-route settings. Read LIVE on every spawn (never once at
+   * apply), so the values below are the ones the gate sees at spawn time.
+   */
+  workerDefaultProvider?: { get(): string | undefined };
+  workerDefaultModel?: { get(): string | undefined };
+  leaderDefaultProvider?: { get(): string | undefined };
+  leaderDefaultModel?: { get(): string | undefined };
+  allowedRoutes?: { get(): readonly { provider?: unknown; model?: unknown }[] | undefined };
 }
 
 /**
@@ -437,7 +471,13 @@ export function clampInboxJobPrompt(
 
 /** One fenced external job block plus the task-text characters it used. */
 function renderInboxJobBlock(
-  job: { readonly jobId: string; readonly promptText: string; readonly jobDir: string },
+  job: {
+    readonly jobId: string;
+    readonly promptText: string;
+    readonly jobDir: string;
+    readonly enqueuedAtMs?: number;
+    readonly origin?: string;
+  },
   source: InboxPromptSource,
   charBudget: number,
 ): { readonly block: string; readonly used: number } {
@@ -457,6 +497,15 @@ function renderInboxJobBlock(
   return {
     block: [
       `### Inbox job ${safeId}`,
+      // Peer-style provenance label, when the arrival stamp is known
+      // (boot replay stamps each job with its original claim time).
+      ...(job.enqueuedAtMs !== undefined
+        ? [
+            `- Received: ${new Date(job.enqueuedAtMs).toISOString()} · From: ${
+              job.origin ?? job.jobDir
+            }`,
+          ]
+        : []),
       INBOX_JOB_UNTRUSTED_NOTICE,
       INBOX_JOB_FENCE_OPEN,
       text,
@@ -476,6 +525,8 @@ export function assembleInboxJobsSection(
     readonly jobId: string;
     readonly promptText: string;
     readonly jobDir: string;
+    readonly enqueuedAtMs?: number;
+    readonly origin?: string;
   }[],
   sourceOf?: (jobId: string) => InboxPromptSource | null,
 ): string {
@@ -1001,6 +1052,48 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       NEUTRAL_SUBAGENT_MODEL_SELECTION_SETTINGS,
     );
 
+  // ADR-0039: the plugin's model-route settings, read LIVE. Every spawn (the
+  // host's spawnWorker/spawnDispatcher, the stock bridge, the spawn_dispatcher
+  // gate) calls this at spawn time, so a change in the settings card reaches
+  // dispatchers and workers that already exist — never a copy taken at apply.
+  const readModelRouteGate = (): ModelRouteGateSettings =>
+    readModelRouteGateSettings({
+      workerDefaultProvider: config.workerDefaultProvider?.get(),
+      workerDefaultModel: config.workerDefaultModel?.get(),
+      leaderDefaultProvider: config.leaderDefaultProvider?.get(),
+      leaderDefaultModel: config.leaderDefaultModel?.get(),
+      allowedRoutes: config.allowedRoutes?.get(),
+    });
+  /**
+   * ...and the stock-row mirror: a NON-EMPTY allowed list is written into
+   * DSH's stock model-selection row (enabled, exactly those routes) so a NEW
+   * chat's stock verb agrees; an empty list leaves the row untouched. It
+   * compares the row first (idempotent), serializes its calls, and retries on
+   * the next call after a failed write. It runs at startup, when the settings
+   * document for our namespace changes, and lazily before every spawn.
+   */
+  const modelRouteStockRowSync = createModelRouteStockRowSync({
+    readRow: () => {
+      const snapshot = inspectModelChoiceSettings();
+      return snapshot.status === "valid" ? snapshot.payload.allowedModels : undefined;
+    },
+    writeRow: writeModelChoiceSettings,
+    logWarning,
+  });
+  const syncModelRouteStockRow = (): void => {
+    void modelRouteStockRowSync.sync(readModelRouteGate());
+  };
+  /** The live gate every spawn reads: the settings now, after a lazy row sync. */
+  const liveModelRouteGate = (): ModelRouteGateSettings => {
+    syncModelRouteStockRow();
+    return readModelRouteGate();
+  };
+  /** Re-mirror when OUR namespace's document changes (installed in the sync effect). */
+  const onSettingsDocumentUpdated = (namespace: unknown): void => {
+    if (namespace === SETTINGS_NAMESPACE) syncModelRouteStockRow();
+  };
+  void modelChoice.whenReady().then(syncModelRouteStockRow, () => undefined);
+
   const modelChoiceActionDeps: ModelChoiceActionDeps = {
     accessor: modelChoice,
     listRoutes: listModelChoiceRoutes,
@@ -1349,6 +1442,8 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     // dispatcher policy (resolved lazily — see `workerAgentDef` above).
     workerAgentDef,
     language,
+    // ADR-0039: the settings gate, read live on every spawn by the host.
+    modelRouteGate: liveModelRouteGate,
     composeWakeText: (sessionId) => {
       if (multitaskRef === null) return null;
       // Ticket 110: `host` is read under the deferred-closure rule — the
@@ -1790,6 +1885,9 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       // the stock bridge waits for, so an explicit model is never judged
       // against the fail-closed initial mirror.
       modelChoiceReady: () => modelChoice.whenReady(),
+      // ADR-0039: the settings gate, read live — with a non-empty allowed
+      // list it decides an explicit model/worker_model before the command lock.
+      modelRouteGate: liveModelRouteGate,
       // Ticket 153: the tool descriptions follow the same language (settled
       // on the first activation, before this call).
       language,
@@ -1889,6 +1987,26 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
           // locked profile never hands a stock worker a model choice.
           isModelChoiceUnlocked: () => modelChoice.isUnlocked(),
           modelChoiceReady: () => modelChoice.whenReady(),
+          // ADR-0039: the settings gate (read live) and the direct spawn a
+          // frozen stock policy falls back to — the host's own startActivation
+          // with the same request, so the child is composed like any stock
+          // worker and the model reads a one-line bypass notice.
+          modelRouteGate: liveModelRouteGate,
+          // With the settings gate off, the command's CURRENT allowlist alone
+          // licenses a bypass of a stale chat's frozen copy: `all` allows
+          // every route, `subset` only its routes, `locked` none — so the
+          // remedy never widens what the user's command allowlist excludes.
+          commandRouteAllowed: (route) =>
+            modelChoice.mode() === "all" ||
+            (modelChoice.mode() === "subset" && routeAllowed(modelChoice.routes(), route)),
+          spawnDirect: async (request, exec) => {
+            const signal = (exec as { signal?: unknown } | null)?.signal;
+            return host.spawnWorkerDirect(
+              agent,
+              request,
+              signal instanceof AbortSignal ? signal : new AbortController().signal,
+            );
+          },
         }));
       } else if (agent !== undefined) {
         // Review defect (fail closed): the bridge above could not install
@@ -2266,25 +2384,39 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
    * session is never re-presented elsewhere — one presentation, ever. Core
    * dedupe (ledger scan by jobId) makes repeated calls idempotent.
    */
-  const presentInboxJob = async (
+  /**
+   * The synchronous half of {@link presentInboxJob}: every check plus the
+   * ledger dedupe and the bus enqueue, with NO await. The boot replay
+   * phases its work (resolve text on disk → stage all enqueues back-to-
+   * back → record each checkpoint) so N owed jobs join ONE ready wake
+   * instead of flushing one turn per job.
+   */
+  type StagedInboxPresent =
+    | {
+        readonly kind: "staged";
+        readonly checkpointKey: string;
+        readonly sessionId: string;
+        readonly todoId: string | null;
+      }
+    | { readonly kind: "skipped" };
+  const stageInboxJobPresent = (
     jobId: string,
     jobDir: string,
     promptText: string,
-    source: InboxPromptSource = "unknown",
-  ): Promise<void> => {
+    source: InboxPromptSource,
+    checkpoint: InboxJobCheckpoint | undefined,
+    labels?: { readonly enqueuedAtMs?: number; readonly origin?: string },
+  ): StagedInboxPresent => {
     if (!isValidInboxJobId(jobId)) {
       inboxError(
         new Error("unsafe job id; refusing to present it"),
         `present ${safeInboxJobId(jobId)}`,
       );
-      return;
+      return { kind: "skipped" };
     }
     const sessionId = lifecycle.dispatcherSessionIds()[0];
-    if (sessionId === undefined) return;
+    if (sessionId === undefined) return { kind: "skipped" };
     const checkpointKey = inboxCheckpointKey(jobId);
-    const checkpoint: InboxJobCheckpoint | undefined = await markers.inbox
-      .get(checkpointKey)
-      .catch(() => undefined);
     if (checkpoint !== undefined && isTerminalInboxState(checkpoint.state)) {
       // One terminal checkpoint, forever: a replayed presentation must not
       // resurrect a job the external system already has an answer for.
@@ -2294,7 +2426,7 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
         ),
         `present ${jobId}`,
       );
-      return;
+      return { kind: "skipped" };
     }
     if (
       checkpoint !== undefined &&
@@ -2311,7 +2443,7 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
           (todo) =>
             todo.external?.kind === "inbox" && todo.external.jobId === jobId,
         );
-      if (ownerTodo !== undefined) return;
+      if (ownerTodo !== undefined) return { kind: "skipped" };
     }
     // Provenance for the wake's truncation pointers (the core wake job shape
     // carries text + directory only).
@@ -2324,27 +2456,63 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       // Never interpolate the raw external id into a ledger title: an id with
       // a newline or Markdown heading would forge a ledger row structure.
       title: `Inbox job ${safeInboxJobId(jobId)}`,
+      ...(labels?.enqueuedAtMs !== undefined
+        ? { enqueuedAtMs: labels.enqueuedAtMs }
+        : {}),
+      ...(labels?.origin !== undefined ? { origin: labels.origin } : {}),
     });
+    return {
+      kind: "staged",
+      checkpointKey,
+      sessionId,
+      todoId: result.ok ? result.todoId : null,
+    };
+  };
+
+  /**
+   * The deferred record half of {@link presentInboxJob}: the durable
+   * 'presented' checkpoint, re-reading first so a terminal row that landed
+   * meanwhile wins (never downgrade a terminal checkpoint back to
+   * `presented`).
+   */
+  const commitInboxJobPresent = async (
+    jobId: string,
+    jobDir: string,
+    staged: StagedInboxPresent,
+  ): Promise<void> => {
+    if (staged.kind === "skipped") return;
     const nowMs = Date.now();
-    // Re-read under the same tick: a terminal row that landed meanwhile wins
-    // (never downgrade a terminal checkpoint back to `presented`).
     const latest = await markers.inbox
-      .get(checkpointKey)
+      .get(staged.checkpointKey)
       .catch(() => undefined);
     if (latest !== undefined && isTerminalInboxState(latest.state)) return;
     await markers.inbox
       .record({
-        jobId: checkpointKey,
+        jobId: staged.checkpointKey,
         state: "presented",
         jobDir,
-        sessionId,
-        todoId: result.ok ? result.todoId : (latest?.todoId ?? null),
+        sessionId: staged.sessionId,
+        todoId: staged.todoId ?? (latest?.todoId ?? null),
         claimedAtMs: latest?.claimedAtMs ?? nowMs,
         presentedAtMs: latest?.presentedAtMs ?? nowMs,
         endedAtMs: null,
         presentAttempts: (latest?.presentAttempts ?? 0) + 1,
       })
       .catch((error) => inboxError(error, `checkpoint presented ${jobId}`));
+  };
+
+  const presentInboxJob = async (
+    jobId: string,
+    jobDir: string,
+    promptText: string,
+    source: InboxPromptSource = "unknown",
+  ): Promise<void> => {
+    const checkpointKey = inboxCheckpointKey(jobId);
+    const checkpoint: InboxJobCheckpoint | undefined = await markers.inbox
+      .get(checkpointKey)
+      .catch(() => undefined);
+    const staged = stageInboxJobPresent(jobId, jobDir, promptText, source, checkpoint);
+    await commitInboxJobPresent(jobId, jobDir, staged);
   };
 
   /**
@@ -2418,6 +2586,19 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       inboxError(error, "boot rescan list");
       return;
     }
+    // Phase 1 (all awaits: fs + marker reads): resolve every owed row's
+    // identity, disk truth, and prompt text. Phase 2 then stages every
+    // enqueue back-to-back with NO await between them, so the wake bus's
+    // join rule keeps all N owed jobs in ONE ready wake (one turn) —
+    // awaiting between enqueues lets the host drain each wake alone.
+    // Phase 3 records the durable 'presented' checkpoints.
+    const collect: {
+      checkpoint: InboxJobCheckpoint;
+      jobId: string;
+      dir: string;
+      text: string;
+      source: InboxPromptSource;
+    }[] = [];
     for (const checkpoint of checkpoints) {
       // Defensive row-shape guard: a tolerant fake (or a corrupted row) must
       // never take the activation chain down. Real rows always carry both.
@@ -2515,12 +2696,46 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
         );
         continue;
       }
-      await presentInboxJob(
-        jobId,
-        dir,
-        resolvedText.text,
-        resolvedText.source,
-      ).catch((error) => inboxError(error, `boot re-present ${jobId}`));
+      collect.push({ checkpoint, jobId, dir, text: resolvedText.text, source: resolvedText.source });
+    }
+
+    // Phase 2 (no awaits): ledger dedupe + create todo + enqueue, in list
+    // order. The burst is bracketed with noteTurnStarted/Ended so every
+    // enqueue queues on the busy bus and the turn-end flush delivers all N
+    // owed jobs as ONE background wake — at window 0 the first unbracketed
+    // enqueue would flush immediately and the host would drain it alone.
+    const staged: { jobId: string; dir: string; staged: StagedInboxPresent }[] = [];
+    const replaySession = collect[0] === undefined
+      ? null
+      : lifecycle.dispatcherSessionIds()[0] ?? null;
+    if (replaySession !== null) multitask.wakeBus.noteTurnStarted(replaySession);
+    try {
+      for (const item of collect) {
+        staged.push({
+          jobId: item.jobId,
+          dir: item.dir,
+          staged: stageInboxJobPresent(
+            item.jobId,
+            item.dir,
+            item.text,
+            item.source,
+            item.checkpoint,
+            {
+              enqueuedAtMs: item.checkpoint.claimedAtMs ?? Date.now(),
+              origin: item.dir,
+            },
+          ),
+        });
+      }
+    } finally {
+      if (replaySession !== null) multitask.wakeBus.noteTurnEnded(replaySession);
+    }
+
+    // Phase 3 (awaits again): the durable 'presented' records.
+    for (const entry of staged) {
+      await commitInboxJobPresent(entry.jobId, entry.dir, entry.staged).catch(
+        (error) => inboxError(error, `boot re-present ${entry.jobId}`),
+      );
     }
   };
 
@@ -2684,6 +2899,9 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       healSettings: healModelChoiceSettingsAtBoot,
       logWarning,
     });
+    // ADR-0039: the settings-card allowed list mirrors into the stock row on
+    // every change of our own namespace's document.
+    yield ctx.on("settings/document-updated", onSettingsDocumentUpdated);
   }, "multitask-dispatcher: model-choice sync");
 
   // Unload teardown (ticket 44): under the Cordis effect contract `execute`

@@ -91,6 +91,11 @@ import {
   type SettingsCardStore,
 } from "./settings-card-store.js";
 import { createPluginSettingsCard } from "./settings-card.js";
+import {
+  createModelCatalogFeed,
+  type ModelCatalogFeed,
+  type ModelCatalogRemoteLike,
+} from "./model-catalog-feed.js";
 import { createRosterPanel } from "./panel.js";
 import {
   shellSeatHostsPanel,
@@ -203,6 +208,7 @@ export function applyClientModule(
   store: RosterStore,
   card: SettingsCardStore = createSettingsCardStore(),
   onboarding: OnboardingStore = createOnboardingStore(),
+  catalog: ModelCatalogFeed = createModelCatalogFeed(() => catalogRemoteOf(ctx)),
 ): ClientModuleComposition {
   // Locale namespace (Finding 6 idiom): labeled effect; executes immediately,
   // the returned disposer is collected for unload.
@@ -275,11 +281,18 @@ export function applyClientModule(
   // return value is the declaration-lifetime disposer either way, and our
   // offline fakes drive the callback form — a generator body would simply never
   // run there, so the entry could not be pinned offline.
+  // ADR-0039: the model catalog behind the card's route pickers, read
+  // lazily, so this module's inject list stays the two services every host
+  // has; the feed's adapter-changed subscription is undone with the module.
+  ctx.effect(
+    () => () => catalog.dispose(),
+    "multitask-dispatcher: settings card model catalog",
+  );
   ctx.slots.inject(PLUGINS_ROW_CONFIG_SLOT, () => {
     const t = ctx.locale.bind(LOCALE_NAMESPACE);
     return ctx.slots.register(
       settingsCardRegistration(),
-      createPluginSettingsCard(t, card),
+      createPluginSettingsCard(t, card, catalog),
     );
   });
 
@@ -420,6 +433,21 @@ export interface ShellMirrorFeedWiring {
  * faces as plain properties, read defensively: an undeclared property read on
  * the real host THROWS, which is an absent face here, never a crash.
  */
+/**
+ * ADR-0039: the remote face the settings card's catalog feed reads. On 0.2.x
+ * the nested session face is its own service (`remote.session`, the name the
+ * stock subagent settings card injects); a runtime that only exposes the
+ * parent hands back the parent and the feed guards the nested read.
+ */
+function catalogRemoteOf(ctx: ClientContext): ModelCatalogRemoteLike | undefined {
+  const session = resolveShellService<ClientRemoteLike["session"]>(ctx, "remote.session");
+  if (session !== undefined && session !== null && typeof session.modelCatalog === "function") {
+    return { session };
+  }
+  const remote = resolveShellService<ClientRemoteLike>(ctx, "remote");
+  return remote === undefined || remote === null ? undefined : remote;
+}
+
 export function resolveShellService<T>(
   ctx: ClientContext,
   name: string,

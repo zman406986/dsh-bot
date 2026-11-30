@@ -46,12 +46,23 @@ import {
   SETTINGS_CARD_OVERRIDDEN_KEY,
   SETTINGS_CARD_READONLY_KEY,
   SETTINGS_CARD_RESET_KEY,
+  SETTINGS_CARD_ROUTE_ADD_KEY,
+  SETTINGS_CARD_ROUTE_EMPTY_KEY,
+  SETTINGS_CARD_ROUTE_MODEL_KEY,
+  SETTINGS_CARD_ROUTE_NONE_KEY,
+  SETTINGS_CARD_ROUTE_PROVIDER_KEY,
+  SETTINGS_CARD_ROUTE_REMOVE_KEY,
   SETTINGS_CARD_SAVE_KEY,
   SETTINGS_CARD_TITLE_KEY,
   SETTINGS_CARD_UNSAVED_KEY,
   type SettingsCardFieldBox,
   type SettingsCardStore,
 } from "./settings-card-store.js";
+import {
+  MODEL_CATALOG_PENDING,
+  type ModelCatalogFeed,
+  type ModelCatalogSnapshot,
+} from "./model-catalog-feed.js";
 import type { PluginConfigViewPropsLike } from "./context.js";
 import type { TranslateFn } from "./overlay.js";
 
@@ -98,6 +109,14 @@ export const SETTINGS_CARD_CSS = `
 .${CARD_CLASS}__save{background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-layer-3)}
 .${CARD_CLASS}__discard:focus-visible,.${CARD_CLASS}__save:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:1px}
 .${CARD_CLASS}__discard:disabled,.${CARD_CLASS}__save:disabled,.${CARD_CLASS}__reset:disabled,.${CARD_CLASS}__input:disabled,.${CARD_CLASS}__checkbox:disabled{opacity:.4;cursor:default}
+/* ADR-0039: route pickers. A dropdown is the ordinary input with a chevron; the
+   allowed-routes list is a stack of rows, each one token plus a remove control,
+   with the add row (provider, model, add) underneath. */
+select.${CARD_CLASS}__input{appearance:auto;min-width:0;flex:1}
+.${CARD_CLASS}__route-rows{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-direction:column;gap:4px}
+.${CARD_CLASS}__route-row{display:flex;align-items:center;gap:8px;min-width:0}
+.${CARD_CLASS}__route-token{flex:1;min-width:0;overflow-wrap:anywhere;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;color:var(--dsw-alias-label-primary)}
+.${CARD_CLASS}__route-add{display:flex;align-items:center;gap:8px;margin-top:8px}
 `;
 
 /**
@@ -128,23 +147,173 @@ function Chevron(): JSX.Element {
   );
 }
 
+/** The draft tokens of an allowed-routes list: non-empty, comma-split, trimmed. */
+function routeTokens(text: string): string[] {
+  return text
+    .split(",")
+    .map((piece) => piece.trim())
+    .filter((piece) => piece !== "");
+}
+
+/**
+ * ADR-0039: one catalog-backed dropdown for a route half. The empty option is
+ * the field's own "(none — inherit)"; then the catalog's entries; and — last,
+ * so it can never be lost — the current draft when the catalog does not list
+ * it (a provider that went away, a model id spelled by hand).
+ */
+function RouteSelect(props: {
+  t: TranslateFn;
+  id: string;
+  value: string;
+  disabled: boolean;
+  hintId: string;
+  invalid: boolean;
+  entries: readonly { readonly id: string; readonly name: string }[];
+  onEdit: (text: string) => void;
+}): JSX.Element {
+  const { t, id, value, disabled, hintId, invalid, entries, onEdit } = props;
+  const listed = entries.some((entry) => entry.id === value);
+  return (
+    <select
+      id={id}
+      className={`${CARD_CLASS}__input`}
+      value={value}
+      disabled={disabled}
+      aria-describedby={hintId}
+      aria-invalid={invalid ? "true" : undefined}
+      onChange={(event) => onEdit(event.target.value)}
+    >
+      <option value="">{t(SETTINGS_CARD_ROUTE_NONE_KEY)}</option>
+      {value !== "" && !listed ? <option value={value}>{value}</option> : null}
+      {entries.map((entry) => (
+        <option key={entry.id} value={entry.id}>
+          {entry.name}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+/**
+ * ADR-0039: the allowed-routes list editor. The draft is the comma-separated
+ * token list the store stages; a row's remove rewrites it without that token,
+ * the add row appends one picked from the catalog. The picks are the
+ * component's only local state — they are a gesture in progress, not a draft.
+ */
+function RouteListControl(props: {
+  t: TranslateFn;
+  id: string;
+  box: SettingsCardFieldBox;
+  disabled: boolean;
+  hintId: string;
+  catalog: ModelCatalogSnapshot;
+  onEdit: (text: string) => void;
+}): JSX.Element {
+  const { t, id, box, disabled, hintId, catalog, onEdit } = props;
+  const tokens = routeTokens(box.text);
+  const [pickProvider, setPickProvider] = useState("");
+  const [pickModel, setPickModel] = useState("");
+  const models = catalog.groups.find((group) => group.id === pickProvider)?.models ?? [];
+  const canAdd = pickProvider !== "" && pickModel !== "";
+  const add = (): void => {
+    if (!canAdd) return;
+    onEdit([...tokens, `${pickProvider}/${pickModel}`].join(", "));
+    setPickModel("");
+  };
+  const remove = (token: string): void => {
+    onEdit(tokens.filter((piece) => piece !== token).join(", "));
+  };
+  return (
+    <div id={id} className={`${CARD_CLASS}__route-list`} aria-describedby={hintId}>
+      {tokens.length === 0 ? (
+        <p className={`${CARD_CLASS}__hint`}>{t(SETTINGS_CARD_ROUTE_EMPTY_KEY)}</p>
+      ) : (
+        <ul className={`${CARD_CLASS}__route-rows`}>
+          {tokens.map((token) => (
+            <li key={token} className={`${CARD_CLASS}__route-row`}>
+              <code className={`${CARD_CLASS}__route-token`}>{token}</code>
+              <button
+                type="button"
+                className={`${CARD_CLASS}__reset`}
+                aria-label={`${t(SETTINGS_CARD_ROUTE_REMOVE_KEY)} ${token}`}
+                disabled={disabled}
+                onClick={() => remove(token)}
+              >
+                {t(SETTINGS_CARD_ROUTE_REMOVE_KEY)}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className={`${CARD_CLASS}__route-add`}>
+        <select
+          className={`${CARD_CLASS}__input`}
+          aria-label={t(SETTINGS_CARD_ROUTE_PROVIDER_KEY)}
+          value={pickProvider}
+          disabled={disabled}
+          onChange={(event) => {
+            setPickProvider(event.target.value);
+            setPickModel("");
+          }}
+        >
+          <option value="">{t(SETTINGS_CARD_ROUTE_PROVIDER_KEY)}</option>
+          {catalog.groups.map((group) => (
+            <option key={group.id} value={group.id}>
+              {group.name}
+            </option>
+          ))}
+        </select>
+        <select
+          className={`${CARD_CLASS}__input`}
+          aria-label={t(SETTINGS_CARD_ROUTE_MODEL_KEY)}
+          value={pickModel}
+          disabled={disabled || pickProvider === ""}
+          onChange={(event) => setPickModel(event.target.value)}
+        >
+          <option value="">{t(SETTINGS_CARD_ROUTE_MODEL_KEY)}</option>
+          {models.map((model) => (
+            <option key={model.id} value={model.id}>
+              {model.name}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className={`${CARD_CLASS}__discard`}
+          disabled={disabled || !canAdd}
+          onClick={add}
+        >
+          {t(SETTINGS_CARD_ROUTE_ADD_KEY)}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /**
  * One field control. A `boolean` field is a checkbox (its staged drafts are
  * only ever "true"/"false"; a clear is staged by the reset control, and an
  * unreadable value renders indeterminate rather than asserting `false`). A
  * `number` field is a numeric input with the draft as its value. A `string`
  * field (ticket 113 `inboxDir`) is a plain text input — the draft is the
- * value, and only emptiness (a staged clear) is special. All are disabled
+ * value, and only emptiness (a staged clear) is special. ADR-0039 adds the
+ * route kinds: while the catalog is reachable a route half is a dropdown (a
+ * model half lists only its pair provider's models) and the allowed-routes
+ * list is the list editor; otherwise each degrades to the plain text input,
+ * so the card never depends on the catalog being served. All are disabled
  * while the document is read-only or a save is in flight.
  */
 function FieldControl(props: {
   t: TranslateFn;
   box: SettingsCardFieldBox;
   disabled: boolean;
+  catalog: ModelCatalogSnapshot;
+  /** For a route-model box: its pair provider field's current draft. */
+  providerDraft: string;
   onEdit: (text: string) => void;
   onReset: () => void;
 }): JSX.Element {
-  const { t, box, disabled, onEdit, onReset } = props;
+  const { t, box, disabled, catalog, providerDraft, onEdit, onReset } = props;
   const id = `${CARD_CLASS}-field-${box.field}`;
   /**
    * The one explanation line under the control. The invalid copy REPLACES the
@@ -210,6 +379,61 @@ function FieldControl(props: {
             aria-invalid={box.invalid ? "true" : undefined}
             onChange={(event) => onEdit(event.target.value)}
           />
+        ) : box.kind === "route-provider" && catalog.status === "ready" ? (
+          <RouteSelect
+            t={t}
+            id={id}
+            value={box.text}
+            disabled={disabled}
+            hintId={hintId}
+            invalid={box.invalid}
+            entries={catalog.groups}
+            onEdit={onEdit}
+          />
+        ) : box.kind === "route-model" && catalog.status === "ready" ? (
+          <RouteSelect
+            t={t}
+            id={id}
+            value={box.text}
+            disabled={disabled}
+            hintId={hintId}
+            invalid={box.invalid}
+            entries={catalog.groups.find((group) => group.id === providerDraft)?.models ?? []}
+            onEdit={onEdit}
+          />
+        ) : box.kind === "route-list" && catalog.status === "ready" ? (
+          <RouteListControl
+            t={t}
+            id={id}
+            box={box}
+            disabled={disabled}
+            hintId={hintId}
+            catalog={catalog}
+            onEdit={onEdit}
+          />
+        ) : box.kind === "route-list" ? (
+          <input
+            id={id}
+            type="text"
+            className={`${CARD_CLASS}__input`}
+            value={box.text}
+            disabled={disabled}
+            aria-describedby={hintId}
+            aria-invalid={box.invalid ? "true" : undefined}
+            onChange={(event) => onEdit(event.target.value)}
+            placeholder="provider/model, provider/model"
+          />
+        ) : box.kind === "route-provider" || box.kind === "route-model" ? (
+          <input
+            id={id}
+            type="text"
+            className={`${CARD_CLASS}__input`}
+            value={box.text}
+            disabled={disabled}
+            aria-describedby={hintId}
+            aria-invalid={box.invalid ? "true" : undefined}
+            onChange={(event) => onEdit(event.target.value)}
+          />
         ) : (
           <input
             id={id}
@@ -253,13 +477,25 @@ function FieldControl(props: {
  * the effect runs once per real refresh and cannot feed its own publish.
  * Unmounting the page detaches the shared store; a re-render with a new
  * snapshot re-attaches without clearing staged drafts.
+ *
+ * ADR-0039: the optional catalog feed turns the route fields into dropdowns
+ * and the allowed list into the list editor; without it (or while it reads,
+ * or after it failed) they render their free-text inputs, so the card itself
+ * never waits on the catalog.
  */
+const neverSubscribe = (): (() => void) => () => undefined;
+const pendingCatalog = (): ModelCatalogSnapshot => MODEL_CATALOG_PENDING;
+
 export function createPluginSettingsCard(
   t: TranslateFn,
   store: SettingsCardStore,
+  catalog?: ModelCatalogFeed,
 ): (props: PluginConfigViewPropsLike) => JSX.Element | null {
+  const subscribeCatalog = catalog?.subscribe ?? neverSubscribe;
+  const readCatalog = catalog?.getSnapshot ?? pendingCatalog;
   return (props) => {
     const box = useSyncExternalStore(store.subscribe, store.getBox);
+    const catalogSnapshot = useSyncExternalStore(subscribeCatalog, readCatalog);
     const [open, setOpen] = useState(false);
     const { view } = box;
     const form = props.form;
@@ -324,6 +560,12 @@ export function createPluginSettingsCard(
                 t={t}
                 box={field}
                 disabled={disabled}
+                catalog={catalogSnapshot}
+                providerDraft={
+                  field.pairField === undefined
+                    ? ""
+                    : (view.fields.find((sibling) => sibling.field === field.pairField)?.text ?? "")
+                }
                 onEdit={(text) => store.edit(field.field, text)}
                 onReset={() => store.reset(field.field)}
               />

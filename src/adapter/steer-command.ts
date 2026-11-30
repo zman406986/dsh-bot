@@ -142,6 +142,10 @@ export function steerRefusalCopy(
       return { kind: "error", text: copy.unknownWorker(workerId) };
     case "not-running":
       return { kind: "error", text: copy.notRunning(workerId) };
+    case "already-reviving":
+      // A dormant revive is already in flight; the correction rides it. The
+      // worker is not steerable right now, so it reuses the not-running face.
+      return { kind: "error", text: copy.notRunning(workerId) };
   }
 }
 
