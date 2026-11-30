@@ -27,6 +27,10 @@ What the ten tests guard: peer messages queued while the dispatcher cannot take 
 - Coverage of client UI, adapter internals, tool schemas, and copy is now by the `npm run e2e` lane and by reading, not by unit pins. This is the accepted trade.
 - `docs/clean-room-license-audit.md`'s note that the only forbidden-vocabulary hits under `test/` are intentional negative-test arrays is moot — there are no such arrays. The S7 grep runs over the shipped tree and is unaffected.
 
+## Addendum (2026-11-30): two held fixes added one test each
+
+Two held model-choice fixes were ported onto this tree after the reset (see [ADR-0037](0037-model-choice-lock-and-live-all-projection.md) and [ADR-0038](0038-wake-backlog-one-turn-and-child-state-collapse.md)). Each brought **one new behavior test**, not a resurrected file: the graceful-stop restore in `test/graceful-stop-removal-seam.test.ts`, and the once-per-result body presentation in `test/wake-coalescing.test.ts`. `npm test` is now **12 tests, 0 failing**, still far under the 500 hard limit. No deleted test was re-added; the old branches' test files stayed deleted.
+
 ## Alternatives considered
 
 1. **Prune from 1729 to about 400 by bucketing every file** — started, then inverted by the owner in-session: scanning for what to remove anchors on the old tests; building from zero asks what each behavior is worth.
