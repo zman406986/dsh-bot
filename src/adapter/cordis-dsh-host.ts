@@ -506,7 +506,16 @@ export interface AdapterContext {
   };
   storageDomain: StorageDomainLike;
   
-  on(name: string, cb: (...args: never[]) => void): () => void;
+
+
+
+
+
+  on(
+    name: string,
+    cb: (...args: never[]) => void,
+    options?: { readonly prepend?: boolean },
+  ): () => void;
 }
 
 export interface CordisDshHostOptions {
@@ -714,6 +723,13 @@ export interface CordisDshHost extends DshHost {
 
 
   parentAgentOf(sessionId: string): AgentLike | undefined;
+  
+
+
+
+
+
+  currentRouteFor(sessionId: string): ModelRoute | undefined;
   
   workerModelDefaultFor(agent: AgentLike): Promise<ModelRoute | undefined>;
   
@@ -1351,7 +1367,9 @@ function readAgentPresets(
 
 
 
-function readLlmCatalog(ctx: AdapterContext): ModelCatalogLike | undefined {
+export function readLlmCatalog(
+  ctx: AdapterContext,
+): ModelCatalogLike | undefined {
   if (typeof ctx.get !== "function") return undefined;
   try {
     const service = ctx.get("llm");
@@ -3996,6 +4014,16 @@ export function createCordisDshHost(
 
     parentAgentOf(sessionId: string): AgentLike | undefined {
       return parents.get(sessionId);
+    },
+
+    currentRouteFor(sessionId: string): ModelRoute | undefined {
+      const parent = parents.get(sessionId);
+      if (parent === undefined) return undefined;
+      const route = liveSummonerRoute(parent);
+      if (route.provider === undefined || route.model === undefined) {
+        return undefined;
+      }
+      return { provider: route.provider, model: route.model };
     },
 
     async workerModelDefaultFor(agent: AgentLike): Promise<ModelRoute | undefined> {

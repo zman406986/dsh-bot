@@ -14,6 +14,25 @@ export {
   type ResolveModelOptionInput,
 } from "./model-option.js";
 export {
+  deriveModelCatalog,
+  type ModelCatalogListing,
+  type ModelCatalogRoute,
+} from "./model-catalog.js";
+export {
+  MODEL_CHOICE_COMMAND,
+  MODEL_CHOICE_DESCRIPTION,
+  MODEL_CHOICE_INPUT_HINT,
+  createModelChoiceCommand,
+  registerModelChoiceCommand,
+  type RegisterModelChoiceCommandOptions,
+} from "./model-choice-command.js";
+export {
+  readSettingsUpdateService,
+  SUBAGENT_MODEL_SELECTION_SETTINGS_NAMESPACE,
+  writeSubagentModelSelectionSettings,
+  type SettingsUpdateServiceLike,
+} from "./model-choice-settings.js";
+export {
   registerDispatcherTools,
   resolveExecSessionId,
   toRegisterableTool,
@@ -92,6 +111,7 @@ export {
   dispatcherUserMessageSession,
   listGlobalToolNames,
   mapStopReason,
+  readLlmCatalog,
   normalizeSettleReport,
   normalizeWorkerReport,
   SPAWN_PROVIDER,

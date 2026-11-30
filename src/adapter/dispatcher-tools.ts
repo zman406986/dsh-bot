@@ -36,6 +36,7 @@ import type {
   DispatcherOrigin,
   PolicyLanguage,
 } from "../core/policy/prompts.js";
+import type { ModelChoiceActionDeps } from "../core/model-choice-action.js";
 import {
   DELIVER_RESULT_TOOL,
   MESSAGE_AGENT_TOOL,
@@ -418,6 +419,18 @@ export interface RegisterDispatcherToolsOptions {
 
 
 
+
+
+  readonly modelChoice?: ModelChoiceActionDeps;
+  
+
+
+
+  readonly modelChoiceReady?: () => Promise<void>;
+  
+
+
+
   readonly language?: PolicyLanguage;
   
 
@@ -455,6 +468,12 @@ export function registerDispatcherTools(
       : {}),
     ...(options.resolveModel !== undefined
       ? { resolveModel: options.resolveModel }
+      : {}),
+    ...(options.modelChoice !== undefined
+      ? { modelChoice: options.modelChoice }
+      : {}),
+    ...(options.modelChoiceReady !== undefined
+      ? { modelChoiceReady: options.modelChoiceReady }
       : {}),
     ...(options.language !== undefined ? { language: options.language } : {}),
     ...(options.origin !== undefined ? { origin: options.origin } : {}),

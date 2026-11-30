@@ -44,6 +44,7 @@ import {
   DELIVER_RESULT_TOOL,
   DISPATCHER_TOOL_NAMES,
   MESSAGE_AGENT_TOOL,
+  MODEL_CHOICE_TOOL,
   SEND_PEER_TOOL,
   SPAWN_DISPATCHER_TOOL,
   SPAWN_WORKER_TOOL,
@@ -68,6 +69,7 @@ export const TOOL_CALL_TOOLVIEW_SLOT = "tool.call.toolview";
 
 
 
+
 export const TOOLVIEW_TOOL_NAMES: readonly string[] = [
   SPAWN_WORKER_TOOL,
   CHECK_WORKERS_TOOL,
@@ -75,6 +77,7 @@ export const TOOLVIEW_TOOL_NAMES: readonly string[] = [
   STOP_WORKER_TOOL,
   DELIVER_RESULT_TOOL,
   MESSAGE_AGENT_TOOL,
+  MODEL_CHOICE_TOOL,
   AWAIT_AGENT_TOOL,
   SPAWN_DISPATCHER_TOOL,
   SEND_PEER_TOOL,
@@ -440,6 +443,20 @@ const REFUSAL_CAUSES: Readonly<
     "message-id-reuse": "toolview.cause.message-id-reuse",
     "invalid-envelope": "toolview.cause.invalid-envelope",
   },
+};
+
+
+
+
+
+
+
+
+const MODEL_CHOICE_PRIMARY: Readonly<Record<string, string>> = {
+  status: "toolview.choice.status",
+  list: "toolview.choice.list",
+  unlock: "toolview.choice.unlock",
+  lock: "toolview.choice.lock",
 };
 
 
@@ -1325,6 +1342,51 @@ function describeSpawnDispatcher(payload: ToolCallPayload): ToolviewModel {
 }
 
 
+function describeModelChoice(payload: ToolCallPayload): ToolviewModel {
+  const args = asRecord(payload.args);
+  const result = asRecord(payload.result);
+  if (!hasPayload(args, result)) return DEGRADED;
+
+  const action =
+    asString(result?.action) ?? asString(args?.action) ?? "status";
+  const ok = result === null ? null : asBool(result?.ok);
+  const unlocked = result === null ? null : asBool(result?.unlocked);
+  const text = result === null ? null : clampText(result?.text);
+  const details = detailsOf([
+    [TOOLVIEW_DETAIL_KEYS.mode, action],
+    [
+      TOOLVIEW_DETAIL_KEYS.status,
+      unlocked === null ? null : unlocked ? "unlocked" : "locked",
+    ],
+    [TOOLVIEW_DETAIL_KEYS.message, text],
+  ]);
+  const subject: ResolvedSubject = {
+    text: null,
+    id: null,
+    kind: null,
+    titled: false,
+  };
+  if (result !== null && ok === false) {
+    
+    
+    return detailModel({
+      state: "failed",
+      primaryKey: "toolview.choice.refused",
+      subject,
+      fallbackSubjectKey: null,
+      details,
+    });
+  }
+  return detailModel({
+    state: result === null ? "working" : "done",
+    primaryKey: MODEL_CHOICE_PRIMARY[action] ?? "toolview.choice.status",
+    subject,
+    fallbackSubjectKey: null,
+    details,
+  });
+}
+
+
 
 interface PartialArgumentsReader {
   keys(): readonly string[];
@@ -1461,6 +1523,8 @@ export function describeToolview(
         return describeDeliver(payload);
       case MESSAGE_AGENT_TOOL:
         return describeMessageAgent(payload);
+      case MODEL_CHOICE_TOOL:
+        return describeModelChoice(payload);
       case AWAIT_AGENT_TOOL:
         return describeAwaitAgent(payload);
       case SPAWN_DISPATCHER_TOOL:

@@ -227,6 +227,7 @@ export {
   CHECK_WORKERS_TOOL,
   DELIVER_RESULT_TOOL,
   DISPATCHER_TOOL_NAMES,
+  MODEL_CHOICE_TOOL,
   PEER_WAKE_SECTION_HEADINGS,
   POLICY_LANGUAGES,
   POLICY_SECTION_HEADINGS_ZH,
@@ -244,6 +245,39 @@ export {
   readExecSignal,
   toToolParametersSchema,
 } from "./core/tools.js";
+export {
+  createModelChoiceAccessor,
+  LOCKED_MODEL_CHOICE,
+  MODEL_CHOICE_ROW_KEY,
+  normalizeModelChoiceState,
+  readModelChoiceState,
+  writeModelChoiceState,
+} from "./core/model-choice.js";
+export type {
+  ModelChoiceAccessor,
+  ModelChoiceChange,
+  ModelChoiceRowStore,
+  ModelChoiceState,
+  ModelChoiceUpdatedBy,
+} from "./core/model-choice.js";
+export {
+  formatModelChoiceList,
+  formatModelChoiceStatus,
+  MODEL_CHOICE_ACTIONS,
+  MODEL_CHOICE_USAGE,
+  modelChoiceUsageText,
+  normalizeModelChoiceRoutes,
+  parseModelChoiceAction,
+  runModelChoiceAction,
+} from "./core/model-choice-action.js";
+export type {
+  ModelChoiceActionDeps,
+  ModelChoiceActionName,
+  ModelChoiceActionResult,
+  ModelChoiceCatalogView,
+  ModelChoiceRouteCheck,
+  ModelChoiceRouteLike,
+} from "./core/model-choice-action.js";
 export type {
   DeliverToUserFn,
   DispatcherToolDef,

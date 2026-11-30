@@ -202,6 +202,11 @@ export const localeDictionary: LocaleDictionary = {
     "toolview.message.sent": "Message sent to {subject}",
     "toolview.message.refused":
       "Couldn't message {subject} — {cause}. Nothing was sent.",
+    "toolview.choice.status": "Model choice status checked",
+    "toolview.choice.list": "Model routes listed",
+    "toolview.choice.unlock": "Model choice unlocked for new sessions",
+    "toolview.choice.lock": "Model choice locked",
+    "toolview.choice.refused": "Model choice action failed",
     "toolview.await.pending": "Waiting for {subject}",
     "toolview.await.done": "{subject} finished",
     "toolview.await.failed": "{subject} failed",
@@ -531,6 +536,11 @@ export const localeDictionary: LocaleDictionary = {
     "toolview.message.sent": "消息已发送给 {subject}",
     "toolview.message.refused":
       "无法给 {subject} 发消息——{cause}。没有发送任何内容。",
+    "toolview.choice.status": "已查看模型选择状态",
+    "toolview.choice.list": "已列出模型路由",
+    "toolview.choice.unlock": "已为新会话解锁模型选择",
+    "toolview.choice.lock": "已锁定模型选择",
+    "toolview.choice.refused": "模型选择操作失败",
     "toolview.await.pending": "正在等待 {subject}",
     "toolview.await.done": "{subject} 已完成",
     "toolview.await.failed": "{subject} 失败了",

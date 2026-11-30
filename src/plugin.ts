@@ -13,6 +13,16 @@ import {
 } from "./core/dispatcher-visibility.js";
 import type { DshHost } from "./core/dsh-host.js";
 import type { RebuildReport } from "./core/durability.js";
+import { createModelChoiceAccessor } from "./core/model-choice.js";
+import {
+  syncAllModeIfActive,
+  type ModelChoiceActionDeps,
+} from "./core/model-choice-action.js";
+import {
+  ModelChoiceSettingsNotWrittenError,
+  reconcileModelChoice,
+  type ModelChoiceReconcileDeps,
+} from "./core/model-choice-reconcile.js";
 import {
   assemblePeerWakeTurn,
   assembleTurnReminder,
@@ -25,16 +35,19 @@ import type {
   DispatcherOrigin,
   PolicyLanguage,
 } from "./core/policy/prompts.js";
-import type { ModelOptionPurpose } from "./core/types.js";
+import type { ModelOptionPurpose, ModelRoute } from "./core/types.js";
 import {
   assembleRestartNotice,
   bindDispatcherLifecycle,
   createCordisDshHost,
   createStorageDomainDurability,
+  deriveModelCatalog,
   readInboxJobDiskState,
+  readLlmCatalog,
   registerDispatcherStartCommand,
   registerDispatcherSteerCommand,
   registerDispatcherTools,
+  registerModelChoiceCommand,
   registerSessionKindProjection,
   registerMicrocompact,
   resolveInboxJobText,
@@ -61,6 +74,7 @@ import {
   type TokenMeterLike,
   type ToolsLike,
 } from "./adapter/index.js";
+import { resolveActiveProfileName } from "./adapter/durable-marker.js";
 import {
   inboxCheckpointKey,
   inboxJobIdFromCheckpointKey,
@@ -77,7 +91,23 @@ import {
 } from "./adapter/racoons-mount.js";
 import { scopeParentOf } from "@deepseek-ai/dsh-scope";
 import { registerListAgentsFence } from "./adapter/list-agents-fence.js";
-import { registerStockWorkerModelDefaultBridge, type StockWorkerToolDefinition } from "./adapter/stock-worker-model-default.js";
+import {
+  registerStockWorkerModelDefaultBridge,
+  STOCK_WORKER_MODEL_CHOICE_LOCKED_ERROR,
+  type StockWorkerToolDefinition,
+} from "./adapter/stock-worker-model-default.js";
+import {
+  createSubagentModelSelectionSettingsSeam,
+  NEUTRAL_SUBAGENT_MODEL_SELECTION_SETTINGS,
+  RESTORE_WRITE_TIMEOUT_MS,
+  restoreSubagentModelSelectionSettings,
+  SUBAGENT_MODEL_SELECTION_SETTINGS_NAMESPACE,
+  type SubagentModelSelectionBootRow,
+  type SubagentModelSelectionLastWritten,
+  type SubagentModelSelectionPayload,
+  type SubagentModelSelectionSettingsSeam,
+  type SubagentModelSelectionSnapshot,
+} from "./adapter/model-choice-settings.js";
 import { clampActivity, emptyReportPlaceholder } from "./core/report-clamp.js";
 import {
   PEER_DIRECT_CONVERSATION_ID,
@@ -264,7 +294,31 @@ type CordisContext = AdapterContext & {
 
 
   get?: (name: string) => unknown;
+  
+
+
+
+
+  profileContext?: { readonly name?: unknown };
 };
+
+
+
+
+
+
+function readProfileContext(ctx: CordisContext): unknown {
+  try {
+    if (ctx.profileContext !== undefined) return ctx.profileContext;
+  } catch {
+    
+  }
+  try {
+    return ctx.get?.("profileContext");
+  } catch {
+    return undefined;
+  }
+}
 
 
 
@@ -829,6 +883,21 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
 
 
 
+  
+
+
+
+  const runIsolatedAsync = async (
+    label: string,
+    run: () => Promise<unknown>,
+  ): Promise<void> => {
+    try {
+      await run();
+    } catch (error) {
+      logWarning(`${label} failed`, error);
+    }
+  };
+
   const runIsolated = (label: string, run: () => unknown): void => {
     try {
       const result = run();
@@ -870,9 +939,125 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   let dispatcherMarkProbe: DispatcherMarkProbe | null = null;
   registerSessionKindProjection(ctx, () => dispatcherMarkProbe ?? undefined);
 
+  
+  
+  
+  const activeProfile = resolveActiveProfileName(
+    readProfileContext(ctx),
+    process.argv.slice(2),
+  );
   const markers: StorageDomainDurability = createStorageDomainDurability(
     ctx.storageDomain,
+    { modelChoiceProfile: activeProfile.name },
   );
+
+  
+  
+  
+  
+  
+  
+  
+  const modelChoice = createModelChoiceAccessor(markers.modelChoice);
+
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  const listModelChoiceRoutes = async () => {
+    const catalog = readLlmCatalog(ctx);
+    if (catalog === undefined) return { kind: "unavailable" as const };
+    return deriveModelCatalog(catalog);
+  };
+  
+  
+  const modelChoiceSettings = createSubagentModelSelectionSettingsSeam(ctx);
+  const modelChoiceSettingsGate = createModelChoiceSettingsWriteGate(
+    modelChoiceSettings,
+    logWarning,
+  );
+  const inspectModelChoiceSettings = (): SubagentModelSelectionSnapshot =>
+    modelChoiceSettingsGate.inspect();
+
+  
+  
+  
+  
+  
+  
+  const writeModelChoiceSettingsPayload = (
+    payload: SubagentModelSelectionPayload,
+  ): Promise<void> => modelChoiceSettingsGate.write(payload);
+  const writeModelChoiceSettings = (routes: readonly ModelRoute[]) =>
+    writeModelChoiceSettingsPayload({ enabled: true, allowedModels: routes });
+  const writeNeutralModelChoiceSettings = () =>
+    writeModelChoiceSettingsPayload(
+      NEUTRAL_SUBAGENT_MODEL_SELECTION_SETTINGS,
+    );
+
+  const modelChoiceActionDeps: ModelChoiceActionDeps = {
+    accessor: modelChoice,
+    listRoutes: listModelChoiceRoutes,
+    writeSettings: writeModelChoiceSettings,
+  };
+
+  
+  
+  
+  const modelChoiceReconcileDeps: ModelChoiceReconcileDeps = {
+    accessor: modelChoice,
+    listRoutes: listModelChoiceRoutes,
+    readSettings: async () => {
+      const snapshot = inspectModelChoiceSettings();
+      if (snapshot.status !== "valid") return undefined;
+      if (snapshot.payload.allowedModels.length === 0) return undefined;
+      return { routes: snapshot.payload.allowedModels };
+    },
+    inspectSettings: async () => {
+      const snapshot = inspectModelChoiceSettings();
+      switch (snapshot.status) {
+        case "absent":
+          return { kind: "absent" };
+        case "valid":
+          return {
+            kind: "valid",
+            enabled: snapshot.payload.enabled,
+            routes: snapshot.payload.allowedModels,
+            ...(snapshot.revision === undefined
+              ? {}
+              : { revision: snapshot.revision }),
+          };
+        case "invalid":
+          return {
+            kind: "invalid",
+            detail: snapshot.detail,
+            ...(snapshot.revision === undefined
+              ? {}
+              : { revision: snapshot.revision }),
+          };
+        case "unreadable":
+          return { kind: "unreadable", detail: snapshot.detail };
+      }
+    },
+    writeSettings: writeModelChoiceSettings,
+    writeNeutralSettings: writeNeutralModelChoiceSettings,
+  };
+
+  
+  
+  const healModelChoiceSettingsAtBoot = async (): Promise<void> => {
+    const snapshot = inspectModelChoiceSettings();
+    if (snapshot.status !== "invalid") return;
+    await writeModelChoiceSettingsPayload(
+      NEUTRAL_SUBAGENT_MODEL_SELECTION_SETTINGS,
+    );
+  };
 
   
   
@@ -1594,6 +1779,19 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
         host.resolveModelOption(raw, sessionId, purpose),
       
       
+      
+      
+      
+      modelChoice: {
+        ...modelChoiceActionDeps,
+        inheritedRoute: () => host.currentRouteFor(sessionId),
+      },
+      
+      
+      
+      modelChoiceReady: () => modelChoice.whenReady(),
+      
+      
       language,
       
       
@@ -1686,7 +1884,29 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
           },
           onToolsChange: (listener) => ctx.on("tools/change", listener),
           getDefault: () => host.workerModelDefaultFor(agent),
+          
+          
+          
+          isModelChoiceUnlocked: () => modelChoice.isUnlocked(),
+          modelChoiceReady: () => modelChoice.whenReady(),
         }));
+      } else if (agent !== undefined) {
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        const guardDisposer = registerStockSubagentModelChoiceGuard({
+          agent,
+          tools: scopedSurface,
+          isModelUnlocked: () => modelChoice.isUnlocked(),
+          logWarning,
+        });
+        if (guardDisposer !== null) disposers.push(guardDisposer);
       }
       
       
@@ -1843,6 +2063,10 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     
     
     void host.refreshWorkerSessionMarks();
+    
+    
+    
+    void modelChoice.whenReady();
     if (notice !== null) {
       
       
@@ -2433,11 +2657,47 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
   
+  ctx.effect(function* () {
+    yield registerModelChoiceCommand({
+      ctx,
+      deps: modelChoiceActionDeps,
+      
+      
+      inheritedRoute: (sessionId) => host.currentRouteFor(sessionId),
+    });
+  }, "multitask-dispatcher: model-choice command");
+
+  
+  
+  
+  
+  
+  
+  
+  
+  ctx.effect(function* () {
+    yield installModelChoiceSync({
+      on: (name, listener, options) => ctx.on(name, listener, options),
+      whenReady: () => modelChoice.whenReady(),
+      reconcile: modelChoiceReconcileDeps,
+      sync: modelChoiceActionDeps,
+      healSettings: healModelChoiceSettingsAtBoot,
+      logWarning,
+    });
+  }, "multitask-dispatcher: model-choice sync");
+
+  
+  
+  
+  
+  
+  
+  
   
   
   
   ctx.effect(
-    () => () => {
+    () => async () => {
       
       
       
@@ -2448,14 +2708,492 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       
       tearingDown = true;
+      
+      
+      
+      modelChoiceSettingsGate.block();
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      const settingsRestore = (async () => {
+        await modelChoiceSettingsGate.settleWrites();
+        await runIsolatedAsync(
+          "model-choice settings restore",
+          () =>
+            restoreSubagentModelSelectionSettings(
+              modelChoiceSettings,
+              modelChoiceSettingsGate.bootRow(),
+              modelChoiceSettingsGate.lastWritten(),
+              logWarning,
+            ),
+        );
+      })();
       runIsolated("wake bus dispose", () => multitask.dispose());
       runIsolated("host dispose", () => host.dispose());
       runIsolated("lifecycle unbind", () => lifecycle.unbind());
       runIsolated("tool surface teardown", () => deactivateAllToolSurfaces());
       runIsolated("marker store dispose", () => markers.dispose());
+      
+      
+      await settingsRestore;
     },
     "multitask-dispatcher: plugin teardown",
   );
+}
+
+
+export interface ModelChoiceSyncEventSource {
+  on(
+    name: string,
+    listener: (payload: unknown) => unknown,
+    options?: { readonly prepend?: boolean },
+  ): () => void;
+}
+
+
+export interface ModelChoiceSyncOptions {
+  readonly on: ModelChoiceSyncEventSource["on"];
+  
+  readonly whenReady: () => Promise<void>;
+  readonly reconcile: ModelChoiceReconcileDeps;
+  
+  readonly sync: ModelChoiceActionDeps;
+  
+
+
+
+  readonly healSettings?: () => Promise<void>;
+  readonly logWarning: (message: string, error?: unknown) => void;
+}
+
+
+function createdAgentSession(payload: unknown):
+  | {
+      readonly header?: {
+        readonly origin?: unknown;
+        readonly parentSession?: unknown;
+      };
+      readonly firstLiveSeq?: unknown;
+    }
+  | undefined {
+  if (typeof payload !== "object" || payload === null) return undefined;
+  const agent = (payload as { readonly agent?: unknown }).agent;
+  if (typeof agent !== "object" || agent === null) return undefined;
+  const session = (agent as { readonly session?: unknown }).session;
+  if (typeof session !== "object" || session === null) return undefined;
+  return session as {
+    readonly header?: {
+      readonly origin?: unknown;
+      readonly parentSession?: unknown;
+    };
+    readonly firstLiveSeq?: unknown;
+  };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export interface ModelChoiceSettingsWriteGate {
+  inspect(): SubagentModelSelectionSnapshot;
+  write(payload: SubagentModelSelectionPayload): Promise<void>;
+  bootRow(): SubagentModelSelectionBootRow | undefined;
+  lastWritten(): SubagentModelSelectionLastWritten | undefined;
+  block(): void;
+  
+
+
+
+
+
+  settleWrites(timeoutMs?: number): Promise<void>;
+}
+
+export function createModelChoiceSettingsWriteGate(
+  seam: SubagentModelSelectionSettingsSeam,
+  logWarning: (message: string, error?: unknown) => void,
+): ModelChoiceSettingsWriteGate {
+  let bootRow: SubagentModelSelectionBootRow | undefined;
+  let lastWritten: SubagentModelSelectionLastWritten | undefined;
+  let teardownWriteBlocked = false;
+  
+  
+  const inFlightWrites = new Set<Promise<void>>();
+  const inspect = (): SubagentModelSelectionSnapshot => {
+    const snapshot = seam.inspect();
+    if (bootRow === undefined && snapshot.status !== "unreadable") {
+      bootRow = snapshot;
+    }
+    return snapshot;
+  };
+  return {
+    inspect,
+    async write(payload) {
+      if (teardownWriteBlocked) {
+        logWarning(
+          "model-choice settings write skipped: teardown/restore has begun; the restored settings row was left in place",
+        );
+        throw new ModelChoiceSettingsNotWrittenError(
+          "the settings write was skipped because teardown/restore had already begun",
+        );
+      }
+      
+      
+      inspect();
+      
+      
+      
+      const write = (async () => {
+        const revision = await seam.write(payload);
+        lastWritten =
+          revision === undefined ? { payload } : { payload, revision };
+      })();
+      inFlightWrites.add(write);
+      try {
+        await write;
+      } finally {
+        inFlightWrites.delete(write);
+      }
+    },
+    bootRow: () => bootRow,
+    lastWritten: () => lastWritten,
+    block() {
+      teardownWriteBlocked = true;
+    },
+    async settleWrites(timeoutMs = RESTORE_WRITE_TIMEOUT_MS) {
+      
+      
+      
+      const boundedTimeout =
+        Number.isFinite(timeoutMs) && timeoutMs > 0
+          ? timeoutMs
+          : RESTORE_WRITE_TIMEOUT_MS;
+      
+      const deadline = Date.now() + boundedTimeout;
+      while (inFlightWrites.size > 0) {
+        const remaining = deadline - Date.now();
+        let settled = false;
+        if (remaining > 0) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const drained = Promise.allSettled([...inFlightWrites]).then(
+            () => true,
+          );
+          const timedOut = new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(false), remaining);
+          });
+          settled = await Promise.race([drained, timedOut]);
+          if (timer !== undefined) clearTimeout(timer);
+        }
+        if (!settled) {
+          logWarning(
+            "model-choice settings teardown drain: an in-flight write to the DSH settings row " +
+              SUBAGENT_MODEL_SELECTION_SETTINGS_NAMESPACE +
+              " did not drain within " +
+              String(boundedTimeout) +
+              "ms; proceeding to inspect/restore. A late write may still land; the restore re-inspect corrects it once.",
+          );
+          return;
+        }
+      }
+    },
+  };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export function installModelChoiceSync(options: ModelChoiceSyncOptions): () => void {
+  const { on, whenReady, reconcile, sync, healSettings, logWarning } = options;
+  let stopped = false;
+  const disposers: Array<() => void> = [];
+
+  const reconcileBeforeSession = async (payload: unknown): Promise<void> => {
+    try {
+      const session = createdAgentSession(payload);
+      if (session === undefined) return;
+      if (session.header?.origin === "subagent") return;
+      const parentSession = session.header?.parentSession;
+      if (typeof parentSession === "string" && parentSession !== "") return;
+      if (session.firstLiveSeq !== 0) return;
+      const outcome = await reconcileModelChoice(reconcile);
+      if (outcome.decision === "error") {
+        logWarning(
+          `model-choice reconcile before session creation failed: ${
+            outcome.reason ?? "unknown reason"
+          }`,
+        );
+      }
+    } catch (error) {
+      logWarning("model-choice reconcile before session creation failed", error);
+    }
+  };
+
+  const syncAfterCatalogChange = async (): Promise<void> => {
+    try {
+      const wasAll = sync.accessor.mode() === "all";
+      const outcome = await syncAllModeIfActive(sync);
+      if (wasAll && !outcome.synced) {
+        logWarning(
+          `model-choice all-mode sync after a catalog update did not complete: ${
+            outcome.reason ?? "unknown reason"
+          }`,
+        );
+      }
+    } catch (error) {
+      logWarning("model-choice all-mode sync after a catalog update failed", error);
+    }
+  };
+
+  try {
+    disposers.push(on("agent/created", reconcileBeforeSession, { prepend: true }));
+    disposers.push(on("llm/models-updated", syncAfterCatalogChange));
+    disposers.push(on("llm/adapters-updated", syncAfterCatalogChange));
+    
+    
+    
+    void (async () => {
+      try {
+        await whenReady();
+        if (stopped) return;
+        try {
+          await healSettings?.();
+        } catch (error) {
+          
+          
+          logWarning("model-choice boot settings heal failed", error);
+        }
+        const outcome = await reconcileModelChoice(reconcile);
+        if (outcome.decision === "error") {
+          logWarning(
+            `model-choice boot reconcile failed: ${
+              outcome.reason ?? "unknown reason"
+            }`,
+          );
+        }
+      } catch (error) {
+        logWarning("model-choice boot reconcile failed", error);
+      }
+    })();
+  } catch (error) {
+    logWarning("model-choice sync hooks could not be installed", error);
+    for (const dispose of disposers.splice(0).reverse()) {
+      try {
+        dispose();
+      } catch (disposeError) {
+        logWarning("model-choice sync hook dispose failed", disposeError);
+      }
+    }
+    return () => {};
+  }
+
+  return () => {
+    stopped = true;
+    for (const dispose of disposers.splice(0).reverse()) {
+      try {
+        dispose();
+      } catch (error) {
+        logWarning("model-choice sync hook dispose failed", error);
+      }
+    }
+  };
+}
+
+
+interface ScopedToolGuardSurface {
+  get?(name: string, scope?: unknown): unknown;
+  executable?(name: string, scope?: unknown): unknown;
+  schemas?(scope?: unknown): ReadonlyArray<{ readonly name?: unknown }>;
+  restrict?(filter: {
+    readonly deny?: readonly string[];
+  }): (() => void) | undefined;
+  guard?(
+    guard: (execution: {
+      readonly name?: unknown;
+      readonly arguments?: unknown;
+      readonly agent?: unknown;
+    }) => string | undefined,
+  ): (() => void) | undefined;
+}
+
+
+export interface StockSubagentModelChoiceGuardOptions {
+  readonly agent: object;
+  
+  readonly tools: object;
+  
+  readonly isModelUnlocked: () => boolean;
+  readonly logWarning: (message: string, error?: unknown) => void;
+}
+
+
+
+
+
+
+
+
+
+function registerStockSubagentRestriction(
+  surface: ScopedToolGuardSurface,
+  options: StockSubagentModelChoiceGuardOptions,
+): (() => void) | null {
+  
+  if (surface.get !== undefined || surface.executable !== undefined) {
+    return null;
+  }
+  if (typeof surface.restrict !== "function") {
+    let ungated = false;
+    try {
+      ungated =
+        typeof surface.schemas === "function" &&
+        surface.schemas(options.agent).some(
+          (schema) => schema?.name === "subagent",
+        );
+    } catch {
+      ungated = false;
+    }
+    if (ungated) {
+      options.logWarning(
+        "the stock subagent model-choice gate could not be installed: this host exposes no get/executable reader, no tool guard and no tool restriction, so an explicit stock selection cannot be refused",
+      );
+    }
+    return null;
+  }
+  if (typeof surface.schemas !== "function") return null;
+  let unlocked = false;
+  try {
+    unlocked = options.isModelUnlocked();
+  } catch {
+    unlocked = false;
+  }
+  
+  if (unlocked) return null;
+  let visible = false;
+  try {
+    visible = surface
+      .schemas(options.agent)
+      .some((schema) => schema?.name === "subagent");
+  } catch {
+    
+    return null;
+  }
+  if (!visible) return null;
+  try {
+    const disposer = surface.restrict({ deny: ["subagent"] });
+    return typeof disposer === "function" ? disposer : null;
+  } catch (error) {
+    options.logWarning(
+      "the stock subagent restriction could not be installed",
+      error,
+    );
+    return null;
+  }
+}
+
+
+function hasExplicitStockModelSelection(args: unknown): boolean {
+  if (typeof args !== "object" || args === null || Array.isArray(args)) {
+    return false;
+  }
+  const request = args as {
+    readonly provider?: unknown;
+    readonly model?: unknown;
+    readonly reasoning_effort?: unknown;
+  };
+  return (
+    request.provider !== undefined ||
+    request.model !== undefined ||
+    request.reasoning_effort !== undefined
+  );
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export function registerStockSubagentModelChoiceGuard(
+  options: StockSubagentModelChoiceGuardOptions,
+): (() => void) | null {
+  const surface = options.tools as ScopedToolGuardSurface;
+  if (typeof surface.guard !== "function") {
+    return registerStockSubagentRestriction(surface, options);
+  }
+  try {
+    const disposer = surface.guard((execution) => {
+      try {
+        if (execution.name !== "subagent") return undefined;
+        if (
+          execution.agent !== undefined &&
+          execution.agent !== options.agent
+        ) {
+          return undefined;
+        }
+        if (!hasExplicitStockModelSelection(execution.arguments)) {
+          return undefined;
+        }
+        let unlocked = false;
+        try {
+          unlocked = options.isModelUnlocked();
+        } catch {
+          unlocked = false;
+        }
+        return unlocked ? undefined : STOCK_WORKER_MODEL_CHOICE_LOCKED_ERROR;
+      } catch {
+        
+        return STOCK_WORKER_MODEL_CHOICE_LOCKED_ERROR;
+      }
+    });
+    return typeof disposer === "function" ? disposer : null;
+  } catch (error) {
+    options.logWarning(
+      "the stock subagent model-choice guard could not be installed",
+      error,
+    );
+    return null;
+  }
 }
 
 

@@ -13,17 +13,32 @@
 
 
 
+
+
 import type { Multitask } from "./multitask.js";
 import { assembleTurnReminder } from "./policy/assembler.js";
 import {
   DELIVER_RESULT_TOOL,
   MESSAGE_AGENT_TOOL,
+  MODEL_CHOICE_TOOL,
   SPAWN_DISPATCHER_TOOL,
   toolDescriptionsFor,
   type DispatcherOrigin,
   type PolicyLanguage,
 } from "./policy/prompts.js";
 import { sanitizeModelOptionValue } from "./model-option-value.js";
+import {
+  MODEL_CHOICE_ACTIONS,
+  MODEL_CHOICE_UNLOCK_COMMANDS,
+  modelChoiceUsageText,
+  parseModelChoiceAction,
+  runModelChoiceAction,
+  type ModelChoiceActionDeps,
+  type ModelChoiceActionName,
+  type ModelChoiceActionRequest,
+  type ModelChoiceActionResult,
+} from "./model-choice-action.js";
+import type { ModelChoiceUpdatedBy } from "./model-choice.js";
 import {
   formatDeliverResultRecorded,
   formatDeliverResultUnknownTarget,
@@ -45,6 +60,18 @@ import type {
   ModelOptionResolution,
   ModelRoute,
 } from "./types.js";
+
+
+export const SPAWN_MODEL_CHOICE_LOCKED_ERROR =
+  `model choice is locked: omit model and worker_model so the summoned team leader and its workers inherit the live route. To unlock first, ${MODEL_CHOICE_UNLOCK_COMMANDS}.`;
+
+
+
+
+
+
+export const SPAWN_MODEL_CHOICE_READ_ERROR =
+  "cannot read model-choice lock state; retry, or run /model-choice status";
 
 
 export interface ToolParameterNode {
@@ -126,6 +153,18 @@ export type DeliverToUserFn = (
 
 export type RecentActivityFn = (workerId: string) => string | null;
 
+
+
+
+
+
+export type ModelChoiceActionRunner = (
+  action: ModelChoiceActionName,
+  actor: ModelChoiceUpdatedBy,
+  deps: ModelChoiceActionDeps,
+  request?: ModelChoiceActionRequest,
+) => Promise<ModelChoiceActionResult>;
+
 export interface DispatcherToolDeps {
   readonly multitask: Multitask;
   
@@ -174,6 +213,24 @@ export interface DispatcherToolDeps {
     raw: string,
     purpose: ModelOptionPurpose,
   ) => Promise<ModelOptionResolution>;
+  
+
+
+
+
+
+  readonly modelChoice?: ModelChoiceActionDeps;
+  
+
+
+
+  readonly runModelChoice?: ModelChoiceActionRunner;
+  
+
+
+
+
+  readonly modelChoiceReady?: () => Promise<void>;
   
 
 
@@ -937,6 +994,121 @@ export function createDispatcherTools(
 
 
 
+  const modelChoice: DispatcherToolDef = {
+    name: MODEL_CHOICE_TOOL,
+    description: descriptions[MODEL_CHOICE_TOOL],
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        action: {
+          type: "string",
+          required: false,
+          enum: MODEL_CHOICE_ACTIONS,
+          description:
+            'Optional action. "status" (default) reports the profile-wide ' +
+            'lock, its durability rule and the exact next step. "list" shows ' +
+            "every provider/model route on the active profile and marks the " +
+            'inherited route. "unlock" derives every route, writes the DSH ' +
+            "profile settings entry for new top-level sessions, waits for the " +
+            'write, then unlocks. "lock" relocks; the switch is durable ' +
+            "profile-wide state. An unknown action changes nothing.",
+        },
+        routes: {
+          type: "array",
+          required: false,
+          description:
+            'Optional explicit route selection, valid only with action "unlock". ' +
+            "Each entry names one provider/model pair. Omit the field to unlock " +
+            "every route on the profile; an empty array is an explicit empty " +
+            "selection, which the action refuses. Routes on status/list/lock " +
+            "are a usage error.",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              provider: {
+                type: "string",
+                required: true,
+                description: "Provider id for this route.",
+              },
+              model: {
+                type: "string",
+                required: true,
+                description: "Model id for this route.",
+              },
+            },
+          },
+        },
+      },
+    },
+    async execute(
+      args: Record<string, unknown>,
+    ): Promise<ModelChoiceActionResult> {
+      
+      
+      const action = parseModelChoiceAction(args.action);
+      if (action === null) {
+        return {
+          ok: false,
+          action: "status",
+          unlocked: deps.modelChoice?.accessor.isUnlocked() ?? false,
+          text: modelChoiceUsageText(),
+        };
+      }
+      const seams = deps.modelChoice;
+      if (seams === undefined) {
+        
+        
+        throw new Error(
+          "model_choice is registered but no model-choice seams are wired",
+        );
+      }
+      const run = deps.runModelChoice ?? runModelChoiceAction;
+      const routes = args.routes;
+      if (action !== "unlock") {
+        
+        
+        
+        if (routes !== undefined) {
+          return {
+            ok: false,
+            action,
+            unlocked: seams.accessor.isUnlocked(),
+            text: modelChoiceUsageText(),
+          };
+        }
+        return run(action, "dispatcher", seams);
+      }
+      if (routes === undefined) {
+        
+        return run(action, "dispatcher", seams);
+      }
+      if (!Array.isArray(routes)) {
+        return {
+          ok: false,
+          action,
+          unlocked: seams.accessor.isUnlocked(),
+          text: modelChoiceUsageText(),
+        };
+      }
+      
+      
+      return run(action, "dispatcher", seams, {
+        routes: routes as readonly ModelRoute[],
+      });
+    },
+  };
+
+  
+
+
+
+
+
+
+
+
 
 
 
@@ -1014,6 +1186,37 @@ export function createDispatcherTools(
       
       
       
+      
+      
+      
+      
+      const explicitChoice = [args.model, args.worker_model].some(
+        (value) =>
+          value !== undefined &&
+          value !== null &&
+          !(typeof value === "string" && value.trim() === ""),
+      );
+      if (explicitChoice) {
+        try {
+          await deps.modelChoiceReady?.();
+        } catch {
+          
+          
+          throw new Error(SPAWN_MODEL_CHOICE_READ_ERROR);
+        }
+        
+        
+        let unlocked = false;
+        try {
+          unlocked = deps.modelChoice?.accessor.isUnlocked() === true;
+        } catch {
+          unlocked = false;
+        }
+        if (!unlocked) throw new Error(SPAWN_MODEL_CHOICE_LOCKED_ERROR);
+      }
+      
+      
+      
       const resolvedLeader = await resolveModelArg(
         optionalString(args, "model"),
         "model",
@@ -1080,7 +1283,7 @@ export function createDispatcherTools(
 
   
   
-  const tools: DispatcherToolDef[] = [deliverResult, messageAgent];
+  const tools: DispatcherToolDef[] = [deliverResult, messageAgent, modelChoice];
   if (maySummonDispatchers) tools.push(spawnDispatcher);
   return tools;
 }
