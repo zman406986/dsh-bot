@@ -14,8 +14,6 @@ import {
  * The worker carries NO plugin-local tool of its own (stock-subagent
  * refactor): its interim steer to the dispatcher is the stock `send_message`,
  * and its report is the closing answer the stock completion notice carries.
- * The only worker-scoped registrations left are the dynamic recall tools
- * (ticket 145), built per child by `plugin.ts`.
  */
 export interface WorkerAgentDef {
   /**

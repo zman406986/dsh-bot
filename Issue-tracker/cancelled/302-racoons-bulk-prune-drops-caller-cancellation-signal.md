@@ -1,6 +1,6 @@
 # 302 — RACOONS bulk prune drops the caller cancellation signal
 
-**Status:** open
+**Status:** cancelled — feature removed from dsh-bot; the RACOONS work is tracked in cremator.
 **Labels:** ready-for-agent
 **Priority:** P2
 **Severity:** medium

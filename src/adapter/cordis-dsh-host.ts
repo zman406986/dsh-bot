@@ -637,7 +637,7 @@ export interface CordisDshHostOptions {
    *
    * It routes into the same activation path the `/dsh-bot` command uses
    * (`lifecycle.activate`, hence `bindActivation` → `onActivated` →
-   * `activateToolSurface`), so role, the 8 scoped tools, `recall`, the policy
+   * `activateToolSurface`), so role, the 8 scoped tools, the policy
    * inject and the durability rebuild all come back together. The plugin's activation path is idempotent per session
    * (`parent-agent.ts` `sessions` membership), and the host additionally
    * deduplicates by session id before calling.

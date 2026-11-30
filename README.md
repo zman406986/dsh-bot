@@ -16,7 +16,7 @@ Status: version 0.1.0. It is not published to npm. Install it from a checkout.
 
 - Node.js 22.15 or newer. This is the `engines` floor in `package.json`; the e2e harness needs 22.15 for `zstdDecompressSync`. The fresh-install path was verified with Node 24 and npm 11.
 - A local dsh install that can load plugins. It must be exactly dsh 0.2.2-rc.1: the plugin pins its dsh peer dependency to that version, and dsh enforces exact peer matches, so other 0.2.x versions will not do.
-- npm, for building this repo. The build uses npm workspaces.
+- npm, for building this repo.
 - pnpm, on PATH. `dsh plugin add` forwards to pnpm, and dsh does not bundle it; without pnpm the add fails (exit 127).
 - The cordis framework is a peer dependency. `npm install` fetches it.
 
@@ -41,10 +41,9 @@ The add hardlinks the checkout into the profile (`pnpm file:`). After you rebuil
 
 ## Build
 
-- `npm run build` compiles the vendored libraries and then the plugin, into `lib/`. It runs `build:vendor` first.
-- `npm run build:vendor` compiles only `vendor/racoons/core` and `vendor/racoons/adapter`.
+- `npm run build` compiles the plugin into `lib/`.
 - `npm run build:client` bundles the browser module into the `client/` folder with esbuild. dsh serves that bundle to its web UI.
-- `npm run typecheck` runs `build:vendor`, which emits the vendored libraries, then three no-emit passes: the plugin, the browser module, and the test tree.
+- `npm run typecheck` runs three no-emit passes: the plugin, the browser module, and the test tree.
 
 `lib/` and `client/` are build output. They are git-ignored.
 
@@ -54,7 +53,7 @@ The add hardlinks the checkout into the profile (`pnpm file:`). After you rebuil
 npm test
 ```
 
-This runs the offline suite. It needs no network and no model; every test drives the shipped code through a public seam with a fake host, a fake clock, or a spy. `pretest` compiles the vendored libraries first. The suite is deliberately small — see AGENTS.md "Test policy" for what earns a test and the hard limit on the total.
+This runs the offline suite. It needs no network and no model; every test drives the shipped code through a public seam with a fake host, a fake clock, or a spy. The suite is deliberately small — see AGENTS.md "Test policy" for what earns a test and the hard limit on the total.
 
 The offline suite is the default lane. A second harness, `npm run e2e`, drives a real local dsh process against a scripted model. It needs a dsh install, so it is optional.
 
@@ -105,13 +104,7 @@ Every field is a setting on the plugin's card on dsh's Plugins page. A saved cha
 | `inboxEnabled` | `false` | Optional file inbox. Off starts nothing. |
 | `inboxDir` | `""` | Inbox folder. Empty disables intake even when enabled. |
 | `inboxRescanIntervalMs` | `5000` | Fallback rescan interval. Clamped to a 1000 ms floor. |
-| `racoonsEnabled` | `false` | Optional test feature. Off means racoons is not mounted at all. |
-| `racoonsRecordOnly` | `false` | Only used while racoons is enabled. Records context cleanup without applying the bulk prune. |
-| `racoonsStorageRoot` | `""` | Only used while racoons is enabled. Where the cleanup ledger is stored. Empty uses `<DSH_HOME>/storages/racoons`. |
-| `racoonsContextWindowTokens` | `0` | Only used while racoons is enabled. Context window for the automatic prune. `0` leaves it off. |
 | `microcompactEnabled` | `false` | Clears old tool results on dispatcher sessions. Off, and not yet checked live. |
-
-The context-cleanup library (racoons) is an optional test feature, **off by default and not exposed by the launcher**. The current vendored version is not production-ready. For isolated testing only, configure it directly with `racoonsEnabled: true` and `dev/cordis.racoons.patch.yml`.
 
 ## Project layout
 
@@ -119,7 +112,6 @@ The context-cleanup library (racoons) is an optional test feature, **off by defa
 |---|---|
 | `src/` | Plugin source: the policy core, the dsh adapter, worker prompts, and the browser module. |
 | `test/` | Offline tests. |
-| `vendor/racoons/` | A vendored context-cleanup library. Apache License 2.0; see `vendor/racoons/LICENSE` and `vendor/racoons/PROVENANCE.md`. |
 | `dev/` | The scripted model and the end-to-end harness. |
 | `docs/` | Decisions, research notes, and notes on what the UI shows. |
 | `Issue-tracker/` | Tickets, sorted by status. |
@@ -135,8 +127,6 @@ The context-cleanup library (racoons) is an optional test feature, **off by defa
 ## Licence
 
 MIT. See [LICENSE](LICENSE).
-
-The vendored library under `vendor/racoons/` is under the Apache License 2.0. See `vendor/racoons/LICENSE`.
 
 ## Problems
 
