@@ -94,6 +94,7 @@ export interface StockWorkerModelDefaultBridgeOptions {
 
 
 
+
   readonly spawnDirect?: (
     request: Record<string, unknown>,
     exec: unknown,
@@ -111,7 +112,15 @@ export interface StockWorkerModelDefaultBridgeOptions {
 }
 
 
-export const STOCK_WORKER_NOTICE_KEY = "dshBotNotice";
+
+
+
+
+
+
+
+
+const resultNotices = new WeakMap<object, string>();
 
 
 export function frozenPolicyBypassedNotice(route: string): string {
@@ -122,17 +131,20 @@ export function frozenPolicyBypassedNotice(route: string): string {
 }
 
 
+
+
+
 function withNotice(result: unknown, notices: readonly string[]): unknown {
   if (notices.length === 0) return result;
-  if (result === null || typeof result !== "object" || Array.isArray(result)) return result;
-  return { ...(result as Record<string, unknown>), [STOCK_WORKER_NOTICE_KEY]: notices.join("\n") };
+  if (result === null || typeof result !== "object") return result;
+  resultNotices.set(result, notices.join("\n"));
+  return result;
 }
 
 
 export function stockWorkerNotice(value: unknown): string | undefined {
   if (value === null || typeof value !== "object") return undefined;
-  const notice = (value as Record<string, unknown>)[STOCK_WORKER_NOTICE_KEY];
-  return typeof notice === "string" ? notice : undefined;
+  return resultNotices.get(value);
 }
 
 
