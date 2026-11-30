@@ -137,6 +137,25 @@ export const WORKER_GLYPH = "↳";
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 export const SESSION_KIND_GLYPH_CSS = `
 .multitask-dispatcher-kind-glyph{display:inline-flex;align-items:center;justify-content:center;width:16px;height:20px;line-height:0;overflow:hidden}
 .multitask-dispatcher-kind-glyph__bot{display:block;transform-origin:center;animation:multitask-dispatcher-kind-glyph-bob 3.2s ease-in-out infinite}
@@ -144,6 +163,7 @@ export const SESSION_KIND_GLYPH_CSS = `
 @keyframes multitask-dispatcher-kind-glyph-bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-.75px)}}
 @keyframes multitask-dispatcher-kind-glyph-blink{0%,90%,96%,100%{transform:scaleY(1)}93%{transform:scaleY(.15)}}
 @media (prefers-reduced-motion: reduce){.multitask-dispatcher-kind-glyph__bot,.multitask-dispatcher-kind-glyph__eye{animation:none}}
+@media (hover:hover){[class*="sessionRow"]:has(.multitask-dispatcher-kind-glyph):hover [class*="rowResting"],[class*="sessionRow"]:has(.multitask-dispatcher-kind-glyph)[class*="menuOpen"] [class*="rowResting"]{display:inline-flex}[class*="sessionRow"]:has(.multitask-dispatcher-kind-glyph):hover [class*="rowResting"]>[class*="time"],[class*="sessionRow"]:has(.multitask-dispatcher-kind-glyph):hover [class*="rowResting"]>[class*="pinIndicator"],[class*="sessionRow"]:has(.multitask-dispatcher-kind-glyph)[class*="menuOpen"] [class*="rowResting"]>[class*="time"],[class*="sessionRow"]:has(.multitask-dispatcher-kind-glyph)[class*="menuOpen"] [class*="rowResting"]>[class*="pinIndicator"]{display:none}}
 `;
 
 
