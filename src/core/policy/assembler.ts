@@ -66,6 +66,21 @@ export interface RePresentedNotice {
   readonly status: TerminalWorkerStatus;
   readonly report: string;
   readonly transcriptRef: string | null;
+  
+
+
+
+
+
+
+  readonly redriveAttempts?: number;
+  
+
+
+
+
+
+  readonly stub?: boolean;
 }
 
 
@@ -503,6 +518,27 @@ function appendRePresentedSection(
         ? `${zh ? "记录" : "Transcript"}: ${item.transcriptRef}`
         : `${zh ? "记录" : "Transcript"}: ${zh ? "（无）" : "(none)"}`,
     );
+    const attempts = item.redriveAttempts;
+    if (item.stub === true) {
+      
+      
+      
+      
+      
+      
+      const retry = attempts === undefined
+        ? ""
+        : zh
+          ? `（第 ${attempts} 次重试）`
+          : ` (redrive attempt ${attempts})`;
+      sections.push("");
+      sections.push(
+        zh
+          ? `报告已在更早的唤醒中展示过，此处不再重复${retry}。送达请调用 \`deliver_result(todo_id="${item.todoId}")\`；只有这个调用会把它标记为已送达。`
+          : `The report was already shown in an earlier wake and is not repeated here${retry}. Deliver it with \`deliver_result(todo_id="${item.todoId}")\`; only that marks it delivered.`,
+      );
+      continue;
+    }
     sections.push("");
     
     

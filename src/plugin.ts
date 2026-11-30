@@ -1,5 +1,5 @@
 import z from "@deepseek-ai/schemastery";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -115,6 +115,10 @@ import {
   routeAllowed,
   type ModelRouteGateSettings,
 } from "./core/model-route-gate.js";
+import {
+  installGracefulStopRestore,
+  type GracefulStopProcessLike,
+} from "./adapter/graceful-stop-restore.js";
 import { clampActivity, emptyReportPlaceholder } from "./core/report-clamp.js";
 import {
   PEER_DIRECT_CONVERSATION_ID,
@@ -332,9 +336,43 @@ type CordisContext = AdapterContext & {
 
 
 
+  process?: GracefulStopProcessLike;
+  
+
+
+
+
+
+  root?: unknown;
+  
+
+
+
 
   profileContext?: { readonly name?: unknown };
 };
+
+
+
+
+
+
+
+function readProcessSeam(ctx: CordisContext): GracefulStopProcessLike | undefined {
+  try {
+    if (ctx.process !== undefined) return ctx.process;
+  } catch {
+    
+  }
+  try {
+    
+    
+    if (ctx.root === undefined) return undefined;
+    return (globalThis as { process?: GracefulStopProcessLike }).process;
+  } catch {
+    return undefined;
+  }
+}
 
 
 
@@ -349,6 +387,26 @@ function readProfileContext(ctx: CordisContext): unknown {
   }
   try {
     return ctx.get?.("profileContext");
+  } catch {
+    return undefined;
+  }
+}
+
+
+
+
+
+function resolveProfilePatchPath(profileContext: unknown): string | undefined {
+  if (typeof profileContext !== "object" || profileContext === null) {
+    return undefined;
+  }
+  try {
+    const patchPath = (profileContext as { readonly patchPath?: unknown })
+      .patchPath;
+    if (typeof patchPath !== "string" || patchPath.length === 0) {
+      return undefined;
+    }
+    return patchPath;
   } catch {
     return undefined;
   }
@@ -650,6 +708,114 @@ function representedReportBody(
 
 
 
+function bodyFingerprint(text: string): string {
+  return createHash("sha256").update(text.trim(), "utf8").digest("hex");
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+const shownReportBodiesByCore = new WeakMap<
+  Multitask,
+  Map<string, Map<string, Set<string>>>
+>();
+
+function shownReportBodiesOf(
+  multitask: Multitask,
+  sessionId: string,
+  workerId: string,
+): Set<string> | undefined {
+  return shownReportBodiesByCore
+    .get(multitask)
+    ?.get(sessionId)
+    ?.get(workerId);
+}
+
+function noteReportBodyShown(
+  multitask: Multitask,
+  sessionId: string,
+  workerId: string,
+  fingerprint: string,
+): void {
+  let bySession = shownReportBodiesByCore.get(multitask);
+  if (bySession === undefined) {
+    bySession = new Map();
+    shownReportBodiesByCore.set(multitask, bySession);
+  }
+  let byWorker = bySession.get(sessionId);
+  if (byWorker === undefined) {
+    byWorker = new Map();
+    bySession.set(sessionId, byWorker);
+  }
+  let seen = byWorker.get(workerId);
+  if (seen === undefined) {
+    seen = new Set();
+    byWorker.set(workerId, seen);
+  }
+  seen.add(fingerprint);
+}
+
+
+
+
+
+
+
+
+
+
+
+
+function rePresentedBodyIsStub(
+  multitask: Multitask,
+  sessionId: string,
+  workerId: string,
+  body: string,
+  redriveAttempts: number,
+): boolean {
+  const fingerprint = bodyFingerprint(body);
+  const shown = shownReportBodiesOf(multitask, sessionId, workerId);
+  if (shown !== undefined) {
+    if (shown.has(fingerprint)) return true;
+    noteReportBodyShown(multitask, sessionId, workerId, fingerprint);
+    return false;
+  }
+  const settleRecordPresent =
+    multitask.settleRecords?.lookup(sessionId, workerId) !== undefined;
+  const durableOpportunitySpent = redriveAttempts >= 1;
+  noteReportBodyShown(multitask, sessionId, workerId, fingerprint);
+  return settleRecordPresent || durableOpportunitySpent;
+}
+
+
+
+
+
+
 
 
 
@@ -754,6 +920,20 @@ export function composeWakeText(
   
   
   
+  for (const notice of notices) {
+    noteReportBodyShown(
+      multitask,
+      sessionId,
+      notice.workerId,
+      bodyFingerprint(notice.report),
+    );
+  }
+
+  
+  
+  
+  
+  
   
   
   
@@ -766,18 +946,28 @@ export function composeWakeText(
     if (summary.status !== "completed" && summary.status !== "error") continue;
     const status = summary.status;
     const transcriptRef = summary.transcriptRef ?? todo.workerId;
+    const report = representedReportBody(
+      status,
+      multitask.settleRecords?.lookup(sessionId, todo.workerId)?.resultText,
+      transcriptRef,
+      options?.restoredWorkerOf?.(todo.workerId) === true,
+    );
+    const stub = rePresentedBodyIsStub(
+      multitask,
+      sessionId,
+      todo.workerId,
+      report,
+      todo.redriveAttempts,
+    );
     rePresented.push({
       todoId: todo.id,
       workerId: todo.workerId,
       title: summary.title,
       status,
-      report: representedReportBody(
-        status,
-        multitask.settleRecords?.lookup(sessionId, todo.workerId)?.resultText,
-        transcriptRef,
-        options?.restoredWorkerOf?.(todo.workerId) === true,
-      ),
+      report,
       transcriptRef,
+      redriveAttempts: todo.redriveAttempts,
+      ...(stub ? { stub: true } : {}),
     });
     seen.add(todo.workerId);
   }
@@ -993,8 +1183,12 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
   
+  
+  
+  const activeProfileContext = readProfileContext(ctx);
+  const activeProfilePatchPath = resolveProfilePatchPath(activeProfileContext);
   const activeProfile = resolveActiveProfileName(
-    readProfileContext(ctx),
+    activeProfileContext,
     process.argv.slice(2),
   );
   const markers: StorageDomainDurability = createStorageDomainDurability(
@@ -1028,7 +1222,12 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   };
   
   
-  const modelChoiceSettings = createSubagentModelSelectionSettingsSeam(ctx);
+  const modelChoiceSettings = createSubagentModelSelectionSettingsSeam(
+    ctx,
+    activeProfilePatchPath === undefined
+      ? {}
+      : { patchPath: activeProfilePatchPath },
+  );
   const modelChoiceSettingsGate = createModelChoiceSettingsWriteGate(
     modelChoiceSettings,
     logWarning,
@@ -2914,6 +3113,86 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
   
+  
+  
+  
+  
+  
+  let modelChoiceSettingsRestoreTask: Promise<void> | undefined;
+  const restoreModelChoiceSettings = (): Promise<void> => {
+    modelChoiceSettingsRestoreTask ??= (async () => {
+      
+      
+      
+      tearingDown = true;
+      modelChoiceSettingsGate.block();
+      
+      
+      
+      
+      
+      
+      await modelChoiceSettingsGate.settleWrites();
+      await runIsolatedAsync(
+        "model-choice settings restore",
+        () =>
+          restoreSubagentModelSelectionSettings(
+            modelChoiceSettings,
+            modelChoiceSettingsGate.bootRow(),
+            modelChoiceSettingsGate.lastWritten(),
+            logWarning,
+            { inspectDurable: () => modelChoiceSettings.inspectDurable() },
+          ),
+      );
+    })().catch((error) => {
+      
+      
+      logWarning("model-choice settings restore failed: " + (error instanceof Error ? error.message : String(error)));
+    });
+    return modelChoiceSettingsRestoreTask;
+  };
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  ctx.effect(
+    () => {
+      const processSeam = readProcessSeam(ctx);
+      
+      
+      
+      
+      
+      
+      
+      if (processSeam === undefined) return () => {};
+      const hook = installGracefulStopRestore({
+        process: processSeam,
+        restore: restoreModelChoiceSettings,
+        warn: logWarning,
+      });
+      return () => hook.dispose();
+    },
+    "multitask-dispatcher: graceful stop restore",
+  );
+
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
   ctx.effect(
     () => async () => {
       
@@ -2925,33 +3204,7 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       
       
-      tearingDown = true;
-      
-      
-      
-      modelChoiceSettingsGate.block();
-      
-      
-      
-      
-      
-      
-      
-      
-      
-      const settingsRestore = (async () => {
-        await modelChoiceSettingsGate.settleWrites();
-        await runIsolatedAsync(
-          "model-choice settings restore",
-          () =>
-            restoreSubagentModelSelectionSettings(
-              modelChoiceSettings,
-              modelChoiceSettingsGate.bootRow(),
-              modelChoiceSettingsGate.lastWritten(),
-              logWarning,
-            ),
-        );
-      })();
+      const settingsRestore = restoreModelChoiceSettings();
       runIsolated("wake bus dispose", () => multitask.dispose());
       runIsolated("host dispose", () => host.dispose());
       runIsolated("lifecycle unbind", () => lifecycle.unbind());
