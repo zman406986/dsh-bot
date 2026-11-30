@@ -320,6 +320,32 @@ export const localeDictionary: LocaleDictionary = {
     
     
     
+    
+    "settings.card.field.workerDefaultProvider.label": "Default worker provider",
+    "settings.card.field.workerDefaultProvider.hint":
+      "Provider of the route new workers run on when the dispatcher names none. Takes effect on the next spawn, including in chats that already exist. Leave empty to inherit the dispatcher's route.",
+    "settings.card.field.workerDefaultModel.label": "Default worker model",
+    "settings.card.field.workerDefaultModel.hint":
+      "Model of the default worker route. Both halves must be set for the default to apply.",
+    "settings.card.field.leaderDefaultProvider.label": "Default team-leader provider",
+    "settings.card.field.leaderDefaultProvider.hint":
+      "Provider of the route a newly summoned team leader runs on when the spawn names none. Leave empty to inherit the current route.",
+    "settings.card.field.leaderDefaultModel.label": "Default team-leader model",
+    "settings.card.field.leaderDefaultModel.hint":
+      "Model of the default team-leader route. Both halves must be set for the default to apply.",
+    "settings.card.field.allowedRoutes.label": "Allowed model routes",
+    "settings.card.field.allowedRoutes.hint":
+      "Routes an explicit spawn may name, as provider/model. Empty: the plugin adds no restriction (the model_choice command decides as before). Non-empty: a route off the list is refused, defaults off the list are ignored, and the list is also written to DSH's stock subagent allowlist so new chats agree. Takes effect on the next spawn.",
+    
+    "settings.card.route.none": "(none — inherit)",
+    "settings.card.route.provider": "Provider",
+    "settings.card.route.model": "Model",
+    "settings.card.route.add": "Add route",
+    "settings.card.route.remove": "Remove",
+    "settings.card.route.empty": "No routes yet. The list is empty.",
+    
+    
+    
     "settings.card.field.racoonsEnabled.label": "Enable Racoons",
     "settings.card.field.racoonsEnabled.hint":
       "Off by default. When on, racoons records every chat in this process to a per-chat ledger on disk and may prune old context; removed content stays restorable by recall id. Meant for manual test launches only.",
@@ -648,6 +674,31 @@ export const localeDictionary: LocaleDictionary = {
     "settings.card.field.microcompactEnabled.label": "微压缩旧工具结果",
     "settings.card.field.microcompactEnabled.hint":
       "开启后，当会话占用超过模型窗口的固定比例时，清空较早的工具输出，只保留最新的若干条。这会改写历史，因此从最早被清空的位置起，提供方的提示缓存会重新开始。",
+    
+    
+    
+    "settings.card.field.workerDefaultProvider.label": "默认工作单元提供方",
+    "settings.card.field.workerDefaultProvider.hint":
+      "调度器未指定路由时，新工作单元所用路由的提供方。下一次派生即生效，包括已存在的会话。留空则继承调度器的路由。",
+    "settings.card.field.workerDefaultModel.label": "默认工作单元模型",
+    "settings.card.field.workerDefaultModel.hint":
+      "默认工作单元路由的模型。两半都填写后默认路由才会生效。",
+    "settings.card.field.leaderDefaultProvider.label": "默认团队负责人提供方",
+    "settings.card.field.leaderDefaultProvider.hint":
+      "召唤团队负责人而未指定路由时，其运行路由的提供方。留空则继承当前路由。",
+    "settings.card.field.leaderDefaultModel.label": "默认团队负责人模型",
+    "settings.card.field.leaderDefaultModel.hint":
+      "默认团队负责人路由的模型。两半都填写后默认路由才会生效。",
+    "settings.card.field.allowedRoutes.label": "允许的模型路由",
+    "settings.card.field.allowedRoutes.hint":
+      "显式派生可以指定的路由，格式为 提供方/模型。为空：插件不加限制（仍由 model_choice 命令决定，与之前一致）。非空：不在列表中的路由会被拒绝，不在列表中的默认路由会被忽略，并且该列表也会写入 DSH 自带的 subagent 允许列表，使新会话保持一致。下一次派生即生效。",
+    
+    "settings.card.route.none": "（无 — 继承）",
+    "settings.card.route.provider": "提供方",
+    "settings.card.route.model": "模型",
+    "settings.card.route.add": "添加路由",
+    "settings.card.route.remove": "移除",
+    "settings.card.route.empty": "暂无路由。列表为空。",
     
     
     

@@ -113,6 +113,10 @@ export interface EnqueueExternalJobInput {
   readonly promptText: string;
   
   readonly title?: string;
+  
+  readonly enqueuedAtMs?: number;
+  
+  readonly origin?: string;
 }
 
 
@@ -320,7 +324,17 @@ export interface MultitaskOptions {
 
 
   readonly isAgentAlive?: (workerId: string) => boolean;
+  
+  readonly now?: () => number;
 }
+
+
+
+
+
+
+
+export const DORMANT_WAKE_IN_FLIGHT_TTL_MS = 10 * 60_000;
 
 
 
@@ -736,6 +750,16 @@ export function createMultitask(
 
 
   const steerSendInFlight = new Set<string>();
+  
+
+
+
+
+
+
+
+  const dormantWakeInFlight = new Map<string, number>();
+  const nowMs = options?.now ?? Date.now;
   
 
 
@@ -2013,7 +2037,28 @@ export function createMultitask(
             
             
             
-            await wake.call(host, workerId, wrapParentCorrection(message));
+            
+            
+            
+            
+            const markedAt = dormantWakeInFlight.get(workerId);
+            if (
+              markedAt !== undefined &&
+              nowMs() - markedAt < DORMANT_WAKE_IN_FLIGHT_TTL_MS
+            ) {
+              return {
+                ok: false,
+                reason: "already-reviving",
+                detail: `a dormant revive for worker ${workerId} is already in flight; the correction rides it`,
+              };
+            }
+            dormantWakeInFlight.set(workerId, nowMs());
+            try {
+              await wake.call(host, workerId, wrapParentCorrection(message));
+            } catch (error) {
+              dormantWakeInFlight.delete(workerId);
+              throw error;
+            }
             return { ok: true, dormant: true };
           }
         }
@@ -2095,6 +2140,9 @@ export function createMultitask(
         
         if (!workers.has(workerId)) {
           adoptedAwaitingMarker.set(workerId, parentSessionId);
+          
+          
+          dormantWakeInFlight.delete(workerId);
         }
         return false;
       }
@@ -2121,6 +2169,8 @@ export function createMultitask(
         redriveAttempts: hold.redriveAttempts ?? 0,
         ...(hold.runId !== undefined ? { runId: hold.runId } : {}),
       });
+      
+      dormantWakeInFlight.delete(workerId);
       
       
       
@@ -2222,6 +2272,8 @@ export function createMultitask(
         history.set(previous.runId, previous);
       }
       workers.set(workerId, record);
+      
+      dormantWakeInFlight.delete(workerId);
       
       todoLedger.linkWorker(todo.id, workerId, streamKey);
       
@@ -2331,6 +2383,8 @@ export function createMultitask(
           jobId: input.jobId,
           promptText: input.promptText,
           jobDir: input.jobDir,
+          ...(input.enqueuedAtMs !== undefined ? { enqueuedAtMs: input.enqueuedAtMs } : {}),
+          ...(input.origin !== undefined ? { origin: input.origin } : {}),
         },
       });
       notifyRosterChanged(input.sessionId);

@@ -91,6 +91,11 @@ import {
   type SettingsCardStore,
 } from "./settings-card-store.js";
 import { createPluginSettingsCard } from "./settings-card.js";
+import {
+  createModelCatalogFeed,
+  type ModelCatalogFeed,
+  type ModelCatalogRemoteLike,
+} from "./model-catalog-feed.js";
 import { createRosterPanel } from "./panel.js";
 import {
   shellSeatHostsPanel,
@@ -203,6 +208,7 @@ export function applyClientModule(
   store: RosterStore,
   card: SettingsCardStore = createSettingsCardStore(),
   onboarding: OnboardingStore = createOnboardingStore(),
+  catalog: ModelCatalogFeed = createModelCatalogFeed(() => catalogRemoteOf(ctx)),
 ): ClientModuleComposition {
   
   
@@ -275,11 +281,18 @@ export function applyClientModule(
   
   
   
+  
+  
+  
+  ctx.effect(
+    () => () => catalog.dispose(),
+    "multitask-dispatcher: settings card model catalog",
+  );
   ctx.slots.inject(PLUGINS_ROW_CONFIG_SLOT, () => {
     const t = ctx.locale.bind(LOCALE_NAMESPACE);
     return ctx.slots.register(
       settingsCardRegistration(),
-      createPluginSettingsCard(t, card),
+      createPluginSettingsCard(t, card, catalog),
     );
   });
 
@@ -419,6 +432,21 @@ export interface ShellMirrorFeedWiring {
 
 
 
+
+
+
+
+
+
+
+function catalogRemoteOf(ctx: ClientContext): ModelCatalogRemoteLike | undefined {
+  const session = resolveShellService<ClientRemoteLike["session"]>(ctx, "remote.session");
+  if (session !== undefined && session !== null && typeof session.modelCatalog === "function") {
+    return { session };
+  }
+  const remote = resolveShellService<ClientRemoteLike>(ctx, "remote");
+  return remote === undefined || remote === null ? undefined : remote;
+}
 
 export function resolveShellService<T>(
   ctx: ClientContext,

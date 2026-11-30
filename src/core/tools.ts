@@ -40,6 +40,14 @@ import {
 } from "./model-choice-action.js";
 import type { ModelChoiceUpdatedBy } from "./model-choice.js";
 import {
+  modelRouteGateActive,
+  resolveModelRoute,
+  type ModelRouteGateSettings,
+  type ModelRouteRole,
+  valueNotAllowedMessage,
+} from "./model-route-gate.js";
+import { parseRouteToken } from "./model-choice-routes.js";
+import {
   formatDeliverResultRecorded,
   formatDeliverResultUnknownTarget,
   formatMessageAgentRateLimited,
@@ -231,6 +239,14 @@ export interface DispatcherToolDeps {
 
 
   readonly modelChoiceReady?: () => Promise<void>;
+  
+
+
+
+
+
+
+  readonly modelRouteGate?: () => ModelRouteGateSettings | undefined;
   
 
 
@@ -1196,7 +1212,35 @@ export function createDispatcherTools(
           value !== null &&
           !(typeof value === "string" && value.trim() === ""),
       );
-      if (explicitChoice) {
+      
+      
+      
+      
+      
+      const routeSettings = deps.modelRouteGate?.();
+      const settingsOwnRoutes =
+        routeSettings !== undefined && modelRouteGateActive(routeSettings);
+      if (explicitChoice && settingsOwnRoutes) {
+        const allowed = routeSettings.allowedRoutes;
+        const named: ReadonlyArray<readonly [ModelRouteRole, unknown]> = [
+          ["leader", args.model],
+          ["worker", args.worker_model],
+        ];
+        for (const [role, value] of named) {
+          if (
+            value === undefined ||
+            value === null ||
+            (typeof value === "string" && value.trim() === "")
+          ) {
+            continue;
+          }
+          const token = typeof value === "string" ? value.trim() : String(value);
+          const route = parseRouteToken(token);
+          if (route instanceof Error) throw new Error(valueNotAllowedMessage(token, allowed));
+          const decision = resolveModelRoute(routeSettings, role, route);
+          if (decision.kind === "rejected") throw new Error(decision.message);
+        }
+      } else if (explicitChoice) {
         try {
           await deps.modelChoiceReady?.();
         } catch {

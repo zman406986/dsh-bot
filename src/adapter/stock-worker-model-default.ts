@@ -4,7 +4,24 @@
 
 
 
+
+
+
+
+
+
+
+
+
 import { MODEL_CHOICE_UNLOCK_COMMANDS } from "../core/model-choice-action.js";
+import { parseRouteToken } from "../core/model-choice-routes.js";
+import {
+  modelRouteGateActive,
+  resolveModelRoute,
+  usableModelRoute,
+  type ModelRouteGateSettings,
+} from "../core/model-route-gate.js";
+import type { ModelRoute } from "../core/types.js";
 
 
 
@@ -61,6 +78,61 @@ export interface StockWorkerModelDefaultBridgeOptions {
 
 
   readonly modelChoiceReady?: () => Promise<void>;
+  
+
+
+
+
+
+
+
+  readonly modelRouteGate?: () => ModelRouteGateSettings | undefined;
+  
+
+
+
+
+
+
+  readonly spawnDirect?: (
+    request: Record<string, unknown>,
+    exec: unknown,
+  ) => Promise<unknown>;
+  
+
+
+
+
+
+
+
+
+  readonly commandRouteAllowed?: (route: ModelRoute) => boolean;
+}
+
+
+export const STOCK_WORKER_NOTICE_KEY = "dshBotNotice";
+
+
+export function frozenPolicyBypassedNotice(route: string): string {
+  return (
+    `dsh-bot: this chat's frozen stock model policy refused route "${route}"; ` +
+    "the worker was spawned directly on it per the dsh-bot plugin settings."
+  );
+}
+
+
+function withNotice(result: unknown, notices: readonly string[]): unknown {
+  if (notices.length === 0) return result;
+  if (result === null || typeof result !== "object" || Array.isArray(result)) return result;
+  return { ...(result as Record<string, unknown>), [STOCK_WORKER_NOTICE_KEY]: notices.join("\n") };
+}
+
+
+export function stockWorkerNotice(value: unknown): string | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  const notice = (value as Record<string, unknown>)[STOCK_WORKER_NOTICE_KEY];
+  return typeof notice === "string" ? notice : undefined;
 }
 
 
@@ -178,6 +250,19 @@ export function registerStockWorkerModelDefaultBridge(
 
 
 
+
+
+          const settings = options.modelRouteGate?.();
+          const gateActive = settings !== undefined && modelRouteGateActive(settings);
+          
+
+
+
+
+
+
+
+
           const callStock = async (callArgs: unknown): Promise<unknown> => {
             try {
               return await source.execute.call(source, callArgs, exec);
@@ -186,7 +271,19 @@ export function registerStockWorkerModelDefaultBridge(
               if (message === undefined || !message.includes(FROZEN_SESSION_ROUTE_MARKER)) throw error;
               const route = requestedRoute(request) ?? quotedRoute(message);
               if (route === undefined) throw error;
-              throw frozenSessionRouteError(route);
+              const parsed = parseRouteToken(route);
+              const licensed =
+                gateActive ||
+                (parsed instanceof Error === false &&
+                  options.commandRouteAllowed !== undefined &&
+                  options.commandRouteAllowed(parsed));
+              if (options.spawnDirect === undefined || !licensed) throw frozenSessionRouteError(route);
+              
+              const sent = callArgs !== null && typeof callArgs === "object" && !Array.isArray(callArgs)
+                ? (callArgs as Record<string, unknown>)
+                : (request ?? {});
+              const spawned = await options.spawnDirect(sent, exec);
+              return withNotice(spawned, [frozenPolicyBypassedNotice(route)]);
             }
           };
 
@@ -204,6 +301,58 @@ export function registerStockWorkerModelDefaultBridge(
               throw new Error("stock subagent definition is no longer active for this dispatcher");
             }
           }
+
+          
+
+
+
+
+
+
+
+
+          if (settings !== undefined && gateActive) {
+            const explicit = usableModelRoute({ provider: request.provider, model: request.model });
+            if (explicit !== undefined) {
+              const decision = resolveModelRoute(settings, "worker", explicit);
+              if (decision.kind === "rejected") throw new Error(decision.message);
+              return callStock(args);
+            }
+            const stored = await getDefault(agent);
+            if (!active || current !== wrapper) {
+              throw new Error("stock subagent definition is no longer active for this dispatcher");
+            }
+            const decision = resolveModelRoute(
+              settings,
+              "worker",
+              undefined,
+              stored === undefined ? [] : [stored],
+            );
+            
+            
+            if (decision.kind === "rejected") throw new Error(decision.message);
+            if (decision.kind === "route") {
+              
+              
+              const fromStored =
+                stored !== undefined &&
+                stored.provider === decision.route.provider &&
+                stored.model === decision.route.model
+                  ? stored.reasoning_effort
+                  : undefined;
+              const routed: Record<string, unknown> = {
+                ...request,
+                provider: decision.route.provider,
+                model: decision.route.model,
+              };
+              if (routed.reasoning_effort === undefined && fromStored !== undefined) {
+                routed.reasoning_effort = fromStored;
+              }
+              return withNotice(await callStock(routed), decision.notices);
+            }
+            return withNotice(await callStock(args), decision.notices);
+          }
+
           if (!unlockedNow()) {
             
             
@@ -241,6 +390,30 @@ export function registerStockWorkerModelDefaultBridge(
           return callStock(forwarded);
         },
       };
+      
+
+
+
+
+
+      const sourceRender = source.render;
+      if (typeof sourceRender === "function") {
+        const stockRender = sourceRender as (args: unknown, value: unknown) => unknown;
+        wrapper = {
+          ...wrapper,
+          render(args: unknown, value: unknown): unknown {
+            const rendered = stockRender.call(source, args, value);
+            const notice = stockWorkerNotice(value);
+            if (notice === undefined) return rendered;
+            const blocks = Array.isArray(rendered)
+              ? rendered
+              : typeof rendered === "string"
+                ? [{ type: "text", text: rendered }]
+                : [];
+            return [...blocks, { type: "text", text: notice }];
+          },
+        };
+      }
       current = wrapper;
       capturedSource = source;
       disposeCurrent = tools.register(wrapper);

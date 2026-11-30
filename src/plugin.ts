@@ -108,6 +108,13 @@ import {
   type SubagentModelSelectionSettingsSeam,
   type SubagentModelSelectionSnapshot,
 } from "./adapter/model-choice-settings.js";
+import { createModelRouteStockRowSync } from "./adapter/model-route-settings-sync.js";
+import { SETTINGS_NAMESPACE } from "./adapter/settings-section.js";
+import {
+  readModelRouteGateSettings,
+  routeAllowed,
+  type ModelRouteGateSettings,
+} from "./core/model-route-gate.js";
 import { clampActivity, emptyReportPlaceholder } from "./core/report-clamp.js";
 import {
   PEER_DIRECT_CONVERSATION_ID,
@@ -212,6 +219,24 @@ export const Config = z.object({
 
 
   microcompactEnabled: z.boolean().default(false).volatile(),
+  
+
+
+
+
+
+
+
+
+
+  workerDefaultProvider: z.string().default("").volatile(),
+  workerDefaultModel: z.string().default("").volatile(),
+  leaderDefaultProvider: z.string().default("").volatile(),
+  leaderDefaultModel: z.string().default("").volatile(),
+  allowedRoutes: z
+    .array(z.object({ provider: z.string().default(""), model: z.string().default("") }))
+    .default([])
+    .volatile(),
 });
 
 export const name = "multitask-dispatcher";
@@ -264,6 +289,15 @@ export interface PluginConfig {
   inboxRescanIntervalMs?: { get(): number | undefined };
   
   microcompactEnabled?: { get(): boolean | undefined };
+  
+
+
+
+  workerDefaultProvider?: { get(): string | undefined };
+  workerDefaultModel?: { get(): string | undefined };
+  leaderDefaultProvider?: { get(): string | undefined };
+  leaderDefaultModel?: { get(): string | undefined };
+  allowedRoutes?: { get(): readonly { provider?: unknown; model?: unknown }[] | undefined };
 }
 
 
@@ -437,7 +471,13 @@ export function clampInboxJobPrompt(
 
 
 function renderInboxJobBlock(
-  job: { readonly jobId: string; readonly promptText: string; readonly jobDir: string },
+  job: {
+    readonly jobId: string;
+    readonly promptText: string;
+    readonly jobDir: string;
+    readonly enqueuedAtMs?: number;
+    readonly origin?: string;
+  },
   source: InboxPromptSource,
   charBudget: number,
 ): { readonly block: string; readonly used: number } {
@@ -457,6 +497,15 @@ function renderInboxJobBlock(
   return {
     block: [
       `### Inbox job ${safeId}`,
+      
+      
+      ...(job.enqueuedAtMs !== undefined
+        ? [
+            `- Received: ${new Date(job.enqueuedAtMs).toISOString()} · From: ${
+              job.origin ?? job.jobDir
+            }`,
+          ]
+        : []),
       INBOX_JOB_UNTRUSTED_NOTICE,
       INBOX_JOB_FENCE_OPEN,
       text,
@@ -476,6 +525,8 @@ export function assembleInboxJobsSection(
     readonly jobId: string;
     readonly promptText: string;
     readonly jobDir: string;
+    readonly enqueuedAtMs?: number;
+    readonly origin?: string;
   }[],
   sourceOf?: (jobId: string) => InboxPromptSource | null,
 ): string {
@@ -1001,6 +1052,48 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       NEUTRAL_SUBAGENT_MODEL_SELECTION_SETTINGS,
     );
 
+  
+  
+  
+  
+  const readModelRouteGate = (): ModelRouteGateSettings =>
+    readModelRouteGateSettings({
+      workerDefaultProvider: config.workerDefaultProvider?.get(),
+      workerDefaultModel: config.workerDefaultModel?.get(),
+      leaderDefaultProvider: config.leaderDefaultProvider?.get(),
+      leaderDefaultModel: config.leaderDefaultModel?.get(),
+      allowedRoutes: config.allowedRoutes?.get(),
+    });
+  
+
+
+
+
+
+
+
+  const modelRouteStockRowSync = createModelRouteStockRowSync({
+    readRow: () => {
+      const snapshot = inspectModelChoiceSettings();
+      return snapshot.status === "valid" ? snapshot.payload.allowedModels : undefined;
+    },
+    writeRow: writeModelChoiceSettings,
+    logWarning,
+  });
+  const syncModelRouteStockRow = (): void => {
+    void modelRouteStockRowSync.sync(readModelRouteGate());
+  };
+  
+  const liveModelRouteGate = (): ModelRouteGateSettings => {
+    syncModelRouteStockRow();
+    return readModelRouteGate();
+  };
+  
+  const onSettingsDocumentUpdated = (namespace: unknown): void => {
+    if (namespace === SETTINGS_NAMESPACE) syncModelRouteStockRow();
+  };
+  void modelChoice.whenReady().then(syncModelRouteStockRow, () => undefined);
+
   const modelChoiceActionDeps: ModelChoiceActionDeps = {
     accessor: modelChoice,
     listRoutes: listModelChoiceRoutes,
@@ -1349,6 +1442,8 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     
     workerAgentDef,
     language,
+    
+    modelRouteGate: liveModelRouteGate,
     composeWakeText: (sessionId) => {
       if (multitaskRef === null) return null;
       
@@ -1792,6 +1887,9 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       modelChoiceReady: () => modelChoice.whenReady(),
       
       
+      modelRouteGate: liveModelRouteGate,
+      
+      
       language,
       
       
@@ -1889,6 +1987,26 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
           
           isModelChoiceUnlocked: () => modelChoice.isUnlocked(),
           modelChoiceReady: () => modelChoice.whenReady(),
+          
+          
+          
+          
+          modelRouteGate: liveModelRouteGate,
+          
+          
+          
+          
+          commandRouteAllowed: (route) =>
+            modelChoice.mode() === "all" ||
+            (modelChoice.mode() === "subset" && routeAllowed(modelChoice.routes(), route)),
+          spawnDirect: async (request, exec) => {
+            const signal = (exec as { signal?: unknown } | null)?.signal;
+            return host.spawnWorkerDirect(
+              agent,
+              request,
+              signal instanceof AbortSignal ? signal : new AbortController().signal,
+            );
+          },
         }));
       } else if (agent !== undefined) {
         
@@ -2266,25 +2384,39 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
 
 
 
-  const presentInboxJob = async (
+  
+
+
+
+
+
+
+  type StagedInboxPresent =
+    | {
+        readonly kind: "staged";
+        readonly checkpointKey: string;
+        readonly sessionId: string;
+        readonly todoId: string | null;
+      }
+    | { readonly kind: "skipped" };
+  const stageInboxJobPresent = (
     jobId: string,
     jobDir: string,
     promptText: string,
-    source: InboxPromptSource = "unknown",
-  ): Promise<void> => {
+    source: InboxPromptSource,
+    checkpoint: InboxJobCheckpoint | undefined,
+    labels?: { readonly enqueuedAtMs?: number; readonly origin?: string },
+  ): StagedInboxPresent => {
     if (!isValidInboxJobId(jobId)) {
       inboxError(
         new Error("unsafe job id; refusing to present it"),
         `present ${safeInboxJobId(jobId)}`,
       );
-      return;
+      return { kind: "skipped" };
     }
     const sessionId = lifecycle.dispatcherSessionIds()[0];
-    if (sessionId === undefined) return;
+    if (sessionId === undefined) return { kind: "skipped" };
     const checkpointKey = inboxCheckpointKey(jobId);
-    const checkpoint: InboxJobCheckpoint | undefined = await markers.inbox
-      .get(checkpointKey)
-      .catch(() => undefined);
     if (checkpoint !== undefined && isTerminalInboxState(checkpoint.state)) {
       
       
@@ -2294,7 +2426,7 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
         ),
         `present ${jobId}`,
       );
-      return;
+      return { kind: "skipped" };
     }
     if (
       checkpoint !== undefined &&
@@ -2311,7 +2443,7 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
           (todo) =>
             todo.external?.kind === "inbox" && todo.external.jobId === jobId,
         );
-      if (ownerTodo !== undefined) return;
+      if (ownerTodo !== undefined) return { kind: "skipped" };
     }
     
     
@@ -2324,27 +2456,63 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       
       title: `Inbox job ${safeInboxJobId(jobId)}`,
+      ...(labels?.enqueuedAtMs !== undefined
+        ? { enqueuedAtMs: labels.enqueuedAtMs }
+        : {}),
+      ...(labels?.origin !== undefined ? { origin: labels.origin } : {}),
     });
+    return {
+      kind: "staged",
+      checkpointKey,
+      sessionId,
+      todoId: result.ok ? result.todoId : null,
+    };
+  };
+
+  
+
+
+
+
+
+  const commitInboxJobPresent = async (
+    jobId: string,
+    jobDir: string,
+    staged: StagedInboxPresent,
+  ): Promise<void> => {
+    if (staged.kind === "skipped") return;
     const nowMs = Date.now();
-    
-    
     const latest = await markers.inbox
-      .get(checkpointKey)
+      .get(staged.checkpointKey)
       .catch(() => undefined);
     if (latest !== undefined && isTerminalInboxState(latest.state)) return;
     await markers.inbox
       .record({
-        jobId: checkpointKey,
+        jobId: staged.checkpointKey,
         state: "presented",
         jobDir,
-        sessionId,
-        todoId: result.ok ? result.todoId : (latest?.todoId ?? null),
+        sessionId: staged.sessionId,
+        todoId: staged.todoId ?? (latest?.todoId ?? null),
         claimedAtMs: latest?.claimedAtMs ?? nowMs,
         presentedAtMs: latest?.presentedAtMs ?? nowMs,
         endedAtMs: null,
         presentAttempts: (latest?.presentAttempts ?? 0) + 1,
       })
       .catch((error) => inboxError(error, `checkpoint presented ${jobId}`));
+  };
+
+  const presentInboxJob = async (
+    jobId: string,
+    jobDir: string,
+    promptText: string,
+    source: InboxPromptSource = "unknown",
+  ): Promise<void> => {
+    const checkpointKey = inboxCheckpointKey(jobId);
+    const checkpoint: InboxJobCheckpoint | undefined = await markers.inbox
+      .get(checkpointKey)
+      .catch(() => undefined);
+    const staged = stageInboxJobPresent(jobId, jobDir, promptText, source, checkpoint);
+    await commitInboxJobPresent(jobId, jobDir, staged);
   };
 
   
@@ -2418,6 +2586,19 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       inboxError(error, "boot rescan list");
       return;
     }
+    
+    
+    
+    
+    
+    
+    const collect: {
+      checkpoint: InboxJobCheckpoint;
+      jobId: string;
+      dir: string;
+      text: string;
+      source: InboxPromptSource;
+    }[] = [];
     for (const checkpoint of checkpoints) {
       
       
@@ -2515,12 +2696,46 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
         );
         continue;
       }
-      await presentInboxJob(
-        jobId,
-        dir,
-        resolvedText.text,
-        resolvedText.source,
-      ).catch((error) => inboxError(error, `boot re-present ${jobId}`));
+      collect.push({ checkpoint, jobId, dir, text: resolvedText.text, source: resolvedText.source });
+    }
+
+    
+    
+    
+    
+    
+    const staged: { jobId: string; dir: string; staged: StagedInboxPresent }[] = [];
+    const replaySession = collect[0] === undefined
+      ? null
+      : lifecycle.dispatcherSessionIds()[0] ?? null;
+    if (replaySession !== null) multitask.wakeBus.noteTurnStarted(replaySession);
+    try {
+      for (const item of collect) {
+        staged.push({
+          jobId: item.jobId,
+          dir: item.dir,
+          staged: stageInboxJobPresent(
+            item.jobId,
+            item.dir,
+            item.text,
+            item.source,
+            item.checkpoint,
+            {
+              enqueuedAtMs: item.checkpoint.claimedAtMs ?? Date.now(),
+              origin: item.dir,
+            },
+          ),
+        });
+      }
+    } finally {
+      if (replaySession !== null) multitask.wakeBus.noteTurnEnded(replaySession);
+    }
+
+    
+    for (const entry of staged) {
+      await commitInboxJobPresent(entry.jobId, entry.dir, entry.staged).catch(
+        (error) => inboxError(error, `boot re-present ${entry.jobId}`),
+      );
     }
   };
 
@@ -2684,6 +2899,9 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       healSettings: healModelChoiceSettingsAtBoot,
       logWarning,
     });
+    
+    
+    yield ctx.on("settings/document-updated", onSettingsDocumentUpdated);
   }, "multitask-dispatcher: model-choice sync");
 
   

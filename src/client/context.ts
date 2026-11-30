@@ -365,6 +365,15 @@ export interface ClientRemoteLike {
       attachments: readonly unknown[],
     ): Promise<unknown>;
   };
+  
+
+
+
+
+
+  session?: { modelCatalog?(): Promise<unknown> };
+  
+  $on?(event: string, listener: () => void): () => void;
 }
 
 

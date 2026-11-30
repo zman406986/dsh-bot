@@ -22,6 +22,13 @@ import type {
 } from "../core/types.js";
 import type { RosterRecentResultSource } from "../core/roster-snapshot.js";
 import {
+  NO_MODEL_ROUTE_GATE,
+  resolveModelRoute,
+  usableModelRoute,
+  type ModelRouteGateSettings,
+  type ModelRouteRole,
+} from "../core/model-route-gate.js";
+import {
   normalizeWorkerErrorReport,
   normalizeWorkerReport as normalizeWorkerTextReport,
 } from "../worker/report.js";
@@ -290,7 +297,15 @@ export interface ActivationSpecLike {
     readonly agentOptions?: {
       readonly provider: string;
       readonly model: string;
+      
+
+
+
+
+      readonly reasoningEffort?: string;
     };
+    
+    readonly cwd?: string;
   };
   
 
@@ -543,6 +558,15 @@ export interface CordisDshHostOptions {
 
 
 
+
+
+
+  modelRouteGate?: () => ModelRouteGateSettings;
+  
+
+
+
+
   composeWakeText?: (sessionId: string) => string | null;
   
 
@@ -732,6 +756,19 @@ export interface CordisDshHost extends DshHost {
   currentRouteFor(sessionId: string): ModelRoute | undefined;
   
   workerModelDefaultFor(agent: AgentLike): Promise<ModelRoute | undefined>;
+  
+
+
+
+
+
+
+
+  spawnWorkerDirect(
+    agent: AgentLike,
+    args: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<{ kind: "activation"; subagentId: string }>;
   
 
 
@@ -1821,6 +1858,42 @@ export function createCordisDshHost(
   const hostLanguage: PolicyLanguage = options?.language ?? "en";
   const resumeWakeCue = resumeWakeCueFor(hostLanguage);
   const settleWakeCue = wakeCueFor(hostLanguage);
+  
+
+
+
+
+  const modelRouteSettings = (): ModelRouteGateSettings =>
+    options?.modelRouteGate?.() ?? NO_MODEL_ROUTE_GATE;
+  
+
+
+
+
+
+
+  const resolveSpawnRoute = (
+    role: ModelRouteRole,
+    explicit: ModelRoute | undefined,
+    storedDefaults: readonly ModelRoute[] = [],
+  ): ModelRoute | undefined => {
+    const resolution = resolveModelRoute(modelRouteSettings(), role, explicit, storedDefaults);
+    if (resolution.kind === "rejected") throw new Error(resolution.message);
+    for (const notice of resolution.notices) console.warn(`[multitask-dispatcher] ${notice}`);
+    return resolution.kind === "route" ? resolution.route : undefined;
+  };
+  
+
+
+
+
+
+  const refuseDisallowedRoute = (role: ModelRouteRole, route: unknown): void => {
+    const explicit = usableModelRoute(route);
+    if (explicit === undefined) return;
+    const resolution = resolveModelRoute(modelRouteSettings(), role, explicit);
+    if (resolution.kind === "rejected") throw new Error(resolution.message);
+  };
   const markers = options?.markers;
   const composeWakeText = options?.composeWakeText;
   const workerLocalTools = options?.workerLocalTools;
@@ -2445,6 +2518,7 @@ export function createCordisDshHost(
 
 
 
+
   function resumeDormantDispatcher(sessionId: string): void {
     if (resumeRequested.has(sessionId)) {
       
@@ -2464,6 +2538,26 @@ export function createCordisDshHost(
       return;
     }
     resumeRequested.add(sessionId);
+    
+    
+    
+    
+    
+    const parked = pendingWakeTurns.get(sessionId);
+    let wakeBody = parked?.text ?? null;
+    if (wakeBody === null && composeWakeText !== undefined) {
+      try {
+        wakeBody = composeWakeText(sessionId);
+      } catch {
+        wakeBody = null;
+      }
+    }
+    if (wakeBody !== null) pendingWakeTurns.delete(sessionId);
+    const reParkBody = (): void => {
+      if (wakeBody !== null) parkWakeTurn(sessionId, parked?.origin, wakeBody);
+    };
+    const resumeBody =
+      wakeBody === null ? resumeWakeCue : `${resumeWakeCue}\n\n${wakeBody}`;
     void Promise.resolve()
       .then(async () => {
         let facadeRefused = false;
@@ -2499,12 +2593,13 @@ export function createCordisDshHost(
               
               try {
                 const result = found.agent.followup(
-                  wakeUserMessage(resumeWakeCue),
+                  wakeUserMessage(resumeBody, parked?.origin),
                 );
                 
                 
                 
                 await Promise.resolve(result).catch((error: unknown) => {
+                  reParkBody();
                   try {
                     console.warn(
                       `[multitask-dispatcher] dispatcher ${sessionId} was resumed but its followup failed; ` +
@@ -2567,7 +2662,7 @@ export function createCordisDshHost(
           await ctx.subagents.sendMessage(
             sender,
             sessionId,
-            textBlocks(resumeWakeCue),
+            textBlocks(resumeBody),
             { signal: new AbortController().signal },
           );
           return;
@@ -2610,6 +2705,8 @@ export function createCordisDshHost(
       })
       .catch((error) => {
         
+        
+        reParkBody();
         resumeRequested.delete(sessionId);
         try {
           console.warn(
@@ -4048,6 +4145,71 @@ export function createCordisDshHost(
       return route === undefined ? undefined : { ...route };
     },
 
+    
+
+
+
+
+
+
+
+
+
+
+
+
+
+    async spawnWorkerDirect(
+      agent: AgentLike,
+      args: Record<string, unknown>,
+      signal: AbortSignal,
+    ): Promise<{ kind: "activation"; subagentId: string }> {
+      const sessionId = String(agent.session.id);
+      if (parents.get(sessionId) !== agent || liveAgentOf(sessionId) !== agent) {
+        throw new Error("direct worker spawn requires the exact live dispatcher agent");
+      }
+      const prompt = typeof args["prompt"] === "string" ? args["prompt"] : "";
+      if (prompt.trim() === "") {
+        throw new Error(
+          "direct worker spawn: the subagent request carries no prompt, so nothing was spawned",
+        );
+      }
+      const explicit = usableModelRoute({ provider: args["provider"], model: args["model"] });
+      const route = resolveSpawnRoute("worker", explicit);
+      const cwd = typeof args["cwd"] === "string" ? args["cwd"] : undefined;
+      const reasoningEffort =
+        typeof args["reasoning_effort"] === "string" ? args["reasoning_effort"] : undefined;
+      const parentDelegationDepth = agent.session.header?.delegationDepth ?? 0;
+      const maxDepth = workerSpawnMaxDepth(
+        parentDelegationDepth,
+        workerAgentDef?.maxDepth ?? WORKER_MAX_DEPTH,
+      );
+      const request: ActivationSpecLike["request"] = {
+        ...(cwd === undefined ? {} : { cwd }),
+        prompt: textBlocks(prompt),
+        parent: agent,
+        ...(route === undefined
+          ? {}
+          : {
+              agentOptions: {
+                provider: route.provider,
+                model: route.model,
+                ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+              },
+            }),
+        maxDepth,
+      };
+      const description = typeof args["description"] === "string" ? args["description"] : "";
+      const activation = await ctx.subagents.startActivation({
+        provider: SPAWN_PROVIDER,
+        label: description === "" ? "worker" : description,
+        request,
+        signal,
+        delivery: "parent",
+      });
+      return { kind: "activation", subagentId: String(activation.childId) };
+    },
+
     get markers(): DurabilityPort | undefined {
       return markers;
     },
@@ -4463,7 +4625,16 @@ export function createCordisDshHost(
       const storedDefault = usableRoute(
         workerModelDefaults.get(opts.parentSessionId),
       );
-      const workerRoute = explicitWorker ?? storedDefault;
+      
+      
+      
+      
+      
+      const workerRoute = resolveSpawnRoute(
+        "worker",
+        explicitWorker,
+        storedDefault === undefined ? [] : [storedDefault],
+      );
       const request: ActivationSpecLike["request"] = {
         prompt: textBlocks(prompt),
         parent,
@@ -4782,16 +4953,25 @@ export function createCordisDshHost(
       
       
       const explicitLeader = usableRoute(opts.model);
+      
+      
+      
+      
+      const leaderRoute = resolveSpawnRoute("leader", explicitLeader);
+      
+      
+      
+      refuseDisallowedRoute("worker", opts.workerModel);
       const leaderAgentOptions: AgentOptionsLike | undefined =
-        explicitLeader === undefined
+        leaderRoute === undefined
           ? agentOptions
           : agentOptions !== undefined &&
-              agentOptions.provider === explicitLeader.provider &&
-              agentOptions.model === explicitLeader.model
+              agentOptions.provider === leaderRoute.provider &&
+              agentOptions.model === leaderRoute.model
             ? agentOptions
             : {
-                provider: explicitLeader.provider,
-                model: explicitLeader.model,
+                provider: leaderRoute.provider,
+                model: leaderRoute.model,
               };
       
       

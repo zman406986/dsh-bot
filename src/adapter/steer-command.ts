@@ -142,6 +142,10 @@ export function steerRefusalCopy(
       return { kind: "error", text: copy.unknownWorker(workerId) };
     case "not-running":
       return { kind: "error", text: copy.notRunning(workerId) };
+    case "already-reviving":
+      
+      
+      return { kind: "error", text: copy.notRunning(workerId) };
   }
 }
 

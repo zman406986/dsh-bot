@@ -273,7 +273,14 @@ export type SteerResult =
     }
   | {
       readonly ok: false;
-      readonly reason: "unknown-worker" | "not-running";
+      readonly reason:
+        | "unknown-worker"
+        | "not-running"
+        
+
+
+
+        | "already-reviving";
       readonly detail: string;
     };
 
