@@ -66,6 +66,21 @@ export interface RePresentedNotice {
   readonly status: TerminalWorkerStatus;
   readonly report: string;
   readonly transcriptRef: string | null;
+  /**
+   * Redrive attempts spent on the todo when this wake was composed. Now
+   * informational only: it labels the compact stub with "(redrive attempt N)"
+   * and never decides whether the body is shown. Presentation is the
+   * composer's per-result body ledger, because attempts cannot tell a changed
+   * body from a repeat and a payload change must not reset it.
+   */
+  readonly redriveAttempts?: number;
+  /**
+   * Render the compact stub instead of the report body. Set by the composer's
+   * per-result body ledger when this exact body was already presented. The
+   * section keeps its identity/address lines and the delivery instruction so
+   * the obligation can still be closed; only the body is withheld.
+   */
+  readonly stub?: boolean;
 }
 
 /**
@@ -503,6 +518,27 @@ function appendRePresentedSection(
         ? `${zh ? "记录" : "Transcript"}: ${item.transcriptRef}`
         : `${zh ? "记录" : "Transcript"}: ${zh ? "（无）" : "(none)"}`,
     );
+    const attempts = item.redriveAttempts;
+    if (item.stub === true) {
+      // Repeated result: keep the identity/address lines so the dispatcher
+      // can still close the right ledger entry, but not one byte of the
+      // report body — it is already on the transcript from the settle notice
+      // or an earlier wake. The honest "no longer held in this process"
+      // fallback belongs only to the full form, which is the one that shows a
+      // body.
+      const retry = attempts === undefined
+        ? ""
+        : zh
+          ? `（第 ${attempts} 次重试）`
+          : ` (redrive attempt ${attempts})`;
+      sections.push("");
+      sections.push(
+        zh
+          ? `报告已在更早的唤醒中展示过，此处不再重复${retry}。送达请调用 \`deliver_result(todo_id="${item.todoId}")\`；只有这个调用会把它标记为已送达。`
+          : `The report was already shown in an earlier wake and is not repeated here${retry}. Deliver it with \`deliver_result(todo_id="${item.todoId}")\`; only that marks it delivered.`,
+      );
+      continue;
+    }
     sections.push("");
     // A completed report from the settle record is already clamped, with its
     // truncation marker carrying the ORIGINAL shown/total counts. Re-clamping

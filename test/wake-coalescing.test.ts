@@ -175,3 +175,65 @@ test("a steer is last-wins: two corrections before the next step deliver only th
   assert.equal(host.interruptCalls.length, 1);
   assert.equal(host.spawnCalls.length, 1);
 });
+
+test("a re-presented result keeps its body out of a later wake", async () => {
+  const host = new FakeDshHost();
+  const core = createMultitask(host, {});
+  const session = SESSION;
+  core.createTodo({ sessionId: session, id: "todo-dedupe", title: "Research" });
+  const spawned = await core.spawnWorker({
+    parentSessionId: session,
+    streamKey: "stream-dedupe",
+    title: "Research",
+    prompt: "go",
+    todoId: "todo-dedupe",
+  });
+  assert.ok(spawned.ok);
+  if (!spawned.ok) return;
+  core.noteTurnStarted(spawned.workerId);
+
+  const report = "Audit report: 42 handlers, all covered.";
+  host.fireSettled({
+    workerId: spawned.workerId,
+    status: "completed",
+    report,
+    transcriptRef: "transcript-dedupe",
+  });
+  // The stock completion notice is this session's one presentation.
+  core.wakeBus.enqueueWorkerSettled({
+    parentSessionId: session,
+    workerId: spawned.workerId,
+    status: "completed",
+    title: "Research",
+    resultText: report,
+  });
+  const first = composeWakeText(core, session);
+  assert.ok(first, "the settle wake composes");
+  assert.ok(first.includes(report), "the settle notice shows the body once");
+
+  // A peer turn between presentations must not reset the body ledger.
+  core.wakeBus.enqueuePeer({
+    sessionId: session,
+    notice: notice(4),
+    effectivePriority: false,
+  });
+  const peer = composeWakeText(core, session);
+  assert.ok(peer, "the peer wake composes");
+  assert.ok(!peer.includes(report), "the peer turn carries no worker body");
+
+  // The next delivery retry still knows the body was already shown.
+  const redrive = core.redriveUndelivered(session);
+  assert.equal(redrive.redriven.length, 1, "the retry turn is owed");
+  const retry = composeWakeText(core, session);
+  assert.ok(retry, "the retry wake composes");
+  assert.ok(
+    retry.includes("## Re-presented — already shown, not yet delivered"),
+    "the retry is a distinct re-presentation, not a new settle",
+  );
+  assert.ok(!retry.includes(report), "the full body is not repeated");
+  assert.ok(retry.includes("not repeated here"), "the compact stub is rendered");
+  assert.ok(
+    retry.includes('deliver_result(todo_id="todo-dedupe")'),
+    "the stub still says how to deliver it",
+  );
+});

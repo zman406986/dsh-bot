@@ -195,10 +195,11 @@ export const WAKE_SECTION_HEADINGS_ZH = [
 ] as const;
 
 /**
- * Re-presentation block for a landed-but-undelivered result shown again.
- * Distinct from the first-time "Settled workers" section on purpose: the same
- * result must never read as a new settle, and it must carry the real report
- * instead of the empty-report placeholder.
+ * Re-presentation block for a landed-but-undelivered result whose obligation
+ * is still open. Distinct from the first-time "Settled workers" section on
+ * purpose: the same result must never read as a new settle. The block always
+ * carries identity and delivery routing; the body appears only when the
+ * composer's per-result ledger has not presented it yet.
  */
 export const WAKE_RE_PRESENTED_HEADING =
   "## Re-presented — already shown, not yet delivered";
@@ -209,11 +210,11 @@ export const WAKE_RE_PRESENTED_HEADING_ZH =
 
 /** One-line orientation under the re-presentation heading. */
 export const WAKE_RE_PRESENTED_INTRO =
-  "These results were already shown in an earlier wake and are still not delivered. Treat them as re-presented, not as new settles; use each report below to decide whether to deliver it or stay silent.";
+  "These results were already shown in an earlier wake and are still not delivered. Treat them as re-presented, not as new settles; use each report below to decide whether to deliver it or stay silent. A one-line stub says the body is already on the transcript; deliver from there with `deliver_result(todo_id=...)`, which alone marks it delivered.";
 
 /** ZH counterpart of {@link WAKE_RE_PRESENTED_INTRO}. */
 export const WAKE_RE_PRESENTED_INTRO_ZH =
-  "这些结果在之前的唤醒里已经展示过，目前仍未送达。把它们当作再次呈现，而不是新的结束；根据下面的报告决定是送达还是保持沉默。";
+  "这些结果在之前的唤醒里已经展示过，目前仍未送达。把它们当作再次呈现，而不是新的结束；根据下面的报告决定是送达还是保持沉默。一行式占位表示正文已在记录里；从那里用 `deliver_result(todo_id=...)` 送达，只有它会把结果标记为已送达。";
 
 /**
  * Stable cue tokens for a peer hidden turn (ticket 14).

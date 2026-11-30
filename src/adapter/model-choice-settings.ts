@@ -22,6 +22,8 @@
  *   never guessed when the host's settings service has no readable view.
  */
 
+import { readFileSync } from "node:fs";
+
 import { normalizeModelChoiceRoutes } from "../core/model-choice-action.js";
 import type { ModelRoute } from "../core/types.js";
 import type { AdapterContext } from "./cordis-dsh-host.js";
@@ -502,6 +504,302 @@ function snapshotOfService(
   }
 }
 
+/**
+ * The durable patch-file view of the row.
+ *
+ * The settings service's `update` resolves only after its own post-write
+ * `describe()` readback. A second signal hands the process over to dsh's
+ * shutdown controller, which can deactivate `configEditor` in the window
+ * between the atomic patch write and that readback: the write has landed, but
+ * `update` rejects. This reader answers the row from the profile patch file
+ * itself, so a teardown restore can tell a landed write from a lost one
+ * without any live service.
+ *
+ * It accepts only the block style the host's config editor writes (the subset
+ * covered below) and answers `unreadable` for anything else: flow
+ * collections, anchors, block scalars, multiple documents, duplicate rows, or
+ * a document that is not a top-level row sequence. A conservative
+ * `unreadable` keeps the caller from claiming a restore it cannot see.
+ */
+export function readSubagentModelSelectionPatchRow(
+  text: string,
+): SubagentModelSelectionSnapshot {
+  const documents: PatchItem[] = [];
+  let current: { readonly header: string; readonly body: string[] } | undefined;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = stripYamlComment(rawLine);
+    if (line.trim().length === 0) continue;
+    const lead = patchLine(line);
+    if (lead.indent === 0 && (lead.text === "---" || lead.text === "...")) {
+      return unreadablePatchRow("the patch file holds more than one YAML document");
+    }
+    if (lead.indent === 0 && lead.text.startsWith("-") &&
+        (lead.text.length === 1 || lead.text[1] === " ")) {
+      if (current !== undefined) documents.push(current);
+      current = { header: lead.text, body: [] };
+      continue;
+    }
+    if (current === undefined) {
+      // An empty patch layer is written as "[]" (or is empty / comments only).
+      if (documents.length === 0 && lead.indent === 0 && lead.text === "[]") {
+        return { status: "absent" };
+      }
+      return unreadablePatchRow(
+        "the patch file is not a top-level row sequence (found " + JSON.stringify(lead.text) + ")",
+      );
+    }
+    current.body.push(line);
+  }
+  if (current !== undefined) documents.push(current);
+
+  const matches: PatchItem[] = [];
+  for (const item of documents) {
+    const id = patchItemId(item);
+    if (id === undefined) continue;
+    if (id.kind === "unreadable") return { status: "unreadable", detail: id.detail };
+    if (id.value === SUBAGENT_MODEL_SELECTION_SETTINGS_NAMESPACE) matches.push(item);
+  }
+  if (matches.length === 0) {
+    // The namespace may still exist in a shape this reader does not parse
+    // (nested in a group, flow style, a comment). Never call that absent:
+    // absent would let a teardown restore stay silent about a row it cannot
+    // see.
+    if (text.includes(SUBAGENT_MODEL_SELECTION_SETTINGS_NAMESPACE)) {
+      return unreadablePatchRow(
+        "the namespace appears in the patch file but not as one readable top-level row",
+      );
+    }
+    return { status: "absent" };
+  }
+  if (matches.length > 1) {
+    return unreadablePatchRow(
+      "the patch file holds more than one row with id " +
+        SUBAGENT_MODEL_SELECTION_SETTINGS_NAMESPACE,
+    );
+  }
+  const item = matches[0];
+  if (item === undefined) return { status: "absent" };
+  return patchItemRow(item);
+}
+
+type ParsedScalar =
+  | { readonly ok: true; readonly value: string }
+  | { readonly ok: false; readonly detail: string };
+
+interface PatchItem {
+  readonly header: string;
+  readonly body: readonly string[];
+}
+
+interface PatchLine {
+  readonly indent: number;
+  readonly text: string;
+}
+
+interface PatchField {
+  readonly inline: string;
+  /** Body lines that belong to this field's block (indent above the key). */
+  readonly block: readonly PatchLine[];
+}
+
+function unreadablePatchRow(detail: string): SubagentModelSelectionSnapshot {
+  return { status: "unreadable", detail: "the profile patch row is unreadable: " + detail };
+}
+
+function patchLine(raw: string): PatchLine {
+  const trimmed = raw.trimStart();
+  return { indent: raw.length - trimmed.length, text: trimmed };
+}
+
+/** Drop a trailing YAML comment, honoring quoted scalars. */
+function stripYamlComment(raw: string): string {
+  let quote: "'" | '"' | undefined;
+  for (let index = 0; index < raw.length; index += 1) {
+    const char = raw[index];
+    if (quote !== undefined) {
+      if (quote === '"' && char === "\\") {
+        index += 1;
+      } else if (char === quote) {
+        quote = undefined;
+      }
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      continue;
+    }
+    if (char === "#" && (index === 0 || raw[index - 1] === " " || raw[index - 1] === "\t")) {
+      return raw.slice(0, index);
+    }
+  }
+  return raw;
+}
+
+/** One inline scalar; rejects flow collections and block indicators. */
+function parsedScalar(raw: string): ParsedScalar {
+  const value = raw.trim();
+  if (value.length === 0) return { ok: false, detail: "the value is empty" };
+  if (value.startsWith('"')) {
+    if (value.length < 2 || !value.endsWith('"')) {
+      return { ok: false, detail: "the double-quoted value is not terminated" };
+    }
+    try {
+      const decoded: unknown = JSON.parse(value);
+      if (typeof decoded !== "string") {
+        return { ok: false, detail: "the double-quoted value is not a string" };
+      }
+      return { ok: true, value: decoded };
+    } catch {
+      return { ok: false, detail: "the double-quoted value is not valid JSON escaping" };
+    }
+  }
+  if (value.startsWith("'")) {
+    if (value.length < 2 || !value.endsWith("'")) {
+      return { ok: false, detail: "the single-quoted value is not terminated" };
+    }
+    return { ok: true, value: value.slice(1, -1).replace(/''/g, "'") };
+  }
+  if (/^[\[\]{}&*!|>%@`]/.test(value)) {
+    return { ok: false, detail: "flow collections, anchors and block scalars are not read" };
+  }
+  return { ok: true, value };
+}
+
+/** Mapping fields of one top-level item, by their original indentation. */
+function patchItemLines(item: PatchItem): PatchLine[] {
+  const lines: PatchLine[] = [];
+  const header = item.header.slice(1).trim();
+  if (header.length > 0) {
+    lines.push({ indent: 2, text: header });
+  }
+  for (const raw of item.body) {
+    lines.push(patchLine(raw));
+  }
+  return lines;
+}
+
+function fieldIndices(lines: readonly PatchLine[], indent: number, key: string): number[] {
+  const indices: number[] = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (line === undefined || line.indent !== indent) continue;
+    if (line.text === key + ":" || line.text.startsWith(key + ": ")) {
+      indices.push(index);
+    }
+  }
+  return indices;
+}
+
+function fieldValue(lines: readonly PatchLine[], index: number, key: string): PatchField {
+  const line = lines[index];
+  const inline = line === undefined ? "" : line.text.slice(key.length + 1).trim();
+  const block: PatchLine[] = [];
+  for (let next = index + 1; next < lines.length; next += 1) {
+    const candidate = lines[next];
+    if (candidate === undefined || candidate.indent <= (line?.indent ?? 0)) break;
+    block.push(candidate);
+  }
+  return { inline, block };
+}
+
+function patchItemId(
+  item: PatchItem,
+): { readonly kind: "value"; readonly value: string } | { readonly kind: "unreadable"; readonly detail: string } | undefined {
+  const lines = patchItemLines(item);
+  const indices = fieldIndices(lines, 2, "id");
+  if (indices.length === 0) return undefined;
+  if (indices.length > 1) {
+    return { kind: "unreadable", detail: "the patch row repeats its id field" };
+  }
+  const index = indices[0];
+  if (index === undefined) return undefined;
+  const field = fieldValue(lines, index, "id");
+  if (field.inline.length === 0) {
+    return { kind: "unreadable", detail: "the patch row has an empty id" };
+  }
+  const parsed = parsedScalar(field.inline);
+  return parsed.ok
+    ? { kind: "value", value: parsed.value }
+    : { kind: "unreadable", detail: "the patch row id is not a plain scalar (" + parsed.detail + ")" };
+}
+
+function patchItemRow(item: PatchItem): SubagentModelSelectionSnapshot {
+  const lines = patchItemLines(item);
+  const configIndices = fieldIndices(lines, 2, "config");
+  if (configIndices.length === 0) {
+    return unreadablePatchRow("the row has no config mapping");
+  }
+  if (configIndices.length > 1) {
+    return unreadablePatchRow("the row repeats its config field");
+  }
+  const configIndex = configIndices[0];
+  if (configIndex === undefined) return unreadablePatchRow("the row has no config mapping");
+  const configField = fieldValue(lines, configIndex, "config");
+  if (configField.inline.length > 0) {
+    return unreadablePatchRow("the row's config is not a block mapping");
+  }
+
+  const config = configField.block;
+  const enabledIndices = fieldIndices(config, 4, "enabled");
+  const routesIndices = fieldIndices(config, 4, "allowedModels");
+  if (enabledIndices.length > 1) return unreadablePatchRow("the row repeats enabled");
+  if (routesIndices.length > 1) return unreadablePatchRow("the row repeats allowedModels");
+
+  const value: Record<string, unknown> = {};
+  const enabledIndex = enabledIndices[0];
+  if (enabledIndex !== undefined) {
+    const field = fieldValue(config, enabledIndex, "enabled");
+    if (field.inline === "true") {
+      value.enabled = true;
+    } else if (field.inline === "false") {
+      value.enabled = false;
+    } else if (field.inline.length === 0) {
+      value.enabled = null;
+    } else {
+      const parsed = parsedScalar(field.inline);
+      value.enabled = parsed.ok ? parsed.value : null;
+    }
+  }
+
+  const routesIndex = routesIndices[0];
+  if (routesIndex !== undefined) {
+    const field = fieldValue(config, routesIndex, "allowedModels");
+    if (field.inline === "[]") {
+      value.allowedModels = [];
+    } else if (field.inline.length > 0) {
+      return unreadablePatchRow("the row's allowedModels is not a block sequence or []");
+    } else {
+      const routes: Record<string, unknown>[] = [];
+      let route: Record<string, unknown> | undefined;
+      for (const line of field.block) {
+        if (line.indent === 6 && line.text.startsWith("-") &&
+            (line.text.length === 1 || line.text[1] === " ")) {
+          route = {};
+          routes.push(route);
+          const rest = line.text.slice(1).trim();
+          if (rest.length > 0) {
+            const separator = rest.indexOf(":");
+            if (separator <= 0) return unreadablePatchRow("an allowedModels item is not a mapping");
+            const parsed = parsedScalar(rest.slice(separator + 1));
+            if (!parsed.ok) return unreadablePatchRow("an allowedModels item is not a plain scalar");
+            route[rest.slice(0, separator).trim()] = parsed.value;
+          }
+          continue;
+        }
+        if (line.indent < 8) return unreadablePatchRow("an allowedModels item has an unexpected shape");
+        if (route === undefined) return unreadablePatchRow("an allowedModels item does not start with '-'");
+        const separator = line.text.indexOf(":");
+        if (separator <= 0) return unreadablePatchRow("an allowedModels field is not a mapping entry");
+        const parsed = parsedScalar(line.text.slice(separator + 1));
+        if (!parsed.ok) return unreadablePatchRow("an allowedModels field is not a plain scalar");
+        route[line.text.slice(0, separator).trim()] = parsed.value;
+      }
+      value.allowedModels = routes;
+    }
+  }
+  return snapshotOfRow({ ns: SUBAGENT_MODEL_SELECTION_SETTINGS_NAMESPACE, value });
+}
+
 function revisionOfService(
   service: SettingsDescribeServiceLike | undefined,
 ): number | undefined {
@@ -528,12 +826,24 @@ function revisionOfService(
 export interface SubagentModelSelectionSettingsSeam {
   /** Fresh snapshot; never throws (unreadable is a snapshot status). */
   inspect(): SubagentModelSelectionSnapshot;
+  /**
+   * Snapshot from the profile patch file, independent of every live service.
+   * Never throws; unanswered reads are `unreadable`.
+   */
+  inspectDurable(): SubagentModelSelectionSnapshot;
   /** Write one payload; rejects on the second conflict. */
   write(payload: SubagentModelSelectionPayload): Promise<number | undefined>;
 }
 
+/** Facts captured while the profile services are alive (they die before a stop). */
+export interface SubagentModelSelectionSeamOptions {
+  /** The active profile patch file; the durable row lives there. */
+  readonly patchPath?: string;
+}
+
 export function createSubagentModelSelectionSettingsSeam(
   ctx: AdapterContext,
+  options: SubagentModelSelectionSeamOptions = {},
 ): SubagentModelSelectionSettingsSeam {
   let describeService: SettingsDescribeServiceLike | undefined;
   let updateService: SettingsUpdateServiceLike | undefined;
@@ -551,6 +861,25 @@ export function createSubagentModelSelectionSettingsSeam(
   };
   return {
     inspect: () => snapshotOfService(describe()),
+    inspectDurable() {
+      if (options.patchPath === undefined) {
+        return {
+          status: "unreadable",
+          detail:
+            "the active profile patch path was not captured while the profile context was live",
+        };
+      }
+      try {
+        return readSubagentModelSelectionPatchRow(
+          readFileSync(options.patchPath, "utf8"),
+        );
+      } catch (error) {
+        return {
+          status: "unreadable",
+          detail: "the profile patch could not be read: " + settingsErrorMessage(error),
+        };
+      }
+    },
     async write(payload) {
       const settings = update();
       if (settings === undefined) {
@@ -622,6 +951,20 @@ function payloadsEqual(
   });
 }
 
+/** The durable state in one warning-safe phrase. */
+function describeDurableState(row: SubagentModelSelectionSnapshot): string {
+  switch (row.status) {
+    case "absent":
+      return "is absent";
+    case "valid":
+      return "holds " + describeRow(row);
+    case "invalid":
+      return "is invalid (" + row.detail + ")";
+    case "unreadable":
+      return "could not be re-read (" + row.detail + ")";
+  }
+}
+
 function describeRow(row: SubagentModelSelectionSnapshot): string {
   switch (row.status) {
     case "absent":
@@ -648,6 +991,15 @@ export const RESTORE_WRITE_TIMEOUT_MS = 5000;
 /** Test-only override for the bounded restore write. */
 export interface SubagentModelSelectionRestoreOptions {
   readonly writeTimeoutMs?: number;
+  /**
+   * Durable patch-file view, used ONLY to verify a restore write that
+   * rejected or timed out. The settings service can reject `update` after
+   * its atomic patch write landed: the post-write `describe()` readback runs
+   * on a service that a second signal's handover is concurrently tearing
+   * down. That is a landed restore, not a failed one, and the profile patch
+   * file is the one source that still answers after the service is dead.
+   */
+  readonly inspectDurable?: () => SubagentModelSelectionSnapshot;
 }
 
 class RestoreWriteTimeoutError extends Error {
@@ -656,6 +1008,26 @@ class RestoreWriteTimeoutError extends Error {
       "the restore write did not finish within " + String(timeoutMs) + "ms",
     );
     this.name = "RestoreWriteTimeoutError";
+  }
+}
+
+/** Total: a missing or throwing durable reader is an unreadable snapshot. */
+function durableSnapshot(
+  inspectDurable: (() => SubagentModelSelectionSnapshot) | undefined,
+): SubagentModelSelectionSnapshot {
+  if (inspectDurable === undefined) {
+    return {
+      status: "unreadable",
+      detail: "no durable profile patch reader was supplied for the restore write",
+    };
+  }
+  try {
+    return inspectDurable();
+  } catch (error) {
+    return {
+      status: "unreadable",
+      detail: "the durable profile patch read threw: " + settingsErrorMessage(error),
+    };
   }
 }
 
@@ -797,9 +1169,14 @@ async function correctLateRestoreWrite(
  * - equal to the last write and the pre-plugin row was absent/invalid/unknown:
  *   writes the neutral payload.
  * Every write is bounded by {@link RESTORE_WRITE_TIMEOUT_MS}; a timeout logs a
- * recovery line and lets teardown continue. A write that still fails after the
- * seam's one conflict retry logs the namespace and the neutral payload as the
- * recovery, and never throws.
+ * recovery line and lets teardown continue. A rejected or timed-out write is
+ * NOT taken as proof the row lost the target: a second signal's handover can
+ * deactivate `configEditor` after the atomic patch write landed but before the
+ * settings service's own post-write readback, so a failed `update` may still
+ * have restored the row. The profile patch file is re-read first; a row that
+ * already holds the target is a successful restore and stays silent. Only a
+ * row the durable read shows as absent, widened, invalid, or unreadable reaches
+ * the warning path, and never throws.
  */
 export async function restoreSubagentModelSelectionSettings(
   seam: Pick<SubagentModelSelectionSettingsSeam, "inspect" | "write">,
@@ -920,13 +1297,48 @@ export async function restoreSubagentModelSelectionSettings(
       ? { kind: "restored-boot", payload: target, ...revisionField(revision) }
       : { kind: "restored-neutral", ...revisionField(revision) };
   }
+  // A rejected/timed-out write is NOT proof the row lost the target payload.
+  // The settings service's own post-write readback can throw after the atomic
+  // patch write already landed (a second signal hands the tree to dsh's
+  // shutdown controller, which deactivates configEditor). Read the durable
+  // patch before claiming anything about the row: a row that already holds
+  // the target is a successful restore, and an absent row grants nothing.
+  const durable = durableSnapshot(options.inspectDurable);
+  if (durable.status === "valid" && payloadsEqual(durable.payload, target)) {
+    // The write landed; only the service-side readback failed. Report the
+    // row as it is on disk and stay silent: a successful restore is not a
+    // warning.
+    return restoreBoot
+      ? { kind: "restored-boot", payload: target }
+      : { kind: "restored-neutral" };
+  }
+  if (durable.status === "absent") return { kind: "left-absent" };
+  if (durable.status === "invalid") {
+    warn(
+      "model-choice settings restore: the DSH settings row " +
+        SUBAGENT_MODEL_SELECTION_SETTINGS_NAMESPACE +
+        " is invalid (" +
+        durable.detail +
+        ") after the restore write " +
+        (write.timedOut
+          ? "timed out after " + String(writeTimeoutMs) + "ms"
+          : "failed (" + write.error + ")") +
+        "; native DSH throws on that row at top-level session creation. " +
+        restoreRecoveryText(),
+    );
+    return write.timedOut
+      ? { kind: "write-timeout", attempted, timeoutMs: writeTimeoutMs }
+      : { kind: "write-failed", attempted, error: write.error };
+  }
   if (write.timedOut) {
     warn(
       "model-choice settings restore: writing the DSH settings row " +
         SUBAGENT_MODEL_SELECTION_SETTINGS_NAMESPACE +
         " did not finish within " +
         String(writeTimeoutMs) +
-        "ms (the bounded restore write); the row may still grant the stale allowlist. " +
+        "ms (the bounded restore write); the durable row " +
+        describeDurableState(durable) +
+        " and may still grant the stale allowlist. " +
         restoreRecoveryText(),
     );
     return { kind: "write-timeout", attempted, timeoutMs: writeTimeoutMs };
@@ -936,7 +1348,9 @@ export async function restoreSubagentModelSelectionSettings(
       SUBAGENT_MODEL_SELECTION_SETTINGS_NAMESPACE +
       " failed after one conflict retry (" +
       write.error +
-      "); the row may still grant the stale allowlist. " +
+      "); the durable row " +
+      describeDurableState(durable) +
+      " and may still grant the stale allowlist. " +
       restoreRecoveryText(),
   );
   return { kind: "write-failed", attempted, error: write.error };

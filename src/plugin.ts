@@ -1,5 +1,5 @@
 import z from "@deepseek-ai/schemastery";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -115,6 +115,10 @@ import {
   routeAllowed,
   type ModelRouteGateSettings,
 } from "./core/model-route-gate.js";
+import {
+  installGracefulStopRestore,
+  type GracefulStopProcessLike,
+} from "./adapter/graceful-stop-restore.js";
 import { clampActivity, emptyReportPlaceholder } from "./core/report-clamp.js";
 import {
   PEER_DIRECT_CONVERSATION_ID,
@@ -329,12 +333,46 @@ type CordisContext = AdapterContext & {
    */
   get?: (name: string) => unknown;
   /**
+   * Test seam for the graceful-stop restore hook; real hosts use
+   * `globalThis.process`. Optional so stub contexts stay minimal.
+   */
+  process?: GracefulStopProcessLike;
+  /**
+   * Root context (Cordis sets it on every context); present only on a live
+   * host. The graceful-stop hook uses it to tell a real host from a structural
+   * test double, so test scaffolds never touch the runner's own signal
+   * listeners. Optional so stub contexts stay minimal.
+   */
+  root?: unknown;
+  /**
    * dsh-app-boot's ProfileContext, present only in a profile launched by dsh.
    * Structural and optional so stub contexts stay minimal; the model-choice
    * row is scoped to `name`, never to a shared fixed row.
    */
   profileContext?: { readonly name?: unknown };
 };
+
+/**
+ * The graceful-stop hook's process seam. Real Cordis contexts have no
+ * `process` member and their proxy THROWS on unknown property reads ("cannot
+ * get property ... without inject"), so this probe must stay guarded; tests and
+ * unusual hosts can supply the seam explicitly.
+ */
+function readProcessSeam(ctx: CordisContext): GracefulStopProcessLike | undefined {
+  try {
+    if (ctx.process !== undefined) return ctx.process;
+  } catch {
+    // A live context's proxy throws on unknown property reads; treat it as absent.
+  }
+  try {
+    // Only a live Cordis context exposes `root`. Structural test doubles do
+    // not, and must never install listeners on the test runner's process.
+    if (ctx.root === undefined) return undefined;
+    return (globalThis as { process?: GracefulStopProcessLike }).process;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Read the active ProfileContext without letting an absent service or a proxy
@@ -349,6 +387,26 @@ function readProfileContext(ctx: CordisContext): unknown {
   }
   try {
     return ctx.get?.("profileContext");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The active profile's patch path, captured while profileContext is alive.
+ * Total: a missing, throwing, or non-string field answers undefined.
+ */
+function resolveProfilePatchPath(profileContext: unknown): string | undefined {
+  if (typeof profileContext !== "object" || profileContext === null) {
+    return undefined;
+  }
+  try {
+    const patchPath = (profileContext as { readonly patchPath?: unknown })
+      .patchPath;
+    if (typeof patchPath !== "string" || patchPath.length === 0) {
+      return undefined;
+    }
+    return patchPath;
   } catch {
     return undefined;
   }
@@ -646,6 +704,114 @@ function representedReportBody(
 }
 
 /**
+ * Fingerprint of one report body as presented. Trim is part of the
+ * normalization: the settle record and a settle notice can differ by
+ * surrounding whitespace for the same text.
+ */
+function bodyFingerprint(text: string): string {
+  return createHash("sha256").update(text.trim(), "utf8").digest("hex");
+}
+
+/**
+ * Per-session, per-worker set of report bodies the dispatcher has already been
+ * shown. The values are fingerprints, never the text. A set, not just the last
+ * fingerprint: "at most once per session, ever" also covers a body that
+ * reverts to an earlier value (A -> B -> A), which must not be printed again.
+ *
+ * Keyed by the core instance: two dispatcher cores in one process (tests, or a
+ * same-process restart) must not share body-shown knowledge. Within a session
+ * the key is the worker id, because both a settle notice and a re-presentation
+ * carry it; a later run of the same worker with a new body fails the set
+ * lookup and is shown once.
+ *
+ * The settle record supplies the same knowledge while it lives: the stock
+ * completion notice (delivery: "parent") is the one presentation of a settled
+ * result, so the first re-presentation after a settle has nothing new to show
+ * even though the plugin never composed that notice. The ledger adds what the
+ * record cannot: it outlives settle-record eviction for the life of the
+ * process, and it notices a body that changed after the previous showing.
+ *
+ * In-process only. After a restart this ledger and the settle records are
+ * gone; the durable redriveAttempts budget is the fallback evidence that the
+ * settle notice already presented the body (an attempt is charged only after
+ * the first delivery opportunity). Residual: a restart before the first
+ * redrive attempt is charged can present the honest "text no longer held"
+ * fallback once. The old body itself was never durable, so it is never
+ * repeated.
+ */
+const shownReportBodiesByCore = new WeakMap<
+  Multitask,
+  Map<string, Map<string, Set<string>>>
+>();
+
+function shownReportBodiesOf(
+  multitask: Multitask,
+  sessionId: string,
+  workerId: string,
+): Set<string> | undefined {
+  return shownReportBodiesByCore
+    .get(multitask)
+    ?.get(sessionId)
+    ?.get(workerId);
+}
+
+function noteReportBodyShown(
+  multitask: Multitask,
+  sessionId: string,
+  workerId: string,
+  fingerprint: string,
+): void {
+  let bySession = shownReportBodiesByCore.get(multitask);
+  if (bySession === undefined) {
+    bySession = new Map();
+    shownReportBodiesByCore.set(multitask, bySession);
+  }
+  let byWorker = bySession.get(sessionId);
+  if (byWorker === undefined) {
+    byWorker = new Map();
+    bySession.set(sessionId, byWorker);
+  }
+  let seen = byWorker.get(workerId);
+  if (seen === undefined) {
+    seen = new Set();
+    byWorker.set(workerId, seen);
+  }
+  seen.add(fingerprint);
+}
+
+/**
+ * Decide whether one re-presented body must render as the compact stub.
+ *
+ * True when the same body was already presented — by the stock completion
+ * notice (the settle record still exists), by an earlier composed wake of this
+ * core, or before a restart (the durable redrive budget says a delivery
+ * opportunity was already spent). The fingerprint is recorded in every branch:
+ * a full body becomes the new shown baseline, and a stub's body is the
+ * baseline a future change is compared against. That is what makes a changed
+ * report body render exactly once and stub again afterwards.
+ */
+function rePresentedBodyIsStub(
+  multitask: Multitask,
+  sessionId: string,
+  workerId: string,
+  body: string,
+  redriveAttempts: number,
+): boolean {
+  const fingerprint = bodyFingerprint(body);
+  const shown = shownReportBodiesOf(multitask, sessionId, workerId);
+  if (shown !== undefined) {
+    if (shown.has(fingerprint)) return true;
+    noteReportBodyShown(multitask, sessionId, workerId, fingerprint);
+    return false;
+  }
+  const settleRecordPresent =
+    multitask.settleRecords?.lookup(sessionId, workerId) !== undefined;
+  const durableOpportunitySpent = redriveAttempts >= 1;
+  noteReportBodyShown(multitask, sessionId, workerId, fingerprint);
+  return settleRecordPresent || durableOpportunitySpent;
+}
+
+/**
  * Ticket 110: the "Recent worker activity" digest section for a wake turn.
  * Inline text only (U-F): for every worker referenced by the wake's settle
  * notices, up to {@link WAKE_DIGEST_ACTIVITY_COUNT} firehose-observed
@@ -751,12 +917,26 @@ export function composeWakeText(
     return noticeFromSettled(settled, transcriptRef);
   });
 
+  // A settle notice renders its body in full in this composition; that is
+  // this session's one presentation of it. Record it before any
+  // re-presentation for the same worker can be composed.
+  for (const notice of notices) {
+    noteReportBodyShown(
+      multitask,
+      sessionId,
+      notice.workerId,
+      bodyFingerprint(notice.report),
+    );
+  }
+
   // Landed-undelivered items from an earlier wake are shown AGAIN. They are
   // not new settles: putting them under "Settled workers" (with no report)
   // produced the duplicate wake 458 that repeated wake 457's activity lines
   // but carried the empty-report placeholder instead of the real result.
   // Re-present them in their own block, with the report already captured in
-  // the settle record written before the original wake.
+  // the settle record written before the original wake. The block carries
+  // identity and delivery routing; the body itself renders only when the
+  // per-result ledger has not presented it (or when it changed).
   const seen = new Set(notices.map((n) => n.workerId));
   const rePresented: RePresentedNotice[] = [];
   for (const todo of drained.reconcile.landedUndelivered) {
@@ -766,18 +946,28 @@ export function composeWakeText(
     if (summary.status !== "completed" && summary.status !== "error") continue;
     const status = summary.status;
     const transcriptRef = summary.transcriptRef ?? todo.workerId;
+    const report = representedReportBody(
+      status,
+      multitask.settleRecords?.lookup(sessionId, todo.workerId)?.resultText,
+      transcriptRef,
+      options?.restoredWorkerOf?.(todo.workerId) === true,
+    );
+    const stub = rePresentedBodyIsStub(
+      multitask,
+      sessionId,
+      todo.workerId,
+      report,
+      todo.redriveAttempts,
+    );
     rePresented.push({
       todoId: todo.id,
       workerId: todo.workerId,
       title: summary.title,
       status,
-      report: representedReportBody(
-        status,
-        multitask.settleRecords?.lookup(sessionId, todo.workerId)?.resultText,
-        transcriptRef,
-        options?.restoredWorkerOf?.(todo.workerId) === true,
-      ),
+      report,
       transcriptRef,
+      redriveAttempts: todo.redriveAttempts,
+      ...(stub ? { stub: true } : {}),
     });
     seen.add(todo.workerId);
   }
@@ -993,8 +1183,12 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   // The active DSH profile scopes the model-choice row. ProfileContext is the
   // authoritative host source; the launcher argv is the fallback. The
   // pre-scoping shared row is never read or migrated.
+  // Captured while profileContext is alive: the teardown restore verifies a
+  // rejected write against this patch file after the services are gone.
+  const activeProfileContext = readProfileContext(ctx);
+  const activeProfilePatchPath = resolveProfilePatchPath(activeProfileContext);
   const activeProfile = resolveActiveProfileName(
-    readProfileContext(ctx),
+    activeProfileContext,
     process.argv.slice(2),
   );
   const markers: StorageDomainDurability = createStorageDomainDurability(
@@ -1028,7 +1222,12 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   };
   // One tracker per plugin load: the first successfully read pre-plugin row,
   // the last payload this plugin actually wrote, and the teardown write block.
-  const modelChoiceSettings = createSubagentModelSelectionSettingsSeam(ctx);
+  const modelChoiceSettings = createSubagentModelSelectionSettingsSeam(
+    ctx,
+    activeProfilePatchPath === undefined
+      ? {}
+      : { patchPath: activeProfilePatchPath },
+  );
   const modelChoiceSettingsGate = createModelChoiceSettingsWriteGate(
     modelChoiceSettings,
     logWarning,
@@ -2904,6 +3103,86 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     yield ctx.on("settings/document-updated", onSettingsDocumentUpdated);
   }, "multitask-dispatcher: model-choice sync");
 
+  // Teardown restore of the settings row, created once per plugin load and
+  // shared by the dispose below and the graceful-stop hook.
+  //
+  // ORDER (confirmed defect, SIGTERM stop): dsh-settings injects the host's
+  // profileContext, so cordis unloads it BEFORE the loader disposes this
+  // plugin's entry — and the settings write path cannot complete during that
+  // teardown at all: `configEditor.edit` first reconciles the profile patches,
+  // and that reconciliation waits on the loader/entry unloads that are already
+  // in flight. The graceful-stop hook (installed just below) therefore runs
+  // this task while the app is still fully up; the dispose path still runs it
+  // for a plain plugin unload/HMR, where the app and the settings service stay
+  // alive. Memoization keeps one stop from restoring twice.
+  //
+  // The task must never reject: both callers await it, and a rejection would
+  // surface as an unload error.
+  let modelChoiceSettingsRestoreTask: Promise<void> | undefined;
+  const restoreModelChoiceSettings = (): Promise<void> => {
+    modelChoiceSettingsRestoreTask ??= (async () => {
+      // Freeze the choke point BEFORE the restore's inspect/write: a session
+      // created during unload must not reconcile the row back open. The
+      // restore below writes through the seam directly, not through this gate.
+      tearingDown = true;
+      modelChoiceSettingsGate.block();
+      // ORDERING: block() stops new writes, but an update already in flight
+      // can settle AFTER the restore and re-widen the row. Wait for every
+      // write that started before the block BEFORE the restore inspects
+      // anything. (Unload itself stays un-capped; only the restore write is
+      // bounded.) The wait lives inside the restore task so the synchronous
+      // disposal steps in the dispose below still run in this same stretch.
+      await modelChoiceSettingsGate.settleWrites();
+      await runIsolatedAsync(
+        "model-choice settings restore",
+        () =>
+          restoreSubagentModelSelectionSettings(
+            modelChoiceSettings,
+            modelChoiceSettingsGate.bootRow(),
+            modelChoiceSettingsGate.lastWritten(),
+            logWarning,
+            { inspectDurable: () => modelChoiceSettings.inspectDurable() },
+          ),
+      );
+    })().catch((error) => {
+      // runIsolatedAsync already absorbs the restore's own failures; this is
+      // the last boundary so neither caller sees a rejection.
+      logWarning("model-choice settings restore failed: " + (error instanceof Error ? error.message : String(error)));
+    });
+    return modelChoiceSettingsRestoreTask;
+  };
+  // Pre-dispose hook for graceful process stops (SIGTERM/SIGINT). dsh has no
+  // pre-dispose phase, and the settings write path cannot run once the tree
+  // starts unloading (see the hook's module docs), so the restore must happen
+  // before dsh's shutdown controller gets the signal. The hook holds the
+  // process's own signal listeners for this plugin's lifetime and re-emits the
+  // signal after the bounded restore, so dsh's controller still disposes the
+  // app exactly as before.
+  //
+  // Registered as an effect (and registered BEFORE the teardown effect, so the
+  // reverse-order disposal runs the restore first and releases the hook after):
+  // an apply failing later still restores the held signal listeners.
+  ctx.effect(
+    () => {
+      const processSeam = readProcessSeam(ctx);
+      // No process seam means a structural test double (or an unusual host),
+      // never a live Cordis context: the probe above returns undefined only
+      // when `root` is absent or unreadable, and every real context exposes
+      // `root`. Install nothing in that case instead of falling through to the
+      // hook module's globalThis.process default — that default exists for
+      // direct callers, and using it here would take the test runner's own
+      // signal listeners over, which the probe exists to prevent.
+      if (processSeam === undefined) return () => {};
+      const hook = installGracefulStopRestore({
+        process: processSeam,
+        restore: restoreModelChoiceSettings,
+        warn: logWarning,
+      });
+      return () => hook.dispose();
+    },
+    "multitask-dispatcher: graceful stop restore",
+  );
+
   // Unload teardown (ticket 44): under the Cordis effect contract `execute`
   // runs at apply and must RETURN the cleanup. (The previous shape passed the
   // cleanup itself as `execute` — live cordis ran it at boot, silently
@@ -2925,33 +3204,7 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       // calls `wakeBus.noteTurnEnded`, which flushes a pending wake
       // immediately; with delivery still enabled that would open a turn on a
       // plugin that is going away.
-      tearingDown = true;
-      // Freeze the choke point BEFORE the restore's inspect/write: a session
-      // created during unload must not reconcile the row back open. The
-      // restore below writes through the seam directly, not through this gate.
-      modelChoiceSettingsGate.block();
-      // ORDERING: block() stops new writes, but an update already in flight
-      // can settle AFTER the restore and re-widen the row. Teardown awaits
-      // every write that started before the block BEFORE the restore inspects
-      // anything. (Unload itself stays un-capped; only the restore write is
-      // bounded.)
-      //
-      // The wait lives inside the restore task so the synchronous disposal
-      // steps below still run in this same stretch; the host awaits the
-      // returned task, so restore still completes before unload/HMR finishes.
-      const settingsRestore = (async () => {
-        await modelChoiceSettingsGate.settleWrites();
-        await runIsolatedAsync(
-          "model-choice settings restore",
-          () =>
-            restoreSubagentModelSelectionSettings(
-              modelChoiceSettings,
-              modelChoiceSettingsGate.bootRow(),
-              modelChoiceSettingsGate.lastWritten(),
-              logWarning,
-            ),
-        );
-      })();
+      const settingsRestore = restoreModelChoiceSettings();
       runIsolated("wake bus dispose", () => multitask.dispose());
       runIsolated("host dispose", () => host.dispose());
       runIsolated("lifecycle unbind", () => lifecycle.unbind());
