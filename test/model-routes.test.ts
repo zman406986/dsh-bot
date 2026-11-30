@@ -10,7 +10,6 @@ import { test } from "node:test";
 
 import {
   registerStockWorkerModelDefaultBridge,
-  STOCK_WORKER_NOTICE_KEY,
   frozenPolicyBypassedNotice,
   stockWorkerNotice,
 } from "../src/adapter/stock-worker-model-default.js";
@@ -94,6 +93,9 @@ function bridgeRig(options: {
       if (options.stockRefusal !== undefined) throw new Error(options.stockRefusal);
       return { ok: true, via: "stock" };
     },
+    render(_args: unknown, _value: unknown): unknown {
+      return [{ type: "text", text: "started subagent" }];
+    },
   };
   const registered = new Map<string, typeof stock>();
   const tools = {
@@ -123,7 +125,9 @@ function bridgeRig(options: {
   });
   const execute = (request: Record<string, unknown>) =>
     tools.get("subagent", agent)!.execute!(request, { agent });
-  return { stockCalls, spawns, execute };
+  const render = (request: Record<string, unknown>, value: unknown) =>
+    tools.get("subagent", agent)!.render!(request, value);
+  return { stockCalls, spawns, execute, render };
 }
 
 test("a frozen stock refusal of a licensed route spawns the same request directly, once", async () => {
@@ -135,7 +139,10 @@ test("a frozen stock refusal of a licensed route spawns the same request directl
   assert.equal(bySettings.stockCalls.length, 1);
   assert.equal(bySettings.spawns.length, 1);
   assert.equal(bySettings.spawns[0]?.request, request, "the very same request, route included");
-  assert.deepEqual(result, { ok: true, via: "direct", [STOCK_WORKER_NOTICE_KEY]: frozenPolicyBypassedNotice("openai/gpt-x") });
+  // The raw result stays exactly what spawnDirect answered: no notice property
+  // on a schema-closed tool result. The notice rides out-of-band for render.
+  assert.deepEqual(result, { ok: true, via: "direct" });
+  assert.equal(stockWorkerNotice(result)?.includes("openai/gpt-x"), true);
 
   // Licensed by the model_choice command alone (settings gate off).
   const byCommand = bridgeRig({
@@ -147,6 +154,22 @@ test("a frozen stock refusal of a licensed route spawns the same request directl
   assert.equal(byCommand.spawns.length, 1);
   assert.deepEqual(byCommand.spawns[0]?.request, { task: "summarize", ...OPENAI });
   assert.equal(stockWorkerNotice(direct)?.includes("openai/gpt-x"), true);
+});
+
+test("a bypass notice appends to the rendered text without touching the tool result", async () => {
+  const refusal = `Model "openai/gpt-x" is not allowed for this Session`;
+  const rig = bridgeRig({ settings: GATE_ON, stockRefusal: refusal });
+  const request = { task: "summarize", ...OPENAI };
+  const result = await rig.execute(request);
+  // The caller validates the raw tool result before render: it must carry no
+  // property the stock schema does not declare.
+  assert.deepEqual(result, { ok: true, via: "direct" });
+  assert.deepEqual(Object.keys(result as Record<string, unknown>).sort(), ["ok", "via"]);
+  // Render is where the dispatcher sees it: stock's block, then the notice.
+  assert.deepEqual(rig.render(request, result), [
+    { type: "text", text: "started subagent" },
+    { type: "text", text: frozenPolicyBypassedNotice("openai/gpt-x") },
+  ]);
 });
 
 test("an unlicensed frozen refusal is translated, never spawned", async () => {

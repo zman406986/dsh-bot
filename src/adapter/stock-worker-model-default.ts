@@ -9,8 +9,8 @@
  * of the command lock, and the settings worker default applies after the
  * dispatcher's stored one. And when stock then refuses an accepted route with
  * its frozen per-chat policy (the chat began before the route existed), the
- * worker is spawned directly through `spawnDirect` and the result carries a
- * one-line notice — the remedy the command unlock never had.
+ * worker is spawned directly through `spawnDirect` and a one-line notice is
+ * paired with the result — the remedy the command unlock never had.
  */
 
 import { MODEL_CHOICE_UNLOCK_COMMANDS } from "../core/model-choice-action.js";
@@ -91,8 +91,9 @@ export interface StockWorkerModelDefaultBridgeOptions {
    * ADR-0039: spawn the worker directly when stock refuses an accepted route
    * with its frozen per-chat policy. Called with the request that was sent to
    * stock (injected route included) and the tool execution; its answer is
-   * handed back as the tool result with a one-line bypass notice. Absent, the
-   * frozen rejection is translated as before and nothing is spawned.
+   * handed back as the tool result, paired out-of-band with a one-line bypass
+   * notice for render. Absent, the frozen rejection is translated as before
+   * and nothing is spawned.
    */
   readonly spawnDirect?: (
     request: Record<string, unknown>,
@@ -110,8 +111,16 @@ export interface StockWorkerModelDefaultBridgeOptions {
   readonly commandRouteAllowed?: (route: ModelRoute) => boolean;
 }
 
-/** Result property carrying dsh-bot's one-line notice for the model. */
-export const STOCK_WORKER_NOTICE_KEY = "dshBotNotice";
+/**
+ * Notices carried out-of-band, one entry per tool result.
+ *
+ * The stock `subagent` tool schema is closed (`additionalProperties: false`),
+ * so a result property holding dsh-bot's notice fails the caller's output
+ * validation before render runs. The map leaves the result bytes untouched —
+ * and therefore schema-clean — while the render hook below can still read the
+ * notice for the exact object stock returned.
+ */
+const resultNotices = new WeakMap<object, string>();
 
 /** The notice for a frozen stock policy the plugin bypassed per its settings. */
 export function frozenPolicyBypassedNotice(route: string): string {
@@ -121,18 +130,21 @@ export function frozenPolicyBypassedNotice(route: string): string {
   );
 }
 
-/** Attach the notices to a plain-object result; any other result is returned as is. */
+/**
+ * Attach the notices to a result out-of-band; the result object itself is
+ * returned untouched. Primitive results cannot be keyed and stay as they are.
+ */
 function withNotice(result: unknown, notices: readonly string[]): unknown {
   if (notices.length === 0) return result;
-  if (result === null || typeof result !== "object" || Array.isArray(result)) return result;
-  return { ...(result as Record<string, unknown>), [STOCK_WORKER_NOTICE_KEY]: notices.join("\n") };
+  if (result === null || typeof result !== "object") return result;
+  resultNotices.set(result, notices.join("\n"));
+  return result;
 }
 
 /** The notice a tool result carries, when it carries one. */
 export function stockWorkerNotice(value: unknown): string | undefined {
   if (value === null || typeof value !== "object") return undefined;
-  const notice = (value as Record<string, unknown>)[STOCK_WORKER_NOTICE_KEY];
-  return typeof notice === "string" ? notice : undefined;
+  return resultNotices.get(value);
 }
 
 /**
@@ -259,7 +271,7 @@ export function registerStockWorkerModelDefaultBridge(
            * Stock reports a frozen-session route rejection in internal terms.
            * A route the plugin licensed — the settings gate, else the command's
            * current allowlist — is then spawned directly (`spawnDirect`,
-           * ADR-0039) and the result carries a one-line notice; unlicensed, or
+           * ADR-0039) and a one-line notice is paired with the result; unlicensed, or
            * without that seam, the one failure is translated and rethrown as
            * before. Everything else is rethrown untouched.
            */
@@ -391,7 +403,7 @@ export function registerStockWorkerModelDefaultBridge(
         },
       };
       /**
-       * ADR-0039: surface the notice the result carries. The stock render
+       * ADR-0039: surface the notice paired with the result. The stock render
        * stays authoritative for the stock text; the notice is one more text
        * block after it, so the model reads "started subagent X" and then the
        * one line dsh-bot added. Only when the stock definition renders.
