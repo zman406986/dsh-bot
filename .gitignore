@@ -62,3 +62,5 @@ credentials*.yml
 
 # Throwaway probe/test homes hold credentials and session data - NEVER commit.
 .scratch/**/home
+
+.scratch/
