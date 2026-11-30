@@ -4,8 +4,8 @@
  * The shipped `tool.call.toolview` slot is KEYED by wire tool name (Finding 5,
  * `dsh-client-ui-tool` contract/slots.d.ts:9-23): a key the shipped
  * composition already covers is replaced, not shared; an UNCLAIMED key falls
- * back to the generic tool row. The dispatcher tool names (eight since
- * ticket 118; nine keys claimed here with the retained historical
+ * back to the generic tool row. The dispatcher tool names (nine since the
+ * model-choice ticket; ten keys claimed here with the retained historical
  * `send_peer`) have been plugin-owned and none is claimed by any shipped
  * `dsh-client-ui-*` package, so claiming them is additive-safe.
  *
@@ -44,6 +44,7 @@ import {
   DELIVER_RESULT_TOOL,
   DISPATCHER_TOOL_NAMES,
   MESSAGE_AGENT_TOOL,
+  MODEL_CHOICE_TOOL,
   SEND_PEER_TOOL,
   SPAWN_DISPATCHER_TOOL,
   SPAWN_WORKER_TOOL,
@@ -65,8 +66,9 @@ import {
 export const TOOL_CALL_TOOLVIEW_SLOT = "tool.call.toolview";
 
 /**
- * The wire tool names this face claims, in registration order — the eight
- * dispatcher tools plus the retained historical `send_peer` key (ticket 152).
+ * The wire tool names this face claims, in registration order — the nine
+ * live dispatcher tools plus the retained historical `send_peer` key
+ * (ticket 152).
  */
 export const TOOLVIEW_TOOL_NAMES: readonly string[] = [
   SPAWN_WORKER_TOOL,
@@ -75,6 +77,7 @@ export const TOOLVIEW_TOOL_NAMES: readonly string[] = [
   STOP_WORKER_TOOL,
   DELIVER_RESULT_TOOL,
   MESSAGE_AGENT_TOOL,
+  MODEL_CHOICE_TOOL,
   AWAIT_AGENT_TOOL,
   SPAWN_DISPATCHER_TOOL,
   SEND_PEER_TOOL,
@@ -440,6 +443,20 @@ const REFUSAL_CAUSES: Readonly<
     "message-id-reuse": "toolview.cause.message-id-reuse",
     "invalid-envelope": "toolview.cause.invalid-envelope",
   },
+};
+
+/**
+ * Primary sentence per model-choice action. The result's prose (a status
+ * paragraph, every route, an unlock explanation) is too long for a compact
+ * row and is authored in core, so the row states WHICH action ran and keeps
+ * the full dated answer in the Details area — no sentence is fabricated from
+ * the lock state.
+ */
+const MODEL_CHOICE_PRIMARY: Readonly<Record<string, string>> = {
+  status: "toolview.choice.status",
+  list: "toolview.choice.list",
+  unlock: "toolview.choice.unlock",
+  lock: "toolview.choice.lock",
 };
 
 /** Primary-sentence key per tool's refusal shape. */
@@ -1324,6 +1341,51 @@ function describeSpawnDispatcher(payload: ToolCallPayload): ToolviewModel {
   });
 }
 
+/** Build the row for model_choice: which action ran, its lock state, its text. */
+function describeModelChoice(payload: ToolCallPayload): ToolviewModel {
+  const args = asRecord(payload.args);
+  const result = asRecord(payload.result);
+  if (!hasPayload(args, result)) return DEGRADED;
+
+  const action =
+    asString(result?.action) ?? asString(args?.action) ?? "status";
+  const ok = result === null ? null : asBool(result?.ok);
+  const unlocked = result === null ? null : asBool(result?.unlocked);
+  const text = result === null ? null : clampText(result?.text);
+  const details = detailsOf([
+    [TOOLVIEW_DETAIL_KEYS.mode, action],
+    [
+      TOOLVIEW_DETAIL_KEYS.status,
+      unlocked === null ? null : unlocked ? "unlocked" : "locked",
+    ],
+    [TOOLVIEW_DETAIL_KEYS.message, text],
+  ]);
+  const subject: ResolvedSubject = {
+    text: null,
+    id: null,
+    kind: null,
+    titled: false,
+  };
+  if (result !== null && ok === false) {
+    // No raw failure enum exists, so this row has no localized cause: the
+    // exact error stays verbatim in Details.
+    return detailModel({
+      state: "failed",
+      primaryKey: "toolview.choice.refused",
+      subject,
+      fallbackSubjectKey: null,
+      details,
+    });
+  }
+  return detailModel({
+    state: result === null ? "working" : "done",
+    primaryKey: MODEL_CHOICE_PRIMARY[action] ?? "toolview.choice.status",
+    subject,
+    fallbackSubjectKey: null,
+    details,
+  });
+}
+
 //#region stock props → parser payload (the boundary adapter)
 
 interface PartialArgumentsReader {
@@ -1461,6 +1523,8 @@ export function describeToolview(
         return describeDeliver(payload);
       case MESSAGE_AGENT_TOOL:
         return describeMessageAgent(payload);
+      case MODEL_CHOICE_TOOL:
+        return describeModelChoice(payload);
       case AWAIT_AGENT_TOOL:
         return describeAwaitAgent(payload);
       case SPAWN_DISPATCHER_TOOL:

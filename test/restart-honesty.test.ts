@@ -33,6 +33,7 @@ import {
   DISPATCHER_START_COMMAND,
   DISPATCHER_STEER_COMMAND,
   MARKER_TABLE_NAME,
+  MODEL_CHOICE_COMMAND,
   WORKER_SESSION_TABLE_NAME,
   markerDomainSpec,
   RESTART_DEGRADED_NOTICE,
@@ -1223,10 +1224,13 @@ describe("restart honesty — no-stop guard (design-17 §4.6)", { skip }, () => 
     pluginApply(ctx, volatileConfig({ enabled: true }));
     const names = ctx.commandNames().sort();
     assert.deepEqual(names, [
-          DISPATCHER_STEER_COMMAND,
+      DISPATCHER_STEER_COMMAND,
       // "dsh-bot" sorts after the dispatcher- names (ADR-0030 rename); the
       // withdrawn dispatcher-stop (ticket 101) is gone (ticket 129).
       DISPATCHER_START_COMMAND,
+      // "model-choice" sorts after "dsh-bot"; it is a profile-wide lock, not a
+      // stop/cancel affordance (design-17 §4.6).
+      MODEL_CHOICE_COMMAND,
     ]);
     const offenders = names.filter((name) => /stop|cancel/i.test(name));
     assert.deepEqual(

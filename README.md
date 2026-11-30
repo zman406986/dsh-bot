@@ -64,9 +64,10 @@ The offline suite is the default lane. A second harness, `npm run e2e`, drives a
 2. Type `/dsh-bot`. That chat becomes the dispatcher.
 3. Ask for work. The dispatcher keeps answering and gives long jobs to workers.
 
-One more command:
+Two more commands:
 
 - `/dispatcher-steer <worker id> <instruction>` corrects a worker that is still running.
+- `/model-choice [status|list|unlock|lock]` shows or changes the profile-wide model-choice switch (see [Choosing models](#choosing-models)).
 
 To stop, close the chat or unload the plugin. There is no stop command.
 
@@ -84,19 +85,14 @@ The dispatcher can call `spawn_dispatcher` to summon another dispatcher.
 
 ### Choosing models
 
-The summon tool and dsh's worker spawn both take an optional model.
+Delegated work inherits the caller's route by default. Naming a different route needs the profile-wide model-choice switch unlocked; it starts **locked**.
 
-- `spawn_dispatcher` takes `model` for the summoned team leader and `worker_model` for the default model of the workers that leader later spawns.
-- A worker's `model` argument on dsh's `subagent` call chooses that one worker's route where the host offers the slot. An explicit value wins; the leader's stored `worker_model` applies when the argument is omitted.
-- Write the value as provider/model-id. For example:
-
-  ```text
-  deepseek/deepseek-reasoner
-  ```
-
-  A bare model id works when it names exactly one catalog model, or when one of its providers is the spawning session's provider; otherwise it is ambiguous and falls back.
-- Omit the argument to keep today's behavior: a leader inherits the summoning dispatcher's live route, and a worker inherits its leader's default or route.
-- An unknown or invalid value does not refuse the spawn. The spawn falls back to the inherited route, writes one `[multitask-dispatcher]` warning to the dsh process log, and adds a short note to the tool result.
+- While locked, an explicit `provider`, `model`, or `reasoning_effort` on a worker spawn, or `model` / `worker_model` on `spawn_dispatcher`, is refused. Omit them to inherit the caller's route — that always works.
+- `/model-choice unlock` with no routes allows every model on the profile's live catalog. It is a mode, not a snapshot: a model added later is allowed without unlocking again.
+- `/model-choice unlock <provider/model ...>` allows exactly the named routes, for example `/model-choice unlock deepseek/deepseek-reasoner qwen/qwen4-max-preview`. An explicitly empty list is an error and changes nothing.
+- While unlocked, an explicit route must be one of the unlocked routes. A running chat keeps the routes it started with; a route unlocked later is usable by a new chat or a newly summoned dispatcher.
+- A stored route can carry a reasoning effort: the stored value is used when the call omits `reasoning_effort`, and a value the call names wins.
+- `/model-choice` with no argument, or `status`, reports the switch; `list` shows the profile's routes and marks the unlocked set and the inherited route; `lock` closes every route.
 
 ## Configuration
 

@@ -25,15 +25,20 @@ import { describe, it } from "node:test";
 import { FakeDshHost } from "../src/core/fake-host.js";
 import { createMultitask, type Multitask } from "../src/core/multitask.js";
 import {
+  SPAWN_MODEL_CHOICE_LOCKED_ERROR,
   createDispatcherTools,
   readExecSignal,
   toToolParametersSchema,
   type DispatcherToolDef,
+  type DispatcherToolDeps,
 } from "../src/core/tools.js";
+import type { ModelChoiceActionDeps } from "../src/core/model-choice-action.js";
+import type { ModelChoiceState } from "../src/core/model-choice.js";
 import {
   DISPATCHER_TOOL_NAMES,
   SPAWN_DISPATCHER_TOOL,
   TOOL_DESCRIPTIONS,
+  buildDispatcherPolicySection,
 } from "../src/core/policy/prompts.js";
 import type { SpawnDispatcherToolResult } from "../src/core/tool-results.js";
 import {
@@ -82,6 +87,8 @@ function rig(options?: {
     raw: string,
     purpose: ModelOptionPurpose,
   ) => Promise<ModelOptionResolution>;
+  modelChoice?: DispatcherToolDeps["modelChoice"];
+  modelChoiceReady?: () => Promise<void>;
 }): Rig {
   const host = new FakeDshHost();
   const multitask = createMultitask(host);
@@ -93,6 +100,10 @@ function rig(options?: {
   const tools = createDispatcherTools({
     multitask,
     getSessionId: () => sessionId,
+    modelChoice: options?.modelChoice ?? modelChoiceDouble(() => true),
+    ...(options?.modelChoiceReady !== undefined
+      ? { modelChoiceReady: options.modelChoiceReady }
+      : {}),
     ...(resolveModel !== undefined
       ? {
           resolveModel: (
@@ -161,12 +172,12 @@ function adapterToolsCapture(): {
 }
 
 describe("ticket 118: spawn_dispatcher — registration and visibility", () => {
-  it("is the last of the three custom dispatcher tools", () => {
+  it("is the last of the four custom dispatcher tools", () => {
     assert.equal(SPAWN_DISPATCHER_TOOL, "spawn_dispatcher");
-    // Three custom verbs: deliver_result, message_agent, spawn_dispatcher.
-    // (Workers/status/steering/stopping are the preset's stock tools and are
-    // deliberately NOT in this list.)
-    assert.equal(DISPATCHER_TOOL_NAMES.length, 3);
+    // Four custom verbs: deliver_result, message_agent, model_choice,
+    // spawn_dispatcher. (Workers/status/steering/stopping are the preset's
+    // stock tools and are deliberately NOT in this list.)
+    assert.equal(DISPATCHER_TOOL_NAMES.length, 4);
     assert.equal(
       DISPATCHER_TOOL_NAMES[DISPATCHER_TOOL_NAMES.length - 1],
       SPAWN_DISPATCHER_TOOL,
@@ -212,6 +223,68 @@ describe("ticket 118: spawn_dispatcher — registration and visibility", () => {
     assert.deepEqual(serialized.required, ["title", "prompt"]);
     assert.ok(r.tool.description.length > 20);
     assert.equal(r.tool.description, TOOL_DESCRIPTIONS[SPAWN_DISPATCHER_TOOL]);
+    // Ticket 285 args are optional in the schema, but the dispatcher policy
+    // gates them: both classes say model choice is inherited unless that route
+    // is unlocked, name the all-models mode and the listed-set form, keep the
+    // frozen existing chat, and keep a single-team job on subagent.
+    for (const origin of ["user", "spawned"] as const) {
+      const policy = buildDispatcherPolicySection(origin);
+      assert.ok(
+        policy.includes(
+          "By default use only the inherited provider, model, and reasoning level.",
+        ),
+        `${origin}: model inheritance rule missing`,
+      );
+      assert.ok(
+        policy.includes("unless that route is unlocked"),
+        `${origin}: model-choice route lock missing`,
+      );
+      assert.ok(
+        policy.includes(
+          "`model_choice` action `unlock` with an optional `routes` array",
+        ),
+        `${origin}: model_choice unlock routes missing`,
+      );
+      assert.ok(
+        policy.includes("omit it to unlock all models on the profile"),
+        `${origin}: all-models mode missing`,
+      );
+      assert.ok(
+        policy.includes("an empty array is an error"),
+        `${origin}: empty routes-array error missing`,
+      );
+      for (const command of ["unlock", "lock", "status"]) {
+        assert.ok(
+          policy.includes(`/model-choice ${command}`),
+          `${origin}: human /model-choice ${command} missing`,
+        );
+      }
+      assert.ok(
+        policy.includes("explicitly empty list is an error"),
+        `${origin}: empty human list error missing`,
+      );
+      assert.ok(
+        policy.includes(
+          "An existing chat cannot gain a route unlocked after it was created; new chats can.",
+        ),
+        `${origin}: frozen-existing-chat rule missing`,
+      );
+      assert.ok(
+        policy.includes("mark whether all is active or which routes are unlocked"),
+        `${origin}: unlocked-route reporting missing`,
+      );
+      assert.ok(!policy.includes("/dsh-bot"), `${origin}: retired plugin command returned`);
+      assert.ok(
+        policy.includes("`list` also shows every model available on this profile"),
+        `${origin}: model list missing`,
+      );
+      assert.ok(
+        policy.includes(
+          "If the job only needs one team, do not spawn a dispatcher. Start the workers yourself with the stock `subagent` tool.",
+        ),
+        `${origin}: one-team rule missing`,
+      );
+    }
   });
 
   it("is DENIED for workers — a worker spawns no agent (ADR-0003 leaf rule)", () => {
@@ -434,6 +507,7 @@ describe("ticket 285: adapter registration forwards the model resolver", () => {
       ctx: capture.ctx,
       multitask,
       getSessionId: () => "disp-1",
+      modelChoice: modelChoiceDouble(() => true),
       resolveModel: async (raw, purpose) => {
         resolveModelCalls.push({ raw, purpose });
         return raw === "pB/mB"
@@ -470,6 +544,128 @@ describe("ticket 285: adapter registration forwards the model resolver", () => {
       provider: "pC",
       model: "mC",
     });
+  });
+});
+
+function modelChoiceDouble(unlocked: () => boolean): ModelChoiceActionDeps {
+  const state = (): ModelChoiceState => ({
+    mode: unlocked() ? "all" : "locked",
+    routes: [],
+  });
+  return {
+    accessor: {
+      mode: () => (unlocked() ? "all" : "locked"),
+      routes: () => [],
+      isUnlocked: unlocked,
+      state,
+      refresh: async () => state(),
+      whenReady: async () => undefined,
+      setMode: async () => state(),
+    },
+  };
+}
+
+describe("model choice: spawn_dispatcher explicit routes", () => {
+  it("locked rejects an explicit model before resolve or spawn", async () => {
+    const r = rig({
+      modelChoice: modelChoiceDouble(() => false),
+      resolveModel: async () => {
+        throw new Error("the locked gate must not resolve a model");
+      },
+    });
+    await assert.rejects(
+      r.tool.execute({ title: "Peer", prompt: "Handle it.", model: "pB/mB" }),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.equal(error.message, SPAWN_MODEL_CHOICE_LOCKED_ERROR);
+        return true;
+      },
+    );
+    assert.equal(r.resolveModelCalls.length, 0);
+    assert.equal(r.spawnDispatcherCalls.length, 0);
+  });
+
+  it("locked rejects an explicit worker_model before resolve or spawn", async () => {
+    const r = rig({
+      modelChoice: modelChoiceDouble(() => false),
+      resolveModel: async () => {
+        throw new Error("the locked gate must not resolve a model");
+      },
+    });
+    await assert.rejects(
+      r.tool.execute({
+        title: "Peer",
+        prompt: "Handle it.",
+        worker_model: "pC/mC",
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.equal(error.message, SPAWN_MODEL_CHOICE_LOCKED_ERROR);
+        return true;
+      },
+    );
+    assert.equal(r.resolveModelCalls.length, 0);
+    assert.equal(r.spawnDispatcherCalls.length, 0);
+  });
+
+  it("locked allows an omitted route so the leader inherits", async () => {
+    const r = rig({ modelChoice: modelChoiceDouble(() => false) });
+    const result = (await r.tool.execute({
+      title: "Peer",
+      prompt: "Handle it.",
+    })) as SpawnDispatcherToolResult;
+    assert.ok(result.ok);
+    assert.equal(r.resolveModelCalls.length, 0);
+    assert.equal(r.spawnDispatcherCalls.length, 1);
+  });
+
+  it("unlocked admits an explicit model", async () => {
+    const r = rig({
+      modelChoice: modelChoiceDouble(() => true),
+      resolveModel: async () => ({
+        kind: "resolved",
+        route: { provider: "pB", model: "mB" },
+      }),
+    });
+    const result = (await r.tool.execute({
+      title: "Peer",
+      prompt: "Handle it.",
+      model: "pB/mB",
+    })) as SpawnDispatcherToolResult;
+    assert.ok(result.ok);
+    assert.deepEqual(r.spawnDispatcherCalls[0]?.model, {
+      provider: "pB",
+      model: "mB",
+    });
+  });
+
+  it("waits for model-choice readiness before judging the explicit route", async () => {
+    let unlocked = false;
+    let release!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const r = rig({
+      modelChoice: modelChoiceDouble(() => unlocked),
+      modelChoiceReady: () => ready,
+      resolveModel: async () => ({
+        kind: "resolved",
+        route: { provider: "pB", model: "mB" },
+      }),
+    });
+    let settled = false;
+    const pending = r.tool
+      .execute({ title: "Peer", prompt: "Handle it.", model: "pB/mB" })
+      .finally(() => {
+        settled = true;
+      });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(settled, false, "must not inspect the mirror before the read settles");
+    unlocked = true;
+    release();
+    const result = (await pending) as SpawnDispatcherToolResult;
+    assert.ok(result.ok);
+    assert.equal(r.spawnDispatcherCalls.length, 1);
   });
 });
 

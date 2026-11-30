@@ -1,8 +1,10 @@
 /**
- * Dispatcher tool surface: the three verbs stock DSH does not cover — user
- * delivery (`deliver_result`), peer-dispatcher messaging (`message_agent`)
- * and mitosis (`spawn_dispatcher`, the one tool that does NOT go through
- * `Multitask`, because a dispatcher is a peer, not a work stream). Workers,
+ * Dispatcher tool surface: the four verbs stock DSH does not cover — user
+ * delivery (`deliver_result`), peer-dispatcher messaging (`message_agent`),
+ * the profile-wide model-choice switch (`model_choice`, whose four actions
+ * live in `src/core/model-choice-action.ts`) and mitosis
+ * (`spawn_dispatcher`, the one tool that does NOT go through `Multitask`,
+ * because a dispatcher is a peer, not a work stream). Workers,
  * status, steering and stopping are the host's stock `subagent` /
  * `list_agents` / `send_message` / `interrupt_agent` tools, and a stock
  * completion notice — not a wait tool — starts the dispatcher's next turn.
@@ -18,12 +20,25 @@ import { assembleTurnReminder } from "./policy/assembler.js";
 import {
   DELIVER_RESULT_TOOL,
   MESSAGE_AGENT_TOOL,
+  MODEL_CHOICE_TOOL,
   SPAWN_DISPATCHER_TOOL,
   toolDescriptionsFor,
   type DispatcherOrigin,
   type PolicyLanguage,
 } from "./policy/prompts.js";
 import { sanitizeModelOptionValue } from "./model-option-value.js";
+import {
+  MODEL_CHOICE_ACTIONS,
+  MODEL_CHOICE_UNLOCK_COMMANDS,
+  modelChoiceUsageText,
+  parseModelChoiceAction,
+  runModelChoiceAction,
+  type ModelChoiceActionDeps,
+  type ModelChoiceActionName,
+  type ModelChoiceActionRequest,
+  type ModelChoiceActionResult,
+} from "./model-choice-action.js";
+import type { ModelChoiceUpdatedBy } from "./model-choice.js";
 import {
   formatDeliverResultRecorded,
   formatDeliverResultUnknownTarget,
@@ -45,6 +60,18 @@ import type {
   ModelOptionResolution,
   ModelRoute,
 } from "./types.js";
+
+/** Exact refusal for an explicit spawn route while model choice is locked. */
+export const SPAWN_MODEL_CHOICE_LOCKED_ERROR =
+  `model choice is locked: omit model and worker_model so the summoned team leader and its workers inherit the live route. To unlock first, ${MODEL_CHOICE_UNLOCK_COMMANDS}.`;
+
+/**
+ * Distinct failure when the startup model-choice read itself does not settle.
+ * This is a wiring/read failure, not evidence of a lock: reporting it as
+ * "model choice is locked" would invent a state the gate never read.
+ */
+export const SPAWN_MODEL_CHOICE_READ_ERROR =
+  "cannot read model-choice lock state; retry, or run /model-choice status";
 
 /** Structural JSON-Schema-ish parameter node (host-agnostic). */
 export interface ToolParameterNode {
@@ -126,6 +153,18 @@ export type DeliverToUserFn = (
 /** Optional live activity line for one worker (host jobs / step). */
 export type RecentActivityFn = (workerId: string) => string | null;
 
+/**
+ * The shared model-choice action, as the agent tool calls it. Injectable so a
+ * test can observe exactly what the handler forwards; production omits the
+ * seam and uses `runModelChoiceAction`.
+ */
+export type ModelChoiceActionRunner = (
+  action: ModelChoiceActionName,
+  actor: ModelChoiceUpdatedBy,
+  deps: ModelChoiceActionDeps,
+  request?: ModelChoiceActionRequest,
+) => Promise<ModelChoiceActionResult>;
+
 export interface DispatcherToolDeps {
   readonly multitask: Multitask;
   /** Dispatcher parent session id. */
@@ -174,6 +213,24 @@ export interface DispatcherToolDeps {
     raw: string,
     purpose: ModelOptionPurpose,
   ) => Promise<ModelOptionResolution>;
+  /**
+   * The profile-wide model-choice seams, shared verbatim with the human
+   * `/model-choice` command. Both dispatcher classes get the `model_choice`
+   * tool, so an absent seam is a WIRING bug: the handler throws (like
+   * `spawn_dispatcher`) rather than reporting a lock state it cannot read.
+   */
+  readonly modelChoice?: ModelChoiceActionDeps;
+  /**
+   * Injectable model-choice action runner (tests/wrappers). Production omits
+   * it; the handler then calls the shared `runModelChoiceAction`.
+   */
+  readonly runModelChoice?: ModelChoiceActionRunner;
+  /**
+   * Resolve after the startup model-choice read settles. The spawn gate awaits
+   * this before judging an explicit model/worker_model, so a cold process never
+   * consults the fail-closed initial mirror.
+   */
+  readonly modelChoiceReady?: () => Promise<void>;
   /**
    * Ticket 116: injectable clock for the message_agent rate budget (tests).
    * Default `Date.now`. The other tools' timestamps are unaffected.
@@ -929,6 +986,121 @@ export function createDispatcherTools(
   };
 
   /**
+   * The profile-wide model-choice switch. ONE shared implementation with the
+   * human `/model-choice` command (`src/core/model-choice-action.ts`): the
+   * tool differs only in its actor (`"dispatcher"`) and its parameter shape.
+   *
+   * Registered for BOTH dispatcher classes. A summoned team leader must be
+   * able to see the lock and relock it too; only the summon verb is withheld
+   * from that class.
+   */
+  const modelChoice: DispatcherToolDef = {
+    name: MODEL_CHOICE_TOOL,
+    description: descriptions[MODEL_CHOICE_TOOL],
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        action: {
+          type: "string",
+          required: false,
+          enum: MODEL_CHOICE_ACTIONS,
+          description:
+            'Optional action. "status" (default) reports the profile-wide ' +
+            'lock, its durability rule and the exact next step. "list" shows ' +
+            "every provider/model route on the active profile and marks the " +
+            'inherited route. "unlock" derives every route, writes the DSH ' +
+            "profile settings entry for new top-level sessions, waits for the " +
+            'write, then unlocks. "lock" relocks; the switch is durable ' +
+            "profile-wide state. An unknown action changes nothing.",
+        },
+        routes: {
+          type: "array",
+          required: false,
+          description:
+            'Optional explicit route selection, valid only with action "unlock". ' +
+            "Each entry names one provider/model pair. Omit the field to unlock " +
+            "every route on the profile; an empty array is an explicit empty " +
+            "selection, which the action refuses. Routes on status/list/lock " +
+            "are a usage error.",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              provider: {
+                type: "string",
+                required: true,
+                description: "Provider id for this route.",
+              },
+              model: {
+                type: "string",
+                required: true,
+                description: "Model id for this route.",
+              },
+            },
+          },
+        },
+      },
+    },
+    async execute(
+      args: Record<string, unknown>,
+    ): Promise<ModelChoiceActionResult> {
+      // The host validates the enum first, but a JS caller can still pass
+      // anything; an unknown action is a refusal, never a default unlock.
+      const action = parseModelChoiceAction(args.action);
+      if (action === null) {
+        return {
+          ok: false,
+          action: "status",
+          unlocked: deps.modelChoice?.accessor.isUnlocked() ?? false,
+          text: modelChoiceUsageText(),
+        };
+      }
+      const seams = deps.modelChoice;
+      if (seams === undefined) {
+        // Same rule as spawn_dispatcher's missing seam: a wiring bug, never a
+        // fake lock state.
+        throw new Error(
+          "model_choice is registered but no model-choice seams are wired",
+        );
+      }
+      const run = deps.runModelChoice ?? runModelChoiceAction;
+      const routes = args.routes;
+      if (action !== "unlock") {
+        // Routes are only meaningful for unlock. Refuse a supplied list
+        // (even an empty one) rather than silently ignoring it; ONLY omission
+        // is silent.
+        if (routes !== undefined) {
+          return {
+            ok: false,
+            action,
+            unlocked: seams.accessor.isUnlocked(),
+            text: modelChoiceUsageText(),
+          };
+        }
+        return run(action, "dispatcher", seams);
+      }
+      if (routes === undefined) {
+        // Omitted means all mode; the action derives every route.
+        return run(action, "dispatcher", seams);
+      }
+      if (!Array.isArray(routes)) {
+        return {
+          ok: false,
+          action,
+          unlocked: seams.accessor.isUnlocked(),
+          text: modelChoiceUsageText(),
+        };
+      }
+      // Pass the list through verbatim, empty array included: only OMISSION
+      // means all mode. The action owns per-route validation and dedupe.
+      return run(action, "dispatcher", seams, {
+        routes: routes as readonly ModelRoute[],
+      });
+    },
+  };
+
+  /**
    * Ticket 118 / ADR-0025 mitosis: `spawn_dispatcher`.
    *
    * Visibility is the fence (ADR-0019): it is registered on the dispatcher
@@ -1011,6 +1183,37 @@ export function createDispatcherTools(
           "spawn_dispatcher is registered but no dispatcher-spawn seam is wired",
         );
       }
+      // Profile-wide model-choice gate: an explicit leader route or stored
+      // worker default is delegated selection, so it is refused while locked.
+      // Same accessor the stock bridge reads, and the same startup-readiness
+      // wait, so a cold mirror cannot falsely refuse (or falsely allow).
+      // PRESENCE, not string-ness: any supplied non-null value is an explicit
+      // choice, so a malformed one is refused while locked instead of slipping
+      // past the gate. Blank strings keep meaning "omitted".
+      const explicitChoice = [args.model, args.worker_model].some(
+        (value) =>
+          value !== undefined &&
+          value !== null &&
+          !(typeof value === "string" && value.trim() === ""),
+      );
+      if (explicitChoice) {
+        try {
+          await deps.modelChoiceReady?.();
+        } catch {
+          // The readiness read failed; the lock state was never observed.
+          // Fail closed, but say exactly that instead of claiming a lock.
+          throw new Error(SPAWN_MODEL_CHOICE_READ_ERROR);
+        }
+        // Same fail-closed rule as the bridge: an absent or throwing accessor
+        // is locked, never silently unlocked.
+        let unlocked = false;
+        try {
+          unlocked = deps.modelChoice?.accessor.isUnlocked() === true;
+        } catch {
+          unlocked = false;
+        }
+        if (!unlocked) throw new Error(SPAWN_MODEL_CHOICE_LOCKED_ERROR);
+      }
       // Ticket 285: both optional model values are resolved before the
       // host call. A fallback is a note on a successful spawn, never a
       // refusal: the child starts on today's inherited route.
@@ -1079,8 +1282,8 @@ export function createDispatcherTools(
   };
 
   // Ticket 176: the spawned class stops here. Both classes get the same kept
-  // tools — only the summon verb is withheld.
-  const tools: DispatcherToolDef[] = [deliverResult, messageAgent];
+  // tools — including `model_choice` — and only the summon verb is withheld.
+  const tools: DispatcherToolDef[] = [deliverResult, messageAgent, modelChoice];
   if (maySummonDispatchers) tools.push(spawnDispatcher);
   return tools;
 }

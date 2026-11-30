@@ -942,6 +942,7 @@ describe("coexistence — dormant state at the plugin boundary (design-16 §3.7)
     assert.deepEqual(agent.scopedTools.registeredNames().sort(), [
       "deliver_result",
       "message_agent",
+      "model_choice",
       "spawn_dispatcher",
     ]);
     assert.deepEqual(ctx.toolNames().sort(), [FOREIGN.tool]);

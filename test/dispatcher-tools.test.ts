@@ -273,13 +273,13 @@ describe("dispatcher tools — deliver_result", () => {
 });
 
 describe("dispatcher tools — the registered surface", () => {
-  it("carries exactly the three kept DISPATCHER_TOOL_NAMES", async () => {
+  it("carries exactly the four kept DISPATCHER_TOOL_NAMES", async () => {
     const { tools } = await setup();
     assert.deepEqual(
       tools.map((tool) => tool.name),
       [...DISPATCHER_TOOL_NAMES],
     );
-    assert.equal(tools.length, 3);
+    assert.equal(tools.length, DISPATCHER_TOOL_NAMES.length);
   });
 
   it("no removed dispatcher verb is registered any more (structural)", async () => {

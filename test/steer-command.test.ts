@@ -320,7 +320,7 @@ async function activateWithRunningWorker(ctx: ReturnType<typeof createFullCtx>) 
 }
 
 describe("steer command — flag matrix and registration", () => {
-  it("flag ON registers dsh-bot and dispatcher-steer exactly once", () => {
+  it("flag ON registers dsh-bot, dispatcher-steer and model-choice exactly once", () => {
     const ctx = createFullCtx();
     apply(ctx, volatileConfig({ enabled: true }));
     assert.deepEqual(ctx.commandNames(), [
@@ -328,6 +328,7 @@ describe("steer command — flag matrix and registration", () => {
       // "dsh-bot" sorts after the dispatcher- names (ADR-0030 rename); the
       // withdrawn dispatcher-stop (ticket 101) is gone (ticket 129).
       DISPATCHER_START_COMMAND,
+      "model-choice",
     ]);
 
     const steer = ctx.command(DISPATCHER_STEER_COMMAND);
@@ -344,6 +345,7 @@ describe("steer command — flag matrix and registration", () => {
           DISPATCHER_STEER_COMMAND,
       // "dsh-bot" sorts after the dispatcher- names (ADR-0030 rename).
       DISPATCHER_START_COMMAND,
+      "model-choice",
     ]);
   });
 

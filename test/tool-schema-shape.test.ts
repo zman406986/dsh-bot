@@ -154,13 +154,13 @@ describe("tool schema shape — provider-valid JSON Schema (ticket 45)", () => {
     );
   });
 
-  it("the three kept dispatcher tool schemas are structurally valid", () => {
+  it("the four kept dispatcher tool schemas are structurally valid", () => {
     const tools = registerAllDispatcherTools();
     assert.deepEqual(
       tools.map((tool) => tool.name),
       [...DISPATCHER_TOOL_NAMES],
     );
-    assert.equal(tools.length, 3);
+    assert.equal(tools.length, DISPATCHER_TOOL_NAMES.length);
     for (const tool of tools) {
       assertValidToolSchema(tool.parameters, `${tool.name}.parameters`);
     }

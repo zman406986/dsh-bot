@@ -13,6 +13,16 @@ import {
 } from "./core/dispatcher-visibility.js";
 import type { DshHost } from "./core/dsh-host.js";
 import type { RebuildReport } from "./core/durability.js";
+import { createModelChoiceAccessor } from "./core/model-choice.js";
+import {
+  syncAllModeIfActive,
+  type ModelChoiceActionDeps,
+} from "./core/model-choice-action.js";
+import {
+  ModelChoiceSettingsNotWrittenError,
+  reconcileModelChoice,
+  type ModelChoiceReconcileDeps,
+} from "./core/model-choice-reconcile.js";
 import {
   assemblePeerWakeTurn,
   assembleTurnReminder,
@@ -25,16 +35,19 @@ import type {
   DispatcherOrigin,
   PolicyLanguage,
 } from "./core/policy/prompts.js";
-import type { ModelOptionPurpose } from "./core/types.js";
+import type { ModelOptionPurpose, ModelRoute } from "./core/types.js";
 import {
   assembleRestartNotice,
   bindDispatcherLifecycle,
   createCordisDshHost,
   createStorageDomainDurability,
+  deriveModelCatalog,
   readInboxJobDiskState,
+  readLlmCatalog,
   registerDispatcherStartCommand,
   registerDispatcherSteerCommand,
   registerDispatcherTools,
+  registerModelChoiceCommand,
   registerSessionKindProjection,
   registerMicrocompact,
   resolveInboxJobText,
@@ -61,6 +74,7 @@ import {
   type TokenMeterLike,
   type ToolsLike,
 } from "./adapter/index.js";
+import { resolveActiveProfileName } from "./adapter/durable-marker.js";
 import {
   inboxCheckpointKey,
   inboxJobIdFromCheckpointKey,
@@ -77,7 +91,23 @@ import {
 } from "./adapter/racoons-mount.js";
 import { scopeParentOf } from "@deepseek-ai/dsh-scope";
 import { registerListAgentsFence } from "./adapter/list-agents-fence.js";
-import { registerStockWorkerModelDefaultBridge, type StockWorkerToolDefinition } from "./adapter/stock-worker-model-default.js";
+import {
+  registerStockWorkerModelDefaultBridge,
+  STOCK_WORKER_MODEL_CHOICE_LOCKED_ERROR,
+  type StockWorkerToolDefinition,
+} from "./adapter/stock-worker-model-default.js";
+import {
+  createSubagentModelSelectionSettingsSeam,
+  NEUTRAL_SUBAGENT_MODEL_SELECTION_SETTINGS,
+  RESTORE_WRITE_TIMEOUT_MS,
+  restoreSubagentModelSelectionSettings,
+  SUBAGENT_MODEL_SELECTION_SETTINGS_NAMESPACE,
+  type SubagentModelSelectionBootRow,
+  type SubagentModelSelectionLastWritten,
+  type SubagentModelSelectionPayload,
+  type SubagentModelSelectionSettingsSeam,
+  type SubagentModelSelectionSnapshot,
+} from "./adapter/model-choice-settings.js";
 import { clampActivity, emptyReportPlaceholder } from "./core/report-clamp.js";
 import {
   PEER_DIRECT_CONVERSATION_ID,
@@ -264,7 +294,31 @@ type CordisContext = AdapterContext & {
    * getter means the microcompact pass declines with a stated reason.
    */
   get?: (name: string) => unknown;
+  /**
+   * dsh-app-boot's ProfileContext, present only in a profile launched by dsh.
+   * Structural and optional so stub contexts stay minimal; the model-choice
+   * row is scoped to `name`, never to a shared fixed row.
+   */
+  profileContext?: { readonly name?: unknown };
 };
+
+/**
+ * Read the active ProfileContext without letting an absent service or a proxy
+ * throw sink plugin activation: direct property first (Cordis service seat),
+ * then the guarded `ctx.get` service read.
+ */
+function readProfileContext(ctx: CordisContext): unknown {
+  try {
+    if (ctx.profileContext !== undefined) return ctx.profileContext;
+  } catch {
+    // Fall through to the guarded service lookup.
+  }
+  try {
+    return ctx.get?.("profileContext");
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Ticket 110: digest-side view of the host's bounded per-worker activity
@@ -829,6 +883,21 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
    * (for example `markers.dispose()`) gets its rejection observed here rather
    * than surfacing as an unhandled rejection.
    */
+  /**
+   * Awaitable failure boundary for the one teardown step that must finish
+   * before unload completes (settings restore). Never rejects.
+   */
+  const runIsolatedAsync = async (
+    label: string,
+    run: () => Promise<unknown>,
+  ): Promise<void> => {
+    try {
+      await run();
+    } catch (error) {
+      logWarning(`${label} failed`, error);
+    }
+  };
+
   const runIsolated = (label: string, run: () => unknown): void => {
     try {
       const result = run();
@@ -870,9 +939,125 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   let dispatcherMarkProbe: DispatcherMarkProbe | null = null;
   registerSessionKindProjection(ctx, () => dispatcherMarkProbe ?? undefined);
 
+  // The active DSH profile scopes the model-choice row. ProfileContext is the
+  // authoritative host source; the launcher argv is the fallback. The
+  // pre-scoping shared row is never read or migrated.
+  const activeProfile = resolveActiveProfileName(
+    readProfileContext(ctx),
+    process.argv.slice(2),
+  );
   const markers: StorageDomainDurability = createStorageDomainDurability(
     ctx.storageDomain,
+    { modelChoiceProfile: activeProfile.name },
   );
+
+  // The ACTIVE PROFILE's model-choice unlock, mirrored in THIS closure so a
+  // lock check is synchronous and never awaits a store read. It is one durable
+  // per-profile row (markers.modelChoice); the mirror starts locked
+  // (fail-closed) and is warmed per activation beside the other durable
+  // mirrors. The `model_choice` agent tool and the human `/model-choice`
+  // command read it through the SAME shared action
+  // (`src/core/model-choice-action.ts`) and the seams built right below.
+  const modelChoice = createModelChoiceAccessor(markers.modelChoice);
+
+  // The seams both model-choice surfaces share (the agent tool and the human
+  // `/model-choice` command), built ONCE so the two can never drift:
+  // - `listRoutes` reads the ACTIVE catalog through the guarded
+  //   `ctx.get("llm")` seam (never `ctx.llm`, which throws when the service
+  //   was not injected); no catalog answers `unavailable`, never an invented
+  //   pair.
+  // - `writeSettings` reads the settings service optionally at call time via
+  //   `ctx.get("settings")` (NOT an `inject` entry: a deployment without it
+  //   still loads, and unlock then fails closed with the exact reason). The
+  //   write is awaited by the action; arrays replace wholesale.
+  const listModelChoiceRoutes = async () => {
+    const catalog = readLlmCatalog(ctx);
+    if (catalog === undefined) return { kind: "unavailable" as const };
+    return deriveModelCatalog(catalog);
+  };
+  // One tracker per plugin load: the first successfully read pre-plugin row,
+  // the last payload this plugin actually wrote, and the teardown write block.
+  const modelChoiceSettings = createSubagentModelSelectionSettingsSeam(ctx);
+  const modelChoiceSettingsGate = createModelChoiceSettingsWriteGate(
+    modelChoiceSettings,
+    logWarning,
+  );
+  const inspectModelChoiceSettings = (): SubagentModelSelectionSnapshot =>
+    modelChoiceSettingsGate.inspect();
+
+  // The SINGLE runtime write choke point: action route writes, reconcile route
+  // writes, lock/heal neutral writes and the boot heal all land here, so every
+  // successful plugin write updates lastWritten. After teardown starts it
+  // refuses writes: the refusal is logged and signalled as "not written" so a
+  // racing reconcile aborts instead of committing a mode the row does not
+  // back. Restore writes through the seam (bypassing this gate) by design.
+  const writeModelChoiceSettingsPayload = (
+    payload: SubagentModelSelectionPayload,
+  ): Promise<void> => modelChoiceSettingsGate.write(payload);
+  const writeModelChoiceSettings = (routes: readonly ModelRoute[]) =>
+    writeModelChoiceSettingsPayload({ enabled: true, allowedModels: routes });
+  const writeNeutralModelChoiceSettings = () =>
+    writeModelChoiceSettingsPayload(
+      NEUTRAL_SUBAGENT_MODEL_SELECTION_SETTINGS,
+    );
+
+  const modelChoiceActionDeps: ModelChoiceActionDeps = {
+    accessor: modelChoice,
+    listRoutes: listModelChoiceRoutes,
+    writeSettings: writeModelChoiceSettings,
+  };
+
+  // The crash-repair / settings-adoption seams: the SAME accessor, catalog and
+  // writer as the action, plus the guarded settings-row read. Kept separate so
+  // reconcile can never grow a write path the action does not have.
+  const modelChoiceReconcileDeps: ModelChoiceReconcileDeps = {
+    accessor: modelChoice,
+    listRoutes: listModelChoiceRoutes,
+    readSettings: async () => {
+      const snapshot = inspectModelChoiceSettings();
+      if (snapshot.status !== "valid") return undefined;
+      if (snapshot.payload.allowedModels.length === 0) return undefined;
+      return { routes: snapshot.payload.allowedModels };
+    },
+    inspectSettings: async () => {
+      const snapshot = inspectModelChoiceSettings();
+      switch (snapshot.status) {
+        case "absent":
+          return { kind: "absent" };
+        case "valid":
+          return {
+            kind: "valid",
+            enabled: snapshot.payload.enabled,
+            routes: snapshot.payload.allowedModels,
+            ...(snapshot.revision === undefined
+              ? {}
+              : { revision: snapshot.revision }),
+          };
+        case "invalid":
+          return {
+            kind: "invalid",
+            detail: snapshot.detail,
+            ...(snapshot.revision === undefined
+              ? {}
+              : { revision: snapshot.revision }),
+          };
+        case "unreadable":
+          return { kind: "unreadable", detail: snapshot.detail };
+      }
+    },
+    writeSettings: writeModelChoiceSettings,
+    writeNeutralSettings: writeNeutralModelChoiceSettings,
+  };
+
+  // Boot heal: an EXISTING invalid row is neutralised before the stock
+  // agent/created listener can throw on it. An absent row stays absent.
+  const healModelChoiceSettingsAtBoot = async (): Promise<void> => {
+    const snapshot = inspectModelChoiceSettings();
+    if (snapshot.status !== "invalid") return;
+    await writeModelChoiceSettingsPayload(
+      NEUTRAL_SUBAGENT_MODEL_SELECTION_SETTINGS,
+    );
+  };
 
   // ── Ticket 113 / ADR-0023: opt-in file inbox ──────────────────────────
   // Flat config keys (see Config doc — settings-card parity pin). The
@@ -1592,6 +1777,19 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       // that actually made the call. Never a process-global id.
       resolveModel: (raw: string, purpose: ModelOptionPurpose) =>
         host.resolveModelOption(raw, sessionId, purpose),
+      // The profile-wide model-choice switch: the same seams (and therefore
+      // the same durable row, catalog and settings write) the human
+      // `/model-choice` command uses. List marks THIS session's inherited
+      // route when the host can read it, and only the agent tool passes the
+      // inherited-route seam — the tool's actor is "dispatcher".
+      modelChoice: {
+        ...modelChoiceActionDeps,
+        inheritedRoute: () => host.currentRouteFor(sessionId),
+      },
+      // Ticket 285 follow-up: the spawn gate waits for the same startup read
+      // the stock bridge waits for, so an explicit model is never judged
+      // against the fail-closed initial mirror.
+      modelChoiceReady: () => modelChoice.whenReady(),
       // Ticket 153: the tool descriptions follow the same language (settled
       // on the first activation, before this call).
       language,
@@ -1686,7 +1884,29 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
           },
           onToolsChange: (listener) => ctx.on("tools/change", listener),
           getDefault: () => host.workerModelDefaultFor(agent),
+          // The gate lane owns the gate itself; this is the one seam it needs:
+          // the SAME synchronous accessor the model_choice tool reports, so a
+          // locked profile never hands a stock worker a model choice.
+          isModelChoiceUnlocked: () => modelChoice.isUnlocked(),
+          modelChoiceReady: () => modelChoice.whenReady(),
         }));
+      } else if (agent !== undefined) {
+        // Review defect (fail closed): the bridge above could not install
+        // because the scoped surface exposes no `get`/`executable` readers, so
+        // the stock `subagent` verb would otherwise stay ungated. The scoped
+        // execution guard still sees the invocation, so an explicit
+        // provider/model/reasoning_effort selection is refused with the SAME
+        // model-choice lock error before stock's allowlist runs. Inherited-only
+        // spawns are untouched. If the host also lacks a guard, a static
+        // `restrict({ deny: ["subagent"] })` hides the verb while the mirror is
+        // locked (see registerStockSubagentModelChoiceGuard).
+        const guardDisposer = registerStockSubagentModelChoiceGuard({
+          agent,
+          tools: scopedSurface,
+          isModelUnlocked: () => modelChoice.isUnlocked(),
+          logWarning,
+        });
+        if (guardDisposer !== null) disposers.push(guardDisposer);
       }
       // Same-name `list_agents` fence: the host's stock tool is a GLOBAL
       // registration, and an own-layer tool on THIS agent's scope shadows it
@@ -1843,6 +2063,10 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     // an empty mirror means an unmarked id refuses exactly as before 142, and
     // rows written in THIS process are already in the mirror.
     void host.refreshWorkerSessionMarks();
+    // ...and the profile-wide model-choice unlock beside them: a read failure
+    // inside the accessor answers the lock, never a stale unlock. This starts
+    // the coalesced read the bridge and spawn gate await before consulting it.
+    void modelChoice.whenReady();
     if (notice !== null) {
       // Ticket 31 / restart honesty: queue the visible notice on the surface
       // WITHOUT opening a turn. The user's restart ruling (2026-11-13): a
@@ -2426,6 +2650,42 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     });
   }, "multitask-dispatcher: dispatcher-steer command");
 
+  // Model-choice command: the HUMAN face of the same shared action the
+  // `model_choice` tool runs (`src/core/model-choice-action.ts`). Registered
+  // dormant like the two commands above, and deliberately NOT gated on this
+  // chat being an active dispatcher: the lock is profile-wide, so status/list
+  // (and the human's own unlock/lock decision) work in ANY chat where the
+  // plugin is active. An unknown or multi-token action is a usage error and
+  // changes nothing.
+  ctx.effect(function* () {
+    yield registerModelChoiceCommand({
+      ctx,
+      deps: modelChoiceActionDeps,
+      // Only `list` reads it: mark the invoking session's route when the host
+      // still has a bound Agent for it; a plain chat simply has no marker.
+      inheritedRoute: (sessionId) => host.currentRouteFor(sessionId),
+    });
+  }, "multitask-dispatcher: model-choice command");
+
+  // Model-choice sync / reconcile. Two jobs share one effect:
+  // - boot reconcile AFTER the accessor's first durable read, so a crash or a
+  //   settings-page edit is repaired before the next session samples the row;
+  // - per-session reconcile on `agent/created` with `prepend: true`, which
+  //   runs BEFORE dsh-tool-subagent's own serial listener samples the policy
+  //   for a fresh top-level session — the stale window this lane closes.
+  // Everything here is failure-contained: hooks log and return, never abort a
+  // session creation or the plugin activation.
+  ctx.effect(function* () {
+    yield installModelChoiceSync({
+      on: (name, listener, options) => ctx.on(name, listener, options),
+      whenReady: () => modelChoice.whenReady(),
+      reconcile: modelChoiceReconcileDeps,
+      sync: modelChoiceActionDeps,
+      healSettings: healModelChoiceSettingsAtBoot,
+      logWarning,
+    });
+  }, "multitask-dispatcher: model-choice sync");
+
   // Unload teardown (ticket 44): under the Cordis effect contract `execute`
   // runs at apply and must RETURN the cleanup. (The previous shape passed the
   // cleanup itself as `execute` — live cordis ran it at boot, silently
@@ -2437,7 +2697,7 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   // dispose the core's timers (the wake bus), dispose the host, release the
   // marker domain.
   ctx.effect(
-    () => () => {
+    () => async () => {
       // Every step gets its own failure boundary: one throwing disposer (or a
       // rejecting marker-store close) must not abort the rest of teardown or
       // surface as an unhandled rejection.
@@ -2448,14 +2708,492 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       // immediately; with delivery still enabled that would open a turn on a
       // plugin that is going away.
       tearingDown = true;
+      // Freeze the choke point BEFORE the restore's inspect/write: a session
+      // created during unload must not reconcile the row back open. The
+      // restore below writes through the seam directly, not through this gate.
+      modelChoiceSettingsGate.block();
+      // ORDERING: block() stops new writes, but an update already in flight
+      // can settle AFTER the restore and re-widen the row. Teardown awaits
+      // every write that started before the block BEFORE the restore inspects
+      // anything. (Unload itself stays un-capped; only the restore write is
+      // bounded.)
+      //
+      // The wait lives inside the restore task so the synchronous disposal
+      // steps below still run in this same stretch; the host awaits the
+      // returned task, so restore still completes before unload/HMR finishes.
+      const settingsRestore = (async () => {
+        await modelChoiceSettingsGate.settleWrites();
+        await runIsolatedAsync(
+          "model-choice settings restore",
+          () =>
+            restoreSubagentModelSelectionSettings(
+              modelChoiceSettings,
+              modelChoiceSettingsGate.bootRow(),
+              modelChoiceSettingsGate.lastWritten(),
+              logWarning,
+            ),
+        );
+      })();
       runIsolated("wake bus dispose", () => multitask.dispose());
       runIsolated("host dispose", () => host.dispose());
       runIsolated("lifecycle unbind", () => lifecycle.unbind());
       runIsolated("tool surface teardown", () => deactivateAllToolSurfaces());
       runIsolated("marker store dispose", () => markers.dispose());
+      // The host awaits this cleanup's returned promise, so the settings row
+      // is actually restored before unload/HMR completes.
+      await settingsRestore;
     },
     "multitask-dispatcher: plugin teardown",
   );
+}
+
+/** The event-bus seam the model-choice sync hooks need (`ctx.on`). */
+export interface ModelChoiceSyncEventSource {
+  on(
+    name: string,
+    listener: (payload: unknown) => unknown,
+    options?: { readonly prepend?: boolean },
+  ): () => void;
+}
+
+/** Everything {@link installModelChoiceSync} needs, injected for testability. */
+export interface ModelChoiceSyncOptions {
+  readonly on: ModelChoiceSyncEventSource["on"];
+  /** Await the accessor's first durable read before the boot reconcile. */
+  readonly whenReady: () => Promise<void>;
+  readonly reconcile: ModelChoiceReconcileDeps;
+  /** The action deps `syncAllModeIfActive` reads (accessor + catalog + writer). */
+  readonly sync: ModelChoiceActionDeps;
+  /**
+   * Best-effort boot heal: neutralise an EXISTING invalid row before the stock
+   * agent/created listener samples it. Must never create an absent row.
+   */
+  readonly healSettings?: () => Promise<void>;
+  readonly logWarning: (message: string, error?: unknown) => void;
+}
+
+/** The little of `agent/created`'s payload the gate reads. */
+function createdAgentSession(payload: unknown):
+  | {
+      readonly header?: {
+        readonly origin?: unknown;
+        readonly parentSession?: unknown;
+      };
+      readonly firstLiveSeq?: unknown;
+    }
+  | undefined {
+  if (typeof payload !== "object" || payload === null) return undefined;
+  const agent = (payload as { readonly agent?: unknown }).agent;
+  if (typeof agent !== "object" || agent === null) return undefined;
+  const session = (agent as { readonly session?: unknown }).session;
+  if (typeof session !== "object" || session === null) return undefined;
+  return session as {
+    readonly header?: {
+      readonly origin?: unknown;
+      readonly parentSession?: unknown;
+    };
+    readonly firstLiveSeq?: unknown;
+  };
+}
+
+/**
+ * Stateful write gate for the ONE settings writer. Captures the pre-plugin row
+ * on the first successful read, records every successful payload, and blocks
+ * new writes once block() is called (teardown/restore has started). A blocked
+ * write is logged and rejects with
+ * {@link ModelChoiceSettingsNotWrittenError}, so the caller reports "nothing
+ * was written" instead of silently succeeding, and a racing reconcile aborts
+ * its durable commit.
+ *
+ * It also tracks every write it has started: a write already in flight before
+ * block() can land after a restore, so teardown must block(), await
+ * {@link ModelChoiceSettingsWriteGate.settleWrites}, and only then restore.
+ */
+export interface ModelChoiceSettingsWriteGate {
+  inspect(): SubagentModelSelectionSnapshot;
+  write(payload: SubagentModelSelectionPayload): Promise<void>;
+  bootRow(): SubagentModelSelectionBootRow | undefined;
+  lastWritten(): SubagentModelSelectionLastWritten | undefined;
+  block(): void;
+  /**
+   * Settle once every write started before/at block() has finished. A write
+   * that never settles is bounded by the same teardown constant as the restore
+   * write: on timeout it logs the stuck namespace and returns, so teardown
+   * proceeds to restore instead of hanging. Test-only override for the bound.
+   */
+  settleWrites(timeoutMs?: number): Promise<void>;
+}
+
+export function createModelChoiceSettingsWriteGate(
+  seam: SubagentModelSelectionSettingsSeam,
+  logWarning: (message: string, error?: unknown) => void,
+): ModelChoiceSettingsWriteGate {
+  let bootRow: SubagentModelSelectionBootRow | undefined;
+  let lastWritten: SubagentModelSelectionLastWritten | undefined;
+  let teardownWriteBlocked = false;
+  // Writes that have started but not settled. A write in this set may still
+  // touch settings, so teardown must drain it before inspecting/restoring.
+  const inFlightWrites = new Set<Promise<void>>();
+  const inspect = (): SubagentModelSelectionSnapshot => {
+    const snapshot = seam.inspect();
+    if (bootRow === undefined && snapshot.status !== "unreadable") {
+      bootRow = snapshot;
+    }
+    return snapshot;
+  };
+  return {
+    inspect,
+    async write(payload) {
+      if (teardownWriteBlocked) {
+        logWarning(
+          "model-choice settings write skipped: teardown/restore has begun; the restored settings row was left in place",
+        );
+        throw new ModelChoiceSettingsNotWrittenError(
+          "the settings write was skipped because teardown/restore had already begun",
+        );
+      }
+      // The pre-plugin row is whatever existed before our first write, even
+      // when no reconcile read got there first (or settings mounted late).
+      inspect();
+      // Register the write in the SAME synchronous stretch that starts it:
+      // block() is synchronous, so no write can slip in between the check
+      // above and this registration.
+      const write = (async () => {
+        const revision = await seam.write(payload);
+        lastWritten =
+          revision === undefined ? { payload } : { payload, revision };
+      })();
+      inFlightWrites.add(write);
+      try {
+        await write;
+      } finally {
+        inFlightWrites.delete(write);
+      }
+    },
+    bootRow: () => bootRow,
+    lastWritten: () => lastWritten,
+    block() {
+      teardownWriteBlocked = true;
+    },
+    async settleWrites(timeoutMs = RESTORE_WRITE_TIMEOUT_MS) {
+      // Normal path: unbounded loop until every started write settles. The
+      // single restore-time constant is only a teardown safety bound, so one
+      // stuck update cannot hang unload before the restore even runs.
+      const boundedTimeout =
+        Number.isFinite(timeoutMs) && timeoutMs > 0
+          ? timeoutMs
+          : RESTORE_WRITE_TIMEOUT_MS;
+      // One deadline for the whole drain, not a fresh window per loop turn.
+      const deadline = Date.now() + boundedTimeout;
+      while (inFlightWrites.size > 0) {
+        const remaining = deadline - Date.now();
+        let settled = false;
+        if (remaining > 0) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const drained = Promise.allSettled([...inFlightWrites]).then(
+            () => true,
+          );
+          const timedOut = new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(false), remaining);
+          });
+          settled = await Promise.race([drained, timedOut]);
+          if (timer !== undefined) clearTimeout(timer);
+        }
+        if (!settled) {
+          logWarning(
+            "model-choice settings teardown drain: an in-flight write to the DSH settings row " +
+              SUBAGENT_MODEL_SELECTION_SETTINGS_NAMESPACE +
+              " did not drain within " +
+              String(boundedTimeout) +
+              "ms; proceeding to inspect/restore. A late write may still land; the restore re-inspect corrects it once.",
+          );
+          return;
+        }
+      }
+    },
+  };
+}
+
+/**
+ * Install the model-choice sync / reconcile hooks (this lane's production
+ * wiring):
+ *
+ * - boot: wait for `accessor.whenReady()`, then reconcile ONCE. A failure is
+ *   logged and swallowed (the accessor already fail-closes to locked).
+ * - `agent/created`, prepended: for a fresh (`firstLiveSeq === 0`) non-subagent
+ *   top-level session, await `reconcileModelChoice` BEFORE the stock subagent
+ *   policy sampler (a normal serial listener registered later) reads the
+ *   settings row. Any failure is logged and the session creation proceeds.
+ * - `llm/models-updated` / `llm/adapters-updated`: re-project the live catalog
+ *   into the settings row while the stored mode is `all`; a subset/locked
+ *   mode is never overwritten. Failures are logged and swallowed.
+ *
+ * Returns one disposer that unsubscribes all three and stops a not-yet-started
+ * boot reconcile. Never throws.
+ */
+export function installModelChoiceSync(options: ModelChoiceSyncOptions): () => void {
+  const { on, whenReady, reconcile, sync, healSettings, logWarning } = options;
+  let stopped = false;
+  const disposers: Array<() => void> = [];
+
+  const reconcileBeforeSession = async (payload: unknown): Promise<void> => {
+    try {
+      const session = createdAgentSession(payload);
+      if (session === undefined) return;
+      if (session.header?.origin === "subagent") return;
+      const parentSession = session.header?.parentSession;
+      if (typeof parentSession === "string" && parentSession !== "") return;
+      if (session.firstLiveSeq !== 0) return;
+      const outcome = await reconcileModelChoice(reconcile);
+      if (outcome.decision === "error") {
+        logWarning(
+          `model-choice reconcile before session creation failed: ${
+            outcome.reason ?? "unknown reason"
+          }`,
+        );
+      }
+    } catch (error) {
+      logWarning("model-choice reconcile before session creation failed", error);
+    }
+  };
+
+  const syncAfterCatalogChange = async (): Promise<void> => {
+    try {
+      const wasAll = sync.accessor.mode() === "all";
+      const outcome = await syncAllModeIfActive(sync);
+      if (wasAll && !outcome.synced) {
+        logWarning(
+          `model-choice all-mode sync after a catalog update did not complete: ${
+            outcome.reason ?? "unknown reason"
+          }`,
+        );
+      }
+    } catch (error) {
+      logWarning("model-choice all-mode sync after a catalog update failed", error);
+    }
+  };
+
+  try {
+    disposers.push(on("agent/created", reconcileBeforeSession, { prepend: true }));
+    disposers.push(on("llm/models-updated", syncAfterCatalogChange));
+    disposers.push(on("llm/adapters-updated", syncAfterCatalogChange));
+    // Boot reconcile: exactly once per process, AFTER the first durable read.
+    // The disposer only prevents a reconcile that has not started yet; an
+    // in-flight one is allowed to settle because reconcile is idempotent.
+    void (async () => {
+      try {
+        await whenReady();
+        if (stopped) return;
+        try {
+          await healSettings?.();
+        } catch (error) {
+          // Never block the reconcile (or boot) on a failed heal; reconcile
+          // retries the same neutralisation for an invalid existing row.
+          logWarning("model-choice boot settings heal failed", error);
+        }
+        const outcome = await reconcileModelChoice(reconcile);
+        if (outcome.decision === "error") {
+          logWarning(
+            `model-choice boot reconcile failed: ${
+              outcome.reason ?? "unknown reason"
+            }`,
+          );
+        }
+      } catch (error) {
+        logWarning("model-choice boot reconcile failed", error);
+      }
+    })();
+  } catch (error) {
+    logWarning("model-choice sync hooks could not be installed", error);
+    for (const dispose of disposers.splice(0).reverse()) {
+      try {
+        dispose();
+      } catch (disposeError) {
+        logWarning("model-choice sync hook dispose failed", disposeError);
+      }
+    }
+    return () => {};
+  }
+
+  return () => {
+    stopped = true;
+    for (const dispose of disposers.splice(0).reverse()) {
+      try {
+        dispose();
+      } catch (error) {
+        logWarning("model-choice sync hook dispose failed", error);
+      }
+    }
+  };
+}
+
+/** The scoped execution-guard / restriction seams of dsh-tools (structural). */
+interface ScopedToolGuardSurface {
+  get?(name: string, scope?: unknown): unknown;
+  executable?(name: string, scope?: unknown): unknown;
+  schemas?(scope?: unknown): ReadonlyArray<{ readonly name?: unknown }>;
+  restrict?(filter: {
+    readonly deny?: readonly string[];
+  }): (() => void) | undefined;
+  guard?(
+    guard: (execution: {
+      readonly name?: unknown;
+      readonly arguments?: unknown;
+      readonly agent?: unknown;
+    }) => string | undefined,
+  ): (() => void) | undefined;
+}
+
+/** Inputs for {@link registerStockSubagentModelChoiceGuard}. */
+export interface StockSubagentModelChoiceGuardOptions {
+  readonly agent: object;
+  /** The agent's scoped tools object (the surface the stock verb lives on). */
+  readonly tools: object;
+  /** The synchronous mirror; absent/throwing/not-true all read as locked. */
+  readonly isModelUnlocked: () => boolean;
+  readonly logWarning: (message: string, error?: unknown) => void;
+}
+
+/**
+ * Last-resort fail-closed seam when the host exposes neither registry readers
+ * nor a scoped execution guard: hide stock `subagent` for this scope while the
+ * mirror is locked. A restriction is static, so it lifts on unload (or the
+ * next activation), not on a later unlock — there is no reactive restriction
+ * API. Only used in the unshadowable gap: a surface WITH `get`/`executable` is
+ * handled by the shadow, and one with a guard by {@link registerStockSubagentModelChoiceGuard}.
+ */
+function registerStockSubagentRestriction(
+  surface: ScopedToolGuardSurface,
+  options: StockSubagentModelChoiceGuardOptions,
+): (() => void) | null {
+  // A readable registry means the shadow (not this fallback) is the gate.
+  if (surface.get !== undefined || surface.executable !== undefined) {
+    return null;
+  }
+  if (typeof surface.restrict !== "function") {
+    let ungated = false;
+    try {
+      ungated =
+        typeof surface.schemas === "function" &&
+        surface.schemas(options.agent).some(
+          (schema) => schema?.name === "subagent",
+        );
+    } catch {
+      ungated = false;
+    }
+    if (ungated) {
+      options.logWarning(
+        "the stock subagent model-choice gate could not be installed: this host exposes no get/executable reader, no tool guard and no tool restriction, so an explicit stock selection cannot be refused",
+      );
+    }
+    return null;
+  }
+  if (typeof surface.schemas !== "function") return null;
+  let unlocked = false;
+  try {
+    unlocked = options.isModelUnlocked();
+  } catch {
+    unlocked = false;
+  }
+  // An unlocked mirror permits explicit selection; nothing to deny.
+  if (unlocked) return null;
+  let visible = false;
+  try {
+    visible = surface
+      .schemas(options.agent)
+      .some((schema) => schema?.name === "subagent");
+  } catch {
+    // A surface that cannot be read is not proof the verb is there.
+    return null;
+  }
+  if (!visible) return null;
+  try {
+    const disposer = surface.restrict({ deny: ["subagent"] });
+    return typeof disposer === "function" ? disposer : null;
+  } catch (error) {
+    options.logWarning(
+      "the stock subagent restriction could not be installed",
+      error,
+    );
+    return null;
+  }
+}
+
+/** The stock `subagent` argument names that carry an explicit selection. */
+function hasExplicitStockModelSelection(args: unknown): boolean {
+  if (typeof args !== "object" || args === null || Array.isArray(args)) {
+    return false;
+  }
+  const request = args as {
+    readonly provider?: unknown;
+    readonly model?: unknown;
+    readonly reasoning_effort?: unknown;
+  };
+  return (
+    request.provider !== undefined ||
+    request.model !== undefined ||
+    request.reasoning_effort !== undefined
+  );
+}
+
+/**
+ * Fail closed when the stock `subagent` shadow (`registerStockWorkerModelDefaultBridge`)
+ * cannot install: the shadow is skipped when the scoped surface exposes no
+ * `get`/`executable` readers, leaving the stock verb ungated.
+ *
+ * Two fallbacks, strongest first:
+ * - a scoped EXECUTION GUARD (dynamic): it sees the stock invocation and
+ *   refuses an explicit provider/model/reasoning_effort selection with the
+ *   SAME model-choice lock error while the mirror is locked; inherited-only
+ *   spawns and an unlocked mirror pass through;
+ * - when the host exposes NEITHER registry readers NOR a guard, a static
+ *   `restrict({ deny: ["subagent"] })` hides the stock verb entirely while the
+ *   mirror is locked (a host with `get`/`executable` is not in this gap: the
+ *   shadow is the gate).
+ *
+ * `null` only when the host exposes no guard and no restriction seam either;
+ * no fail-closed action is possible there (see the caller's warning).
+ */
+export function registerStockSubagentModelChoiceGuard(
+  options: StockSubagentModelChoiceGuardOptions,
+): (() => void) | null {
+  const surface = options.tools as ScopedToolGuardSurface;
+  if (typeof surface.guard !== "function") {
+    return registerStockSubagentRestriction(surface, options);
+  }
+  try {
+    const disposer = surface.guard((execution) => {
+      try {
+        if (execution.name !== "subagent") return undefined;
+        if (
+          execution.agent !== undefined &&
+          execution.agent !== options.agent
+        ) {
+          return undefined;
+        }
+        if (!hasExplicitStockModelSelection(execution.arguments)) {
+          return undefined;
+        }
+        let unlocked = false;
+        try {
+          unlocked = options.isModelUnlocked();
+        } catch {
+          unlocked = false;
+        }
+        return unlocked ? undefined : STOCK_WORKER_MODEL_CHOICE_LOCKED_ERROR;
+      } catch {
+        // A guard that cannot decide must deny, not allow.
+        return STOCK_WORKER_MODEL_CHOICE_LOCKED_ERROR;
+      }
+    });
+    return typeof disposer === "function" ? disposer : null;
+  } catch (error) {
+    options.logWarning(
+      "the stock subagent model-choice guard could not be installed",
+      error,
+    );
+    return null;
+  }
 }
 
 /**

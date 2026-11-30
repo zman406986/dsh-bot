@@ -9,6 +9,8 @@ import {
   COMPACTION_BOUNDARY_TABLE_NAME,
   DISPATCHER_SESSION_TABLE_NAME,
   WORKER_SESSION_TABLE_NAME,
+  MODEL_CHOICE_TABLE_NAME,
+  resolveActiveProfileName,
   type DomainLike,
   type KvTableLike,
   type StorageDomainDurability,
@@ -688,6 +690,22 @@ describe("durable marker store over storageDomain", () => {
         rejected: [{}, null, { sessionId: "" }],
         accepted: { sessionId: "w-1", parentSessionId: "chat-1" },
       },
+      {
+        table: MODEL_CHOICE_TABLE_NAME,
+        rejected: [
+          null,
+          // A subset row that lost its routes must not widen to "all".
+          { mode: "subset" },
+          { mode: "subset", routes: [] },
+          { mode: "everything" },
+          // "all"/"locked" carry no routes.
+          {
+            mode: "all",
+            routes: [{ provider: "synthetic-provider-a", model: "synthetic-model-a" }],
+          },
+        ],
+        accepted: { mode: "all", routes: [] },
+      },
     ];
     for (const { table, rejected, accepted } of cases) {
       const parse = spec.tables[table]?.valueSchema.parse;
@@ -697,6 +715,123 @@ describe("durable marker store over storageDomain", () => {
       }
       assert.doesNotThrow(() => parse(accepted), `rejected a valid ${table} row`);
     }
+  });
+
+  /**
+   * The model-choice row was mode-less before the tri-state change. Legacy
+   * `{ unlocked }` rows must still open (otherwise every existing install
+   * would crash or, worse, be dropped as unreadable), but they canonicalize to
+   * LOCKED: the old boolean is not evidence of an unlock any more. A torn new
+   * shape is rejected at open so `invalidRecords: "backup-and-skip"` backs it
+   * up and reads it as absent (the lock).
+   */
+  it("model-choice parse accepts new and legacy shapes and rejects a torn subset", () => {
+    const spec = markerDomainSpec() as {
+      invalidRecords?: string;
+      tables: Record<
+        string,
+        { valueSchema: { parse(value: unknown): unknown } }
+      >;
+    };
+    const table = spec.tables[MODEL_CHOICE_TABLE_NAME];
+    assert.ok(table, "model_choice is a declared table");
+    assert.equal(spec.invalidRecords, "backup-and-skip");
+    const parse = table.valueSchema.parse;
+
+    const route = {
+      provider: "synthetic-provider-a",
+      model: "synthetic-model-a",
+    };
+
+    // New shape: canonicalized, routes kept only for subset.
+    assert.deepEqual(
+      parse({
+        mode: "subset",
+        routes: [route],
+        updatedBy: "human",
+        updatedAt: "2026-11-30T00:00:00.000Z",
+        settingsHash: "settings-hash-a",
+      }),
+      {
+        mode: "subset",
+        routes: [route],
+        updatedBy: "human",
+        updatedAt: "2026-11-30T00:00:00.000Z",
+        settingsHash: "settings-hash-a",
+      },
+    );
+    assert.deepEqual(parse({ mode: "all", routes: [] }), {
+      mode: "all",
+      routes: [],
+    });
+    assert.deepEqual(parse({ mode: "locked" }), {
+      mode: "locked",
+      routes: [],
+    });
+
+    // Legacy shape: accepted at open time, ALWAYS canonicalizes to locked.
+    assert.deepEqual(parse({ unlocked: true }), {
+      mode: "locked",
+      routes: [],
+    });
+    assert.deepEqual(
+      parse({
+        unlocked: false,
+        updatedBy: "human",
+        updatedAt: "2026-11-30T00:00:00.000Z",
+      }),
+      { mode: "locked", routes: [] },
+    );
+
+    // Torn subset rows throw; backup-and-skip then reads them as absent.
+    const torn: readonly unknown[] = [
+      { mode: "subset" },
+      { mode: "subset", routes: [] },
+      { mode: "subset", routes: [{ provider: "", model: "synthetic-model-a" }] },
+      { mode: "subset", routes: [{ provider: "synthetic-provider-a", model: "" }] },
+      { mode: "subset", routes: [route, null] },
+      { mode: "subset", routes: "synthetic-provider-a" },
+      { mode: "everything", routes: [] },
+      null,
+    ];
+    for (const row of torn) {
+      assert.throws(() => parse(row), "accepted a torn model-choice row");
+    }
+  });
+
+  it("resolves the active profile from ProfileContext before argv", () => {
+    assert.deepEqual(
+      resolveActiveProfileName({ name: "context-profile" }, [
+        "--profile",
+        "argv-profile",
+      ]),
+      { name: "context-profile", source: "profile-context" },
+    );
+    assert.deepEqual(resolveActiveProfileName(undefined, ["--profile", "argv-profile"]), {
+      name: "argv-profile",
+      source: "argv",
+    });
+    assert.deepEqual(
+      resolveActiveProfileName(undefined, ["--profile=argv-profile"]),
+      { name: "argv-profile", source: "argv" },
+    );
+    assert.deepEqual(resolveActiveProfileName(undefined, ["positional-profile"]), {
+      name: "positional-profile",
+      source: "argv",
+    });
+    // Profile names may contain spaces; trim only the edges.
+    assert.deepEqual(resolveActiveProfileName({ name: "pro file" }, []), {
+      name: "pro file",
+      source: "profile-context",
+    });
+    assert.deepEqual(resolveActiveProfileName(undefined, ["plugin"]), {
+      name: "unknown",
+      source: "fallback",
+    });
+    assert.deepEqual(resolveActiveProfileName(undefined, ["--resume", "x"]), {
+      name: "unknown",
+      source: "fallback",
+    });
   });
 
   /**

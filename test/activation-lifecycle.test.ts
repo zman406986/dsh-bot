@@ -17,7 +17,7 @@ import { describe, it, mock } from "node:test";
 import { apply } from "../src/plugin.js";
 import { volatileConfig } from "./support/plugin-config.js";
 import { DISPATCHER_TOOL_NAMES } from "../src/core/policy/prompts.js";
-import {ACTIVATION_COMMAND_CARD_NO_TURN_TEXT, ACTIVATION_COMMAND_CARD_TEXT, DISPATCHER_ALREADY_HERE_MESSAGE_SENT, DISPATCHER_MESSAGE_NOT_SENT, DISPATCHER_START_ALREADY_HERE, DISPATCHER_START_COMMAND, DISPATCHER_START_INPUT_HINT, DISPATCHER_START_NOT_TOP_LEVEL, DISPATCHER_START_UNRESOLVED, DISPATCHER_STEER_COMMAND, type AdapterContext, type AgentLike, type CommandDefinitionLike, type CommandResultLike, type ToolsLike} from "../src/adapter/index.js";
+import {ACTIVATION_COMMAND_CARD_NO_TURN_TEXT, ACTIVATION_COMMAND_CARD_TEXT, DISPATCHER_ALREADY_HERE_MESSAGE_SENT, DISPATCHER_MESSAGE_NOT_SENT, DISPATCHER_START_ALREADY_HERE, DISPATCHER_START_COMMAND, DISPATCHER_START_INPUT_HINT, DISPATCHER_START_NOT_TOP_LEVEL, DISPATCHER_START_UNRESOLVED, DISPATCHER_STEER_COMMAND, MODEL_CHOICE_COMMAND, type AdapterContext, type AgentLike, type CommandDefinitionLike, type CommandResultLike, type ToolsLike} from "../src/adapter/index.js";
 
 interface TestAgent extends AgentLike {
   readonly injected: unknown[];
@@ -286,6 +286,8 @@ describe("activation lifecycle — flag matrix (design-16 §3.7)", () => {
       DISPATCHER_STEER_COMMAND,
       // "dsh-bot" sorts after the dispatcher- names (ADR-0030 rename).
       DISPATCHER_START_COMMAND,
+      // "model-choice" sorts after "dsh-bot".
+      MODEL_CHOICE_COMMAND,
     ]);
     assert.deepEqual(ctx.toolNames(), []);
     // Three lifecycle listeners (agent/disposed, agent/status, and the
@@ -293,10 +295,12 @@ describe("activation lifecycle — flag matrix (design-16 §3.7)", () => {
     // listeners (subagent/start and subagent/end native run identity,
     // session/event, agent/created — the worker
     // composition seam, passive until a spawn is in flight — and agent/disposed,
-    // the resumed-user-dispatcher release from ticket 163 defect 3). Owner
-    // ruling 2026-11-05: the ticket-145 racoons mount adds four more, but only
-    // when `racoonsEnabled` is on — the default product is racoons-free.
-    const EXPECTED_DORMANT_LISTENERS = 8;
+    // the resumed-user-dispatcher release from ticket 163 defect 3) + the three
+    // model-choice sync listeners (agent/created prepended, llm/models-updated,
+    // llm/adapters-updated — passive reconciliation/catalog repair, no tools).
+    // Owner ruling 2026-11-05: the ticket-145 racoons mount adds four more, but
+    // only when `racoonsEnabled` is on — the default product is racoons-free.
+    const EXPECTED_DORMANT_LISTENERS = 11;
     assert.equal(ctx.listenerCount(), EXPECTED_DORMANT_LISTENERS);
     // No dispatcher tool claims a dormant key: a stock caller sees stock.
     // The custom three come from the const; the four stock agent verbs are

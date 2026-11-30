@@ -412,7 +412,7 @@ async function spawnForTest(
 }
 
 describe("multi-dispatcher — scoped surfaces (ADR-0019)", () => {
-  it("each dispatcher sees only its own three tools, and no global tool", async () => {
+  it("each dispatcher sees only its own four tools, and no global tool", async () => {
     const multi = createMultiCtx();
     apply(multi.ctx, volatileConfig({ enabled: true }));
     const a = createScopedAgent("s-a");
@@ -421,12 +421,17 @@ describe("multi-dispatcher — scoped surfaces (ADR-0019)", () => {
     await activate(multi, a);
     await activate(multi, b);
 
-    // Three CUSTOM dispatcher tools. Workers are spawned, listed, messaged and
+    // Four CUSTOM dispatcher tools. Workers are spawned, listed, messaged and
     // interrupted through the host's stock `subagent` / `list_agents` /
     // `send_message` / `interrupt_agent` verbs, mounted on the agent plane by
     // the host — this plugin never registers them. Owner ruling 2026-11-05:
     // the ticket-145 per-session `recall` is absent by default — racoons off.
-    const customTools = ["deliver_result", "message_agent", "spawn_dispatcher"];
+    const customTools = [
+      "deliver_result",
+      "message_agent",
+      "model_choice",
+      "spawn_dispatcher",
+    ];
     assert.deepEqual(a.scopedToolNames().sort(), customTools);
     assert.deepEqual(b.scopedToolNames().sort(), customTools);
     // The global registry is empty: ticket 174 / ADR-0033 removed the worker

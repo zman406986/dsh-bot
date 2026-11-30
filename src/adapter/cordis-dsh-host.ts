@@ -505,8 +505,17 @@ export interface AdapterContext {
     list(callerSessionId?: unknown): readonly JobSnapshotLike[];
   };
   storageDomain: StorageDomainLike;
-  /** Host event bus. Payload arity varies per event (e.g. session/event is two-arg). */
-  on(name: string, cb: (...args: never[]) => void): () => void;
+  /**
+   * Host event bus. Payload arity varies per event (e.g. session/event is two-arg).
+   * `prepend` puts the listener ahead of every listener registered so far
+   * (cordis `on` options), which is how the model-choice reconcile wins the
+   * `agent/created` race against the stock subagent policy sampler.
+   */
+  on(
+    name: string,
+    cb: (...args: never[]) => void,
+    options?: { readonly prepend?: boolean },
+  ): () => void;
 }
 
 export interface CordisDshHostOptions {
@@ -714,6 +723,13 @@ export interface CordisDshHost extends DshHost {
    * access prompts resolve their agent from the session they serve).
    */
   parentAgentOf(sessionId: string): AgentLike | undefined;
+  /**
+   * The provider/model route a bound dispatcher session's next request uses
+   * (live selection first, then the request header), or undefined when the
+   * session is unbound or the host cannot read it. Read-only; `model_choice`
+   * list uses it to MARK the inherited route, never to select one.
+   */
+  currentRouteFor(sessionId: string): ModelRoute | undefined;
   /** Resolve this exact live leader's default after durable mark readiness. */
   workerModelDefaultFor(agent: AgentLike): Promise<ModelRoute | undefined>;
   /**
@@ -1351,7 +1367,9 @@ function readAgentPresets(
  * error: the resolver answers `catalog-unavailable` and the spawn proceeds on
  * the inherited route, exactly as it does today.
  */
-function readLlmCatalog(ctx: AdapterContext): ModelCatalogLike | undefined {
+export function readLlmCatalog(
+  ctx: AdapterContext,
+): ModelCatalogLike | undefined {
   if (typeof ctx.get !== "function") return undefined;
   try {
     const service = ctx.get("llm");
@@ -3996,6 +4014,16 @@ export function createCordisDshHost(
 
     parentAgentOf(sessionId: string): AgentLike | undefined {
       return parents.get(sessionId);
+    },
+
+    currentRouteFor(sessionId: string): ModelRoute | undefined {
+      const parent = parents.get(sessionId);
+      if (parent === undefined) return undefined;
+      const route = liveSummonerRoute(parent);
+      if (route.provider === undefined || route.model === undefined) {
+        return undefined;
+      }
+      return { provider: route.provider, model: route.model };
     },
 
     async workerModelDefaultFor(agent: AgentLike): Promise<ModelRoute | undefined> {

@@ -7,6 +7,12 @@ import type {
   DurableWorkerSession,
   DurabilityPort,
 } from "../core/durability.js";
+import {
+  modelChoiceRowKey,
+  parseModelChoiceState,
+  type ModelChoiceRowStore,
+  type ModelChoiceState,
+} from "../core/model-choice.js";
 
 /**
  * Structural view of `ctx.storageDomain` (dsh-storage-domain).
@@ -66,6 +72,27 @@ export const DISPATCHER_SESSION_TABLE_NAME = "dispatcher_sessions";
  */
 export const WORKER_SESSION_TABLE_NAME = "worker_sessions";
 /**
+ * Model-choice unlock: ONE row per ACTIVE DSH PROFILE, keyed by
+ * `modelChoiceRowKey(profileName)` (see `core/model-choice.ts`). The
+ * storage-json root is shared by every profile in a DSH_HOME, so the key —
+ * not the directory — is the isolation boundary. The pre-scoping shared row
+ * `profile` is ignored and never migrated; a profile without a scoped row
+ * starts locked. Same domain, new table — the lock rides dsh's own store
+ * instead of a second database, file, or state directory.
+ *
+ * Added WITHOUT a `DOMAIN_VERSION` bump, for the same reason as
+ * `compaction_boundaries` (ticket 124), `dispatcher_sessions` (ticket 130),
+ * and `worker_sessions` (ticket 142): a stored unit version that differs
+ * from the declared one refuses to open, so a bump would refuse every
+ * existing marker store on upgrade. An older store opens with this table
+ * empty, which reads as the locked default.
+ *
+ * Rows are never deleted: locking rewrites the same profile's row with
+ * `{ mode: "locked", routes: [] }` (the change is auditable), it does not
+ * erase history.
+ */
+export const MODEL_CHOICE_TABLE_NAME = "model_choice";
+/**
  * Ticket 113: the domain gained the `inbox_jobs` table, so the spec bumps
  * from 1 to 2. Existing `worker_markers` rows keep their shape (the new
  * `external` field is optional); the version bump only declares the wider
@@ -83,6 +110,9 @@ export const WORKER_SESSION_TABLE_NAME = "worker_sessions";
  *
  * Ticket 142: `worker_sessions` is added the same way again — no bump, so an
  * existing store opens with the new table empty.
+ *
+ * Model-choice unlock: `model_choice` is added the same way again — no bump,
+ * so an existing store opens with the table empty (the locked default).
  */
 export const DOMAIN_VERSION = 2;
 
@@ -486,6 +516,23 @@ const workerSessionValueSchema = {
   parse: parseWorkerSession,
 };
 
+/**
+ * Open-time validation for the one model-choice row. The canonical shape is
+ * mode-shaped (`{ mode, routes, ... }`); pre-mode rows (`{ unlocked }`) are
+ * still ACCEPTED for open-time compatibility but always normalize to the
+ * lock — the legacy boolean is never evidence of an unlock. A torn or
+ * hand-edited new-shape row (an empty `subset`, an unknown mode, bad audit
+ * fields) is rejected here, and `invalidRecords: "backup-and-skip"` turns
+ * that into "absent", which the core reads as the locked default.
+ */
+function parseModelChoice(value: unknown): ModelChoiceState {
+  return parseModelChoiceState(value);
+}
+
+const modelChoiceValueSchema = {
+  parse: parseModelChoice,
+};
+
 /** Domain spec handed to `storageDomain.open`. */
 export function markerDomainSpec(): unknown {
   return {
@@ -533,6 +580,9 @@ export function markerDomainSpec(): unknown {
       [WORKER_SESSION_TABLE_NAME]: {
         valueSchema: workerSessionValueSchema,
       },
+      [MODEL_CHOICE_TABLE_NAME]: {
+        valueSchema: modelChoiceValueSchema,
+      },
     },
   };
 }
@@ -546,12 +596,14 @@ export interface InboxCheckpointStore {
   list(): Promise<readonly InboxJobCheckpoint[]>;
 }
 
-/** DurabilityPort plus the inbox checkpoint table plus domain teardown. */
+/** DurabilityPort plus the inbox checkpoint table, the model-choice row, and domain teardown. */
 export interface StorageDomainDurability
   extends DurabilityPort,
     CompactionBoundaryStore {
   /** Ticket 113: the shared domain's inbox checkpoint table. */
   readonly inbox: InboxCheckpointStore;
+  /** Profile-wide model-choice unlock row (one row, same domain). */
+  readonly modelChoice: ModelChoiceRowStore;
   /** Close the opened domain. Idempotent. */
   dispose(): Promise<void>;
 }
@@ -566,19 +618,107 @@ export interface StorageDomainDurability
 const DOMAIN_OPEN_RETRY_BASE_MS = 100;
 const DOMAIN_OPEN_RETRY_MAX_MS = 30_000;
 
+/** Where the active profile name was found. */
+export type ActiveProfileSource = "profile-context" | "argv" | "fallback";
+
+/** The active DSH profile resolved for profile-scoped durable rows. */
+export interface ActiveProfileName {
+  readonly name: string;
+  readonly source: ActiveProfileSource;
+}
+
+function profileContextName(value: unknown): string | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const name = (value as { name?: unknown }).name;
+  return typeof name === "string" && name.trim().length > 0
+    ? name.trim()
+    : undefined;
+}
+
+/**
+ * Parse the launcher arguments (without node/script prefix). The active
+ * `--profile NAME` / `--profile=NAME` wins; otherwise the first positional
+ * profile (`dsh <name>`) is used. `plugin` is the CLI's manager command, not
+ * a profile. Unknown flags are skipped.
+ */
+function profileFromArgv(args: readonly string[]): string | undefined {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === undefined) continue;
+    if (arg.startsWith("--profile=")) {
+      const candidate = arg.slice("--profile=".length).trim();
+      if (candidate.length > 0) return candidate;
+    }
+    if (arg === "--profile") {
+      const candidate = args[index + 1]?.trim();
+      if (candidate !== undefined && candidate.length > 0 && !candidate.startsWith("-")) {
+        return candidate;
+      }
+    }
+  }
+  const positional = args[0]?.trim();
+  if (
+    positional !== undefined &&
+    positional.length > 0 &&
+    !positional.startsWith("-") &&
+    positional !== "plugin"
+  ) {
+    return positional;
+  }
+  return undefined;
+}
+
+/**
+ * Resolve the active profile for profile-scoped durable rows. The host's
+ * ProfileContext service is authoritative; the launcher argv is the fallback
+ * for tests/embeddings. If neither exists, a stable `unknown` profile is
+ * used, which still writes only to the profile-scoped key space — never to
+ * the legacy shared `profile` row.
+ */
+export function resolveActiveProfileName(
+  profileContext: unknown,
+  args: readonly string[] = process.argv.slice(2),
+): ActiveProfileName {
+  const fromContext = profileContextName(profileContext);
+  if (fromContext !== undefined) {
+    return { name: fromContext, source: "profile-context" };
+  }
+  const fromArgv = profileFromArgv(args);
+  if (fromArgv !== undefined) {
+    return { name: fromArgv, source: "argv" };
+  }
+  return { name: "unknown", source: "fallback" };
+}
+
+/** Options for {@link createStorageDomainDurability}. */
+export interface StorageDomainDurabilityOptions {
+  /**
+   * Active DSH profile name. Its scoped key selects the one model-choice row;
+   * omitted means the stable `unknown` scope, never the legacy row.
+   */
+  readonly modelChoiceProfile?: string;
+}
+
 /**
  * Durable marker + inbox checkpoint + compaction boundary + dispatcher
- * identity + worker wake identity store over `ctx.storageDomain` (ADR-0006,
- * ticket 113, ticket 124, ticket 130, ticket 142). Open is lazy: the first
- * read/write opens the domain ONCE (all tables share it — a second open of
- * one namespace is not assumed to be safe); later calls reuse it. Marker key
- * = workerId; checkpoint key = jobId; boundary key = sessionId; dispatcher
- * mark key = sessionId; worker session key = workerId. Reads filter by
- * parentSessionId at roster scale.
+ * identity + worker wake identity + per-profile model-choice unlock store
+ * over `ctx.storageDomain` (ADR-0006, ticket 113, ticket 124, ticket 130,
+ * ticket 142). Open is lazy: the first read/write opens the domain ONCE (all
+ * tables share it — a second open of one namespace is not assumed to be
+ * safe); later calls reuse it. Marker key = workerId; checkpoint key = jobId;
+ * boundary key = sessionId; dispatcher mark key = sessionId; worker session
+ * key = workerId; model-choice key = the active profile's scoped key
+ * (`modelChoiceRowKey(profile)`, see `core/model-choice.ts`). Reads filter
+ * by parentSessionId at roster scale.
  */
 export function createStorageDomainDurability(
   storageDomain: StorageDomainLike,
+  options: StorageDomainDurabilityOptions = {},
 ): StorageDomainDurability {
+  const profileName = options.modelChoiceProfile?.trim();
+  const modelChoiceKey = modelChoiceRowKey(
+    profileName !== undefined && profileName.length > 0 ? profileName : "unknown",
+  );
   let domainPromise: Promise<DomainLike> | null = null;
   /**
    * Ticket 140 review fix: the SAME domain, once open, kept in a plain
@@ -721,6 +861,15 @@ export function createStorageDomainDurability(
     );
   }
 
+  function ensureModelChoiceTable(): Promise<KvTableLike<ModelChoiceState>> {
+    // Same localized cast as the inbox table; this table is new with the
+    // model-choice unlock and carries exactly one row.
+    return ensureDomain().then(
+      (domain) =>
+        domain.table(MODEL_CHOICE_TABLE_NAME) as unknown as KvTableLike<ModelChoiceState>,
+    );
+  }
+
   const inbox: InboxCheckpointStore = {
     async record(entry: InboxJobCheckpoint): Promise<void> {
       return trackOperation(async () => {
@@ -748,8 +897,29 @@ export function createStorageDomainDurability(
     },
   };
 
+  const modelChoice: ModelChoiceRowStore = {
+    key: modelChoiceKey,
+
+    async read(): Promise<ModelChoiceState | undefined> {
+      return trackOperation(async () => {
+        const table = await ensureModelChoiceTable();
+        return table.get(modelChoiceKey);
+      });
+    },
+
+    async write(state: ModelChoiceState): Promise<void> {
+      return trackOperation(async () => {
+        const table = await ensureModelChoiceTable();
+        // Same profile-scoped key every time: locking rewrites that profile's
+        // row rather than deleting the audit trail or touching another's.
+        await table.put(modelChoiceKey, state);
+      });
+    },
+  };
+
   return {
     inbox,
+    modelChoice,
 
     async writeWorkerMarker(marker: DurableWorkerMarker): Promise<void> {
       return trackOperation(async () => {

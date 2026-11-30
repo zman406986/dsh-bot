@@ -24,6 +24,7 @@ import {
   DELIVER_RESULT_TOOL,
   DISPATCHER_TOOL_NAMES,
   MESSAGE_AGENT_TOOL,
+  MODEL_CHOICE_TOOL,
   SEND_PEER_TOOL,
   SPAWN_DISPATCHER_TOOL,
 } from "../src/core/policy/prompts.js";
@@ -84,15 +85,17 @@ describe("worker tool barrier", () => {
     assert.equal(names.has("send_message"), false);
   });
 
-  it("denies the three registered custom tools on the spawned worker filter", () => {
+  it("denies the four registered custom tools on the spawned worker filter", () => {
     const dispatcherTools = [
       DELIVER_RESULT_TOOL,
       MESSAGE_AGENT_TOOL,
+      MODEL_CHOICE_TOOL,
       SPAWN_DISPATCHER_TOOL,
     ];
     // The declared surface, tool for tool (ticket 116 retired send_peer,
     // which stays a deny candidate above; the stock-subagent refactor left
-    // exactly these three custom verbs).
+    // three custom verbs, and the profile-wide model-choice lock adds the
+    // fourth).
     assert.deepEqual([...dispatcherTools], [...DISPATCHER_TOOL_NAMES]);
     const known = new Set([
       ...dispatcherTools,

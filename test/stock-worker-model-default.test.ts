@@ -18,6 +18,9 @@ import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { registerStockWorkerModelDefaultBridge, type StockWorkerToolDefinition } from "../src/adapter/stock-worker-model-default.js";
+import { SUBAGENT_MODEL_SELECTION_SETTINGS_NAMESPACE } from "../src/adapter/model-choice-settings.js";
+import { modelChoiceRowKey } from "../src/core/model-choice.js";
+import { hashRoutes } from "../src/core/model-choice-reconcile.js";
 
 const requireFromTest = createRequire(import.meta.url);
 
@@ -79,13 +82,42 @@ const A = { provider: "deepseek-official", model: "deepseek-flash" };
 const B = { provider: "qwen", model: "qwen4-max-preview" };
 const STOP = new Error("STOP_AFTER_REAL_SETUP_AND_PRODUCT_ADOPTION");
 
-async function fixture(options: { allowed?: readonly typeof A[] | null; unavailable?: boolean; modelSelection?: boolean } = {}) {
+async function fixture(options: {
+  allowed?: readonly typeof A[] | null;
+  unavailable?: boolean;
+  modelSelection?: boolean;
+  modelChoiceUnlocked?: boolean;
+} = {}) {
   const listeners = new Map<string, Function[]>();
   const agents = new Map<string, any>();
   const sessions = new Map<string, any>();
   const providers = new Map<string, any>();
   const commands = new Map<string, any>();
   const tables = new Map<string, Map<string, any>>();
+  // Route-selection regressions below assume a profile that has unlocked model
+  // choice; one focused case opts out to prove the locked default end to end.
+  // The profile settings row must agree with the durable row: the boot
+  // reconcile relocks an unlocked mode when the settings row is missing.
+  const modelChoiceRoutes = [A, B] as const;
+  let settingsRowValue = { enabled: true, allowedModels: modelChoiceRoutes };
+  let settingsRevision = 1;
+  const settings = {
+    describe: () => [{
+      ns: SUBAGENT_MODEL_SELECTION_SETTINGS_NAMESPACE,
+      value: settingsRowValue,
+      revision: settingsRevision,
+    }],
+    async update(ns: string, patch: object) {
+      assert.equal(ns, SUBAGENT_MODEL_SELECTION_SETTINGS_NAMESPACE);
+      settingsRowValue = { ...settingsRowValue, ...patch };
+      settingsRevision += 1;
+    },
+  };
+  if (options.modelChoiceUnlocked ?? true) {
+    tables.set("model_choice", new Map([[modelChoiceRowKey("unknown"), {
+      mode: "all", routes: [], settingsHash: hashRoutes(modelChoiceRoutes),
+    }]]));
+  }
   const definitions = new Map<string, any>();
   const scopedDefinitions = new WeakMap<object, Map<string, any>>();
   const creates: any[] = [];
@@ -170,7 +202,7 @@ async function fixture(options: { allowed?: readonly typeof A[] | null; unavaila
     },
   };
   const services: Record<string, any> = {
-    llm, workingDirectory: directory,
+    llm, workingDirectory: directory, settings,
     sessions: { get: (id: string) => sessions.get(id) }, sessionPersistence: {},
   };
   const ctx: any = {
@@ -254,6 +286,8 @@ async function fixture(options: { allowed?: readonly typeof A[] | null; unavaila
   const root = makeAgent(makeSession("default-route-root", { cwd: process.cwd() }, A), A);
   const activated = await commands.get("dsh-bot").handler({ agent: root, args: {} });
   assert.equal(activated.kind, "success", JSON.stringify(activated));
+  // Activation starts the profile-wide model-choice read without awaiting it.
+  await new Promise((resolve) => setImmediate(resolve));
   return { root, creates, agents, tables, preflights, get streamCalls() { return streamCalls; },
     get activationCalls() { return activationCalls; },
     deferDefaultRead() {
@@ -394,6 +428,7 @@ test("bridge keeps two agents stable on unrelated global registry changes", { sk
     inherited: () => ({ definition: source, executable: source }),
     onToolsChange(cb) { listeners.add(cb); return () => { listeners.delete(cb); }; },
     getDefault: () => ready,
+    isModelChoiceUnlocked: () => true,
   });
   const disposeFirst = install(first), disposeSecond = install(second);
   try {
@@ -439,7 +474,10 @@ for (const disposed of [false, true]) {
   });
 }
 
-function bridgeFixture() {
+function bridgeFixture(options: {
+  isModelChoiceUnlocked?: () => boolean;
+  modelChoiceReady?: () => Promise<void>;
+} = {}) {
   const agent = {};
   const listeners = new Set<() => void>();
   const calls: Array<{ args: unknown; exec: unknown }> = [];
@@ -461,19 +499,31 @@ function bridgeFixture() {
     },
   };
   let defaultRoute: typeof B | undefined = B;
+  let defaultReads = 0;
   const dispose = registerStockWorkerModelDefaultBridge({
     agent, tools,
     inherited: () => ({ definition: inherited, executable: conditional ? undefined : inherited }),
     onToolsChange(cb) { listeners.add(cb); return () => { listeners.delete(cb); }; },
-    async getDefault(exactAgent) { assert.equal(exactAgent, agent); return defaultRoute; },
+    async getDefault(exactAgent) {
+      defaultReads++;
+      assert.equal(exactAgent, agent);
+      return defaultRoute;
+    },
+    ...(options.isModelChoiceUnlocked === undefined
+      ? {}
+      : { isModelChoiceUnlocked: options.isModelChoiceUnlocked }),
+    ...(options.modelChoiceReady === undefined
+      ? {}
+      : { modelChoiceReady: options.modelChoiceReady }),
   });
   return { agent, calls, tools, stockDefinition, dispose,
+    get defaultReads() { return defaultReads; },
     setDefault(route: typeof B | undefined) { defaultRoute = route; },
     replace(definition: StockWorkerToolDefinition | undefined, hasCondition = false) { inherited = definition; conditional = hasCondition; fire(); } };
 }
 
 test("bridge preserves metadata and exact execution while only defaulting omitted route", { skip }, async () => {
-  const rig = bridgeFixture();
+  const rig = bridgeFixture({ isModelChoiceUnlocked: () => true });
   try {
     const wrapper = rig.tools.get("subagent", rig.agent)!;
     assert.notEqual(wrapper, rig.stockDefinition);
@@ -497,8 +547,151 @@ test("bridge preserves metadata and exact execution while only defaulting omitte
   } finally { rig.dispose(); }
 });
 
-test("bridge follows stock replacement and rejects retained stale definitions", { skip }, async () => {
+test("locked bridge rejects explicit provider/model before stock and names both unlock paths", { skip }, async () => {
+  const rig = bridgeFixture({ isModelChoiceUnlocked: () => false });
+  try {
+    const wrapper = rig.tools.get("subagent", rig.agent)!;
+    const exec = { agent: rig.agent, signal: new AbortController().signal };
+    await assert.rejects(wrapper.execute({ prompt: "work", ...A }, exec), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.constructor, Error, "rejection must be a plain Error");
+      assert.match(error.message, /model choice is locked/);
+      assert.match(error.message, /\/model-choice unlock/);
+      assert.match(error.message, /model_choice with action unlock/);
+      return true;
+    });
+    assert.equal(rig.calls.length, 0, "original stock executor is never called");
+    assert.equal(rig.defaultReads, 0, "locked call must not read the stored default");
+  } finally { rig.dispose(); }
+});
+
+test("bridge waits for the model-choice read before consulting the lock", { skip }, async () => {
+  let unlocked = false;
+  let release!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const rig = bridgeFixture({
+    isModelChoiceUnlocked: () => unlocked,
+    modelChoiceReady: () => ready,
+  });
+  try {
+    const wrapper = rig.tools.get("subagent", rig.agent)!;
+    const exec = { agent: rig.agent, signal: new AbortController().signal };
+    let settled = false;
+    const pending = wrapper.execute({ prompt: "work", ...A }, exec).finally(() => {
+      settled = true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(settled, false, "must not read the fail-closed mirror before the row loads");
+    assert.equal(rig.calls.length, 0);
+    unlocked = true;
+    release();
+    assert.equal(await pending, "original result");
+    assert.equal(rig.calls.length, 1);
+  } finally { rig.dispose(); }
+});
+
+test("locked bridge rejects reasoning_effort-only selection", { skip }, async () => {
+  const rig = bridgeFixture({ isModelChoiceUnlocked: () => false });
+  try {
+    const wrapper = rig.tools.get("subagent", rig.agent)!;
+    const exec = { agent: rig.agent, signal: new AbortController().signal };
+    await assert.rejects(wrapper.execute({ prompt: "work", reasoning_effort: "high" }, exec),
+      /model choice is locked/);
+    assert.equal(rig.calls.length, 0, "original stock executor is never called");
+    assert.equal(rig.defaultReads, 0);
+  } finally { rig.dispose(); }
+});
+
+test("locked bridge omits the stored default so stock inherits", { skip }, async () => {
+  const rig = bridgeFixture({ isModelChoiceUnlocked: () => false });
+  try {
+    const wrapper = rig.tools.get("subagent", rig.agent)!;
+    const exec = { agent: rig.agent, signal: new AbortController().signal };
+    const omitted = Object.freeze({ prompt: "work" });
+    assert.equal(await wrapper.execute(omitted, exec), "original result");
+    assert.equal(rig.calls[0]?.args, omitted, "omitted args reach stock unchanged");
+    assert.equal(rig.defaultReads, 0, "a locked call never reads the stored default");
+  } finally { rig.dispose(); }
+});
+
+test("unlocked bridge injects the stored default when route fields are omitted", { skip }, async () => {
+  const rig = bridgeFixture({ isModelChoiceUnlocked: () => true });
+  try {
+    const wrapper = rig.tools.get("subagent", rig.agent)!;
+    const exec = { agent: rig.agent, signal: new AbortController().signal };
+    const omitted = Object.freeze({ prompt: "work" });
+    assert.equal(await wrapper.execute(omitted, exec), "original result");
+    assert.deepEqual(rig.calls[0]?.args, { prompt: "work", ...B });
+    assert.deepEqual(omitted, { prompt: "work" }, "caller args are not mutated");
+    assert.equal(rig.defaultReads, 1);
+  } finally { rig.dispose(); }
+});
+
+test("unlocked bridge passes an explicit route through unchanged", { skip }, async () => {
+  const rig = bridgeFixture({ isModelChoiceUnlocked: () => true });
+  try {
+    const wrapper = rig.tools.get("subagent", rig.agent)!;
+    const exec = { agent: rig.agent, signal: new AbortController().signal };
+    const explicit = Object.freeze({ prompt: "work", ...A, reasoning_effort: "low" });
+    assert.equal(await wrapper.execute(explicit, exec), "original result");
+    assert.equal(rig.calls[0]?.args, explicit, "complete explicit route stays unchanged");
+    assert.equal(rig.defaultReads, 0);
+  } finally { rig.dispose(); }
+});
+
+test("bridge predicate failure fails closed as locked", { skip }, async () => {
+  const rig = bridgeFixture({
+    isModelChoiceUnlocked: () => { throw new Error("unlock state unreadable"); },
+  });
+  try {
+    const wrapper = rig.tools.get("subagent", rig.agent)!;
+    const exec = { agent: rig.agent, signal: new AbortController().signal };
+    await assert.rejects(wrapper.execute({ prompt: "work", ...B }, exec),
+      /model choice is locked/, "predicate failure must not surface as unlocked");
+    const omitted = { prompt: "work" };
+    assert.equal(await wrapper.execute(omitted, exec), "original result");
+    assert.equal(rig.calls[0]?.args, omitted);
+    assert.equal(rig.defaultReads, 0);
+  } finally { rig.dispose(); }
+});
+
+test("bridge reads the lock live so a flip applies on the next call", { skip }, async () => {
+  let unlocked = false;
+  const rig = bridgeFixture({ isModelChoiceUnlocked: () => unlocked });
+  try {
+    const wrapper = rig.tools.get("subagent", rig.agent)!;
+    const exec = { agent: rig.agent, signal: new AbortController().signal };
+    const first = Object.freeze({ prompt: "first" });
+    assert.equal(await wrapper.execute(first, exec), "original result");
+    assert.equal(rig.calls[0]?.args, first, "locked first call inherits");
+    unlocked = true;
+    const second = Object.freeze({ prompt: "second" });
+    await wrapper.execute(second, exec);
+    assert.deepEqual(rig.calls[1]?.args, { prompt: "second", ...B }, "unlocked second call injects");
+    unlocked = false;
+    await assert.rejects(wrapper.execute({ prompt: "third", ...A }, exec), /model choice is locked/);
+    assert.equal(rig.calls.length, 2, "locked flip rejects before the original");
+  } finally { rig.dispose(); }
+});
+
+test("bridge without an unlock predicate defaults to locked", { skip }, async () => {
   const rig = bridgeFixture();
+  try {
+    const wrapper = rig.tools.get("subagent", rig.agent)!;
+    const exec = { agent: rig.agent, signal: new AbortController().signal };
+    const omitted = { prompt: "work" };
+    assert.equal(await wrapper.execute(omitted, exec), "original result");
+    assert.equal(rig.calls[0]?.args, omitted, "absent predicate never injects the stored default");
+    assert.equal(rig.defaultReads, 0);
+    await assert.rejects(wrapper.execute({ prompt: "work", ...B }, exec), /model choice is locked/);
+    assert.equal(rig.calls.length, 1);
+  } finally { rig.dispose(); }
+});
+
+test("bridge follows stock replacement and rejects retained stale definitions", { skip }, async () => {
+  const rig = bridgeFixture({ isModelChoiceUnlocked: () => true });
   const oldWrapper = rig.tools.get("subagent", rig.agent)!;
   const replacement: StockWorkerToolDefinition = {
     ...rig.stockDefinition, description: "replacement stock metadata",
@@ -535,6 +728,7 @@ test("bridge rejects disposal during asynchronous default restoration", { skip }
     inherited: () => ({ definition: source, executable: source }),
     onToolsChange: () => () => {},
     getDefault: () => ready,
+    isModelChoiceUnlocked: () => true,
   });
   const pending = local!.execute({}, { agent, signal: new AbortController().signal });
   dispose(); resolveDefault(B);
@@ -543,7 +737,7 @@ test("bridge rejects disposal during asynchronous default restoration", { skip }
 });
 
 test("bridge leaves conditional stock replacements unshadowed", { skip }, async () => {
-  const rig = bridgeFixture();
+  const rig = bridgeFixture({ isModelChoiceUnlocked: () => true });
   try {
     const oldWrapper = rig.tools.get("subagent", rig.agent)!;
     const replacement = { ...rig.stockDefinition, description: "conditional replacement" };
@@ -601,6 +795,39 @@ test("stored worker_model B reaches registered stock omitted-route creation", { 
     assert.deepEqual({ provider: later.spec.agentOptions.provider, model: later.spec.agentOptions.model }, B,
       "default applies to later workers, not only the first");
     assert.equal(rig.streamCalls, 0);
+  } finally {
+    rig.dispose();
+  }
+});
+
+test("locked profile rejects explicit route and lets stock inherit", { timeout: 5000, skip }, async () => {
+  const rig = await fixture({ modelChoiceUnlocked: false });
+  try {
+    const tool = rig.root.ctx.tools.get("subagent", rig.root);
+    assert.ok(tool, "real activation registered the shadowed stock tool");
+    const exec = { agent: rig.root, signal: new AbortController().signal };
+    const creates = rig.creates.length;
+    const preflights = rig.preflights.length;
+    await assert.rejects(tool.execute({
+      description: "Locked explicit route", prompt: "must not start", ...B,
+    }, exec), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.constructor, Error, "rejection must be a plain Error");
+      assert.match(error.message, /model choice is locked/);
+      assert.match(error.message, /\/model-choice unlock/);
+      assert.match(error.message, /model_choice with action unlock/);
+      return true;
+    });
+    assert.equal(rig.creates.length, creates, "locked explicit choice never creates");
+    assert.equal(rig.preflights.length, preflights, "locked explicit choice never preflights");
+    await assert.rejects(tool.execute({
+      description: "Locked omission", prompt: "stop after setup",
+    }, exec), error => error === STOP);
+    assert.equal(rig.creates.length, creates + 1);
+    const inherited = rig.creates.at(-1).spec.agentOptions;
+    assert.deepEqual({ provider: inherited.provider, model: inherited.model }, A,
+      "locked omission inherits the dispatcher route");
+    assert.equal(inherited.reasoningEffort, undefined, "locked omission injects no reasoning_effort");
   } finally {
     rig.dispose();
   }

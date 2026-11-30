@@ -25,6 +25,7 @@ import {
 } from "../src/plugin.js";
 import {
   DISPATCHER_TOOL_NAMES,
+  MODEL_CHOICE_TOOL,
   POLICY_SECTION_HEADINGS_ZH,
 } from "../src/core/policy/prompts.js";
 import type { Multitask } from "../src/core/multitask.js";
@@ -32,6 +33,7 @@ import { volatileConfig } from "./support/plugin-config.js";
 import {
   DISPATCHER_START_COMMAND,
   DISPATCHER_STEER_COMMAND,
+  MODEL_CHOICE_COMMAND,
 } from "../src/adapter/index.js";
 import type {
   ActivationSpecLike,
@@ -559,6 +561,7 @@ describe("plugin scaffold", () => {
     assert.deepEqual(ctx.registeredCommands.map((c) => c.name), [
       DISPATCHER_START_COMMAND,
       DISPATCHER_STEER_COMMAND,
+      MODEL_CHOICE_COMMAND,
     ]);
     // Deferred to activation (ticket 19): the tool surface stays stock.
     assert.equal(ctx.registeredTools.length, 0);
@@ -577,11 +580,14 @@ describe("plugin scaffold", () => {
     assert.deepEqual(ctx.registeredCommands.map((c) => c.name), [
       DISPATCHER_START_COMMAND,
       DISPATCHER_STEER_COMMAND,
+      MODEL_CHOICE_COMMAND,
     ]);
-    // Two command registrations + the teardown. Ticket 174 / ADR-0033 removed
-    // the `/dispatcher-resolve` command; owner ruling 2026-11-05 keeps the
-    // racoons mount off by default, so it contributes no disposer.
-    assert.equal(ctx.disposers.length, 3);
+    // Three command registrations + the model-choice sync hook disposer (one
+    // effect yields the unsubscribe bundle) + the teardown. Ticket 174 /
+    // ADR-0033 removed the `/dispatcher-resolve` command; owner ruling
+    // 2026-11-05 keeps the racoons mount off by default, so it contributes no
+    // disposer.
+    assert.equal(ctx.disposers.length, 5);
     for (const dispose of [...ctx.disposers]) dispose();
     assert.equal(ctx.registeredCommands.length, 0);
   });
@@ -824,6 +830,7 @@ describe("plugin scaffold", () => {
     assert.deepEqual(ctx.registeredCommands.map((c) => c.name), [
       DISPATCHER_START_COMMAND,
       DISPATCHER_STEER_COMMAND,
+      MODEL_CHOICE_COMMAND,
     ]);
     const reloaded = createAgent("session-2");
     ctx.runCommand({
@@ -1114,9 +1121,11 @@ describe("plugin scaffold", () => {
     assert.ok(!names.includes("spawn_dispatcher"));
     assert.ok(names.includes("deliver_result"));
     assert.ok(names.includes("message_agent"));
-    // Two custom tools for a team leader: no spawn_dispatcher, no stock verbs
-    // registered by us.
-    assert.equal(names.length, 2);
+    assert.ok(names.includes(MODEL_CHOICE_TOOL));
+    // Three custom tools for a team leader: no spawn_dispatcher, no stock
+    // verbs registered by us. The profile-wide model-choice switch is a kept
+    // tool for BOTH classes, so only the summon verb is withheld.
+    assert.equal(names.length, 3);
   });
 
   it("settles the language on first activation rather than freezing apply-time EN", () => {

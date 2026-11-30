@@ -46,6 +46,7 @@ import {
   DISPATCHER_START_COMMAND,
   DISPATCHER_STEER_COMMAND,
   MARKER_TABLE_NAME,
+  MODEL_CHOICE_COMMAND,
   type AdapterContext,
   type AgentLike,
   type CommandDefinitionLike,
@@ -406,6 +407,8 @@ describe("composition polish — dormant registration matrix (design-17 §3.2/§
       // "dsh-bot" sorts after the dispatcher- names (ADR-0030 rename); the
       // withdrawn dispatcher-stop (ticket 101) is gone (ticket 129).
       DISPATCHER_START_COMMAND,
+      // "model-choice" sorts after "dsh-bot".
+      MODEL_CHOICE_COMMAND,
     ]);
     assert.deepEqual(ctx.toolNames(), []);
 
@@ -419,16 +422,19 @@ describe("composition polish — dormant registration matrix (design-17 §3.2/§
       agent.injected.filter((m) => textOf(m).includes("## Restart")).length,
       0,
     );
-    // Listener baseline: the passive plumbing is exactly eight listeners —
+    // Listener baseline: the passive plumbing is exactly eleven listeners —
     // 3 lifecycle (`agent/disposed`, `agent/status`, and ticket 296's
     // `session/event` compaction/end policy restore) + 5 host (`subagent/start`, `subagent/end`,
     // `session/event`, `agent/created`, the last being the worker-composition
     // seam, passive while no spawn is in flight, and `agent/disposed`, which
     // releases a resumed-user-dispatcher record when its session goes away —
-    // ticket 163 defect 3). Owner ruling 2026-11-05: the ticket-145 racoons
-    // mount's four listeners are absent by default — racoons is off unless
-    // `racoonsEnabled` turns it on.
-    const EXPECTED_DORMANT_LISTENERS = 8;
+    // ticket 163 defect 3) + 3 model-choice sync hooks: `agent/created` with
+    // `prepend` (the profile row is reconciled before the host samples it),
+    // and `llm/models-updated` / `llm/adapters-updated` (all-mode repair on a
+    // catalog change). All three stay passive until their event fires. Owner
+    // ruling 2026-11-05: the ticket-145 racoons mount's four listeners are
+    // absent by default — racoons is off unless `racoonsEnabled` turns it on.
+    const EXPECTED_DORMANT_LISTENERS = 11;
     assert.equal(ctx.listenerCount(), EXPECTED_DORMANT_LISTENERS);
   });
 

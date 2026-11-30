@@ -26,6 +26,9 @@ export const WORKER_DENIED_TOOL_CANDIDATES: readonly string[] = [
   "message_agent",
   "deliver_result",
   "spawn_dispatcher",
+  // Dispatcher tool surface: the profile-wide model-choice switch. Workers
+  // inherit their route; only a dispatcher may unlock or lock models.
+  "model_choice",
   // Spawn / nested agents. The dispatcher surface withholds only
   // `subagent_fork` (a fork inherits context; workers must start blank), but
   // a worker must not reach ANY spawn verb — `subagent` / `subagent_fork` /

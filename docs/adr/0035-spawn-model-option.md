@@ -1,6 +1,6 @@
 # Opt-in model choice for summoned team leaders and workers
 
-**Status:** draft (non-human-approved) — agent-drafted 2026-11-08 from the implementation plan. Every answer to the plan's §10 questions in this ADR is agent-drafted, not owner-ruled; the questions remain open for the owner, so this records the recommended shape rather than a human ruling.
+**Status:** draft (non-human-approved) — agent-drafted 2026-11-08 from the implementation plan. Every answer to the plan's §10 questions in this ADR is agent-drafted, not owner-ruled; the questions remain open for the owner, so this records the recommended shape rather than a human ruling. **amended in part 2026-11-30 by ADR-0037** — the shipped lock gate and live `all` projection replace decision 4's "never refuse" (now conditional: fallback while unlocked, refusal while locked), decision 6's dropped reasoning effort, and open questions 4 and 7; the optional parameters, value syntax, precedence, and durable worker default stand (see `0037-model-choice-lock-and-live-all-projection.md`).
 
 **Numbering:** 0035, the first free number at filing (2026-11-08; highest in use was accepted 0034). Implementation is ticket 285; the detailed contract, algorithm, file list, and test plan live in `.scratch/model-arg/PLAN.md`.
 

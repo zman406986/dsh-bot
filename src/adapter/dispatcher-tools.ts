@@ -36,6 +36,7 @@ import type {
   DispatcherOrigin,
   PolicyLanguage,
 } from "../core/policy/prompts.js";
+import type { ModelChoiceActionDeps } from "../core/model-choice-action.js";
 import {
   DELIVER_RESULT_TOOL,
   MESSAGE_AGENT_TOOL,
@@ -415,6 +416,18 @@ export interface RegisterDispatcherToolsOptions {
     purpose: ModelOptionPurpose,
   ) => Promise<ModelOptionResolution>;
   /**
+   * The profile-wide model-choice seams (accessor + catalog + settings
+   * write), forwarded verbatim into `createDispatcherTools`. Absent is a
+   * wiring bug for the `model_choice` tool, which is registered for both
+   * dispatcher classes and throws on execute rather than inventing a state.
+   */
+  readonly modelChoice?: ModelChoiceActionDeps;
+  /**
+   * Resolve after the startup model-choice read settles; forwarded verbatim so
+   * the spawn gate never judges an explicit route against the initial mirror.
+   */
+  readonly modelChoiceReady?: () => Promise<void>;
+  /**
    * Ticket 153: model-facing copy language. Omitted means EN, so every
    * pre-153 caller keeps byte-identical descriptions.
    */
@@ -455,6 +468,12 @@ export function registerDispatcherTools(
       : {}),
     ...(options.resolveModel !== undefined
       ? { resolveModel: options.resolveModel }
+      : {}),
+    ...(options.modelChoice !== undefined
+      ? { modelChoice: options.modelChoice }
+      : {}),
+    ...(options.modelChoiceReady !== undefined
+      ? { modelChoiceReady: options.modelChoiceReady }
       : {}),
     ...(options.language !== undefined ? { language: options.language } : {}),
     ...(options.origin !== undefined ? { origin: options.origin } : {}),

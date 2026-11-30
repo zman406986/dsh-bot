@@ -1,8 +1,9 @@
 /**
  * Per-tool call views (`tool.call.toolview`) for the dispatcher tools —
- * readable-status anatomy. The three live custom tools are `deliver_result`,
- * `message_agent` and `spawn_dispatcher`; the five retired dispatcher verbs
- * and `send_peer` are kept as historical parsers for old transcripts.
+ * readable-status anatomy. The four live custom tools are `deliver_result`,
+ * `message_agent`, `model_choice` and `spawn_dispatcher`; the five retired
+ * dispatcher verbs and `send_peer` are kept as historical parsers for old
+ * transcripts.
  *
  * Offline only (S8): no real Cordis, no browser, no DOM harness. Everything
  * asserted here is pure logic (registration options, payload → view model
@@ -44,6 +45,7 @@ import {
   DELIVER_RESULT_TOOL,
   DISPATCHER_TOOL_NAMES,
   MESSAGE_AGENT_TOOL,
+  MODEL_CHOICE_TOOL,
   SEND_PEER_TOOL,
   SPAWN_DISPATCHER_TOOL,
   SPAWN_WORKER_TOOL,
@@ -291,11 +293,11 @@ function checkRow(overrides?: Partial<Record<string, unknown>>) {
 }
 
 describe("toolview — keyed registrations claim only our wire tool names", () => {
-  it("claims the three live dispatcher tools plus the historical keys", () => {
+  it("claims the four live dispatcher tools plus the historical keys", () => {
     // The five dispatcher verbs removed by the stock-subagent refactor have no
     // renderer on the dispatcher surface any more, but old transcripts still
     // carry their rows. The client keeps parsing them (`send_peer` set the
-    // same precedent): a key that never fires simply degrades. Only the three
+    // same precedent): a key that never fires simply degrades. Only the four
     // live names may claim dispatcher-tool status.
     const live = [...DISPATCHER_TOOL_NAMES];
     const historical = [
@@ -326,7 +328,54 @@ describe("toolview — keyed registrations claim only our wire tool names", () =
     }
     // TODO(stock-subagent refactor): if src/client/toolviews.ts drops the five
     // retired dispatcher keys from TOOLVIEW_TOOL_NAMES, shrink this fixture to
-    // the three live names + send_peer and delete the historical describes.
+    // the four live names + send_peer and delete the historical describes.
+  });
+});
+
+describe("toolview — model_choice", () => {
+  it("leads with the action sentence and keeps the long answer in details", () => {
+    const view = describeToolview(MODEL_CHOICE_TOOL, {
+      args: { action: "unlock" },
+      result: {
+        ok: true,
+        action: "unlock",
+        unlocked: true,
+        text: "Model choice is UNLOCKED (profile-wide, durable).",
+      },
+    });
+    assert.equal(view.kind, "detail");
+    if (view.kind !== "detail") return;
+    assert.equal(view.state, "done");
+    assert.equal(view.primaryKey, "toolview.choice.unlock");
+    assert.equal(
+      view.details.find(
+        (detail) => detail.labelKey === TOOLVIEW_DETAIL_KEYS.message,
+      )?.value,
+      "Model choice is UNLOCKED (profile-wide, durable).",
+    );
+    assert.equal(view.causeKey, null);
+  });
+
+  it("a refusal is a failed row with the exact error, no fabricated cause", () => {
+    const view = describeToolview(MODEL_CHOICE_TOOL, {
+      args: { action: "unlock" },
+      result: {
+        ok: false,
+        action: "unlock",
+        unlocked: false,
+        text: "Model choice is still LOCKED. Writing failed: profile is read-only.",
+      },
+    });
+    assert.equal(view.kind, "detail");
+    if (view.kind !== "detail") return;
+    assert.equal(view.state, "failed");
+    assert.equal(view.primaryKey, "toolview.choice.refused");
+    assert.equal(view.causeKey, null);
+    assert.ok(
+      view.details.some((detail) =>
+        detail.value.includes("profile is read-only"),
+      ),
+    );
   });
 });
 
@@ -1370,6 +1419,15 @@ describe("toolview — rendered anatomy (static markup)", () => {
           target: "w-1",
           delivered_as: "steer",
           message_id: "msg-1",
+        },
+      },
+      [MODEL_CHOICE_TOOL]: {
+        args: { action: "status" },
+        result: {
+          ok: true,
+          action: "status",
+          unlocked: false,
+          text: "Model choice is LOCKED (profile-wide, durable).",
         },
       },
       [AWAIT_AGENT_TOOL]: {

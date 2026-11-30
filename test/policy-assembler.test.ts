@@ -13,6 +13,7 @@ import {
   DELIVER_RESULT_TOOL,
   DISPATCHER_TOOL_NAMES,
   MESSAGE_AGENT_TOOL,
+  MODEL_CHOICE_TOOL,
   PEER_ROSTER_INTRO,
   POLICY_LANGUAGES,
   POLICY_SECTION_HEADINGS,
@@ -174,13 +175,14 @@ describe("policy assembler", () => {
     assert.equal(assembleSessionPolicy(true).length > 0, true);
   });
 
-  it("the dispatcher tool list is exactly the three custom verbs stock DSH lacks, in order", () => {
+  it("the dispatcher tool list is exactly the four custom verbs stock DSH lacks, in order", () => {
     // Workers, status, steering and stopping are the preset's stock
     // `subagent` / `list_agents` / `send_message` / `interrupt_agent`, so the
     // plugin registers only what the stock surface does not cover.
     assert.deepEqual([...DISPATCHER_TOOL_NAMES], [
       DELIVER_RESULT_TOOL,
       MESSAGE_AGENT_TOOL,
+      MODEL_CHOICE_TOOL,
       SPAWN_DISPATCHER_TOOL,
     ]);
     const STOCK_WORKER_VERBS = [
@@ -379,10 +381,13 @@ describe("policy assembler", () => {
   it("the user-started policy is byte-identical to the shipped bytes (ticket 141 sha pin)", () => {
     // Re-pinned per ticket: 151, 166, 170, 2026-11-02's chief-of-staff
     // rewrite, then the stock-subagent re-authoring (the stock `subagent` /
-    // `list_agents` / `send_message` / `interrupt_agent` rules). Any OTHER
+    // `list_agents` / `send_message` / `interrupt_agent` rules), then the
+    // model-choice lock rule, then the top-level `/model-choice` human command
+    // and the one-team rule, then the per-route unlock copy (all-models mode vs
+    // a listed route set), then the host-route rejection wording. Any OTHER
     // drift still fails here.
     const SHIPPED_SHA256 =
-      "338cd1e8e82078d666ba6d1ca2aa00f6c21ef7134131af89b1b0e6d54f762812";
+      "6e260c2d1f7378efee4faf4d974df710ee704389d19dbb0b0b11eb59e7d65ced";
     const text = buildDispatcherPolicySection("user");
     assert.equal(createHash("sha256").update(text, "utf8").digest("hex"), SHIPPED_SHA256);
     // The generation argument can never reach either class.
@@ -562,6 +567,111 @@ describe("dispatcher copy — surface truth and class-aware wakes", () => {
       TOOL_DESCRIPTIONS_ZH[SPAWN_DISPATCHER_TOOL].includes("worker_model"),
       "ZH spawn_dispatcher description never mentions worker_model",
     );
+  });
+
+  it("the model_choice description teaches the optional routes array and the all mode", () => {
+    // Per-route unlock: the tool copy must name the optional routes array, the
+    // all-models mode (live over the profile, not a frozen list), the empty
+    // array error, and the existing-chat freeze.
+    const description = TOOL_DESCRIPTIONS[MODEL_CHOICE_TOOL];
+    assert.ok(description.includes("optional routes array"), description);
+    assert.ok(description.includes("all models on the profile"), description);
+    assert.ok(
+      description.includes("kept in sync as the profile changes"),
+      description,
+    );
+    assert.ok(description.includes("an empty array is an error"), description);
+    assert.ok(
+      description.includes(
+        "an existing chat cannot gain a route unlocked after it was created",
+      ),
+      description,
+    );
+    assert.ok(
+      description.includes("marks whether all is active or which routes are unlocked"),
+      description,
+    );
+    const zh = TOOL_DESCRIPTIONS_ZH[MODEL_CHOICE_TOOL];
+    assert.ok(zh.includes("routes"), zh);
+    assert.ok(zh.includes("所有模型"), zh);
+    assert.ok(zh.includes("空数组会报错"), zh);
+    assert.ok(zh.includes("已有对话不能获得创建之后才解锁的路由"), zh);
+  });
+
+  it("both dispatcher classes state the model-choice and one-team rules", () => {
+    // The provider/model/reasoning choice is inherited unless that route is
+    // unlocked; no delegated work carries these args by default. Unlock is
+    // either all-models mode (a live mode over the profile, not a frozen list)
+    // or a listed set of routes. The human command is the top-level
+    // `/model-choice`; the plugin has no subcommands. The one-team rule keeps
+    // a single-team job on `subagent`.
+    const inherited =
+      "By default use only the inherited provider, model, and reasoning level.";
+    const noPassing =
+      "Do not pass `provider`, `model`, or `reasoning_effort` to delegated work unless that route is unlocked.";
+    const oneTeam =
+      "If the job only needs one team, do not spawn a dispatcher. Start the workers yourself with the stock `subagent` tool.";
+    for (const origin of ["user", "spawned"] as const) {
+      const policy = buildDispatcherPolicySection(origin);
+      assert.ok(policy.includes(inherited), `${origin}: model inheritance rule missing`);
+      assert.ok(policy.includes(noPassing), `${origin}: model-argument lock missing`);
+      assert.ok(
+        policy.includes("`model_choice` action `unlock` with an optional `routes` array"),
+        `${origin}: model_choice unlock routes missing`,
+      );
+      assert.ok(
+        policy.includes(
+          "omit it to unlock all models on the profile (a mode that follows the profile as it changes); an empty array is an error",
+        ),
+        `${origin}: all-models mode or empty-array error missing`,
+      );
+      assert.ok(
+        policy.includes(
+          "bare `/model-choice unlock` does the same, and an explicitly empty list is an error",
+        ),
+        `${origin}: human bare-unlock or empty-list error missing`,
+      );
+      for (const command of ["unlock", "lock", "status"]) {
+        assert.ok(
+          policy.includes(`/model-choice ${command}`),
+          `${origin}: human /model-choice ${command} missing`,
+        );
+      }
+      assert.ok(
+        policy.includes("`provider/model`, separated by spaces or commas"),
+        `${origin}: route syntax missing`,
+      );
+      assert.ok(
+        policy.includes(
+          "An existing chat cannot gain a route unlocked after it was created; new chats can.",
+        ),
+        `${origin}: frozen-existing-chat rule missing`,
+      );
+      assert.ok(
+        policy.includes(
+          "rejected by the host as not allowed for this session",
+        ),
+        `${origin}: outside-route rejection missing`,
+      );
+      assert.ok(
+        policy.includes(
+          "`model_choice` action `lock` and `/model-choice lock` close every route.",
+        ),
+        `${origin}: lock-everything rule missing`,
+      );
+      assert.ok(
+        policy.includes("mark whether all is active or which routes are unlocked"),
+        `${origin}: unlocked-route reporting missing`,
+      );
+      assert.ok(!policy.includes("/dsh-bot"), `${origin}: retired plugin command returned`);
+      assert.ok(
+        policy.includes(
+          "`list` also shows every model available on this profile, derived from the active profile",
+        ),
+        `${origin}: model list guidance missing`,
+      );
+      assert.ok(policy.includes(oneTeam), `${origin}: one-team rule missing`);
+    }
   });
 
   it("the team-leader wake names the automatic push, keeping message_agent interim-only", () => {
@@ -830,13 +940,20 @@ describe("policy ZH face — structure, not prose", () => {
   });
 
   it("ZH mirrors the EN line shape: same lines, same bullets, headings aligned", () => {
-    // The two classes have different bullet counts (chief of staff 5, team
-    // leader 9 after the stock-subagent rules joined the owner's 2026-11-03
-    // rewrite), so the pin is per class.
-    const bullets: Record<"user" | "spawned", number> = { user: 5, spawned: 9 };
+    // The two classes have different bullet counts (chief of staff 7, team
+    // leader 11 after the model-choice lock rule and the one-team rule joined
+    // the stock-subagent rules and the owner's 2026-11-03 rewrite), so the pin
+    // is per class.
+    const bullets: Record<"user" | "spawned", number> = { user: 7, spawned: 11 };
     for (const origin of ["user", "spawned"] as const) {
       const en = buildDispatcherPolicySection(origin, 2, "en").split("\n");
       const zh = buildDispatcherPolicySection(origin, 2, "zh").split("\n");
+      assert.ok(
+        zh.join("\n").includes(
+          "默认只使用继承来的 `provider`、`model` 和推理等级。",
+        ),
+        `${origin}: ZH inherited-only rule missing`,
+      );
       assert.equal(zh.length, en.length, `${origin}: line count differs`);
       const countBullets = (lines: string[]) => lines.filter((l) => l.startsWith("- ")).length;
       assert.equal(countBullets(zh), countBullets(en), `${origin}: bullet count differs`);

@@ -23,6 +23,7 @@ import type { MutableRef } from "./support/plugin-config.js";
 import { DISPATCHER_START_COMMAND } from "../src/adapter/activation-command.js";
 import { DELIVER_RESULT_TOOL } from "../src/core/policy/prompts.js";
 import { DISPATCHER_STEER_COMMAND } from "../src/adapter/steer-command.js";
+import { MODEL_CHOICE_COMMAND } from "../src/adapter/model-choice-command.js";
 import type {
   AdapterContext,
   CommandDefinitionLike,
@@ -220,6 +221,7 @@ describe("feature flag — enabled path boots dormant (ticket 19)", () => {
     assert.deepEqual(ctx.registeredCommands.map((c) => c.name), [
       DISPATCHER_START_COMMAND,
       DISPATCHER_STEER_COMMAND,
+      MODEL_CHOICE_COMMAND,
     ]);
     // Tools are deferred to activation (design-16 §3.3).
     assert.equal(ctx.registeredTools.length, 0);
@@ -227,10 +229,11 @@ describe("feature flag — enabled path boots dormant (ticket 19)", () => {
     assert.equal(ctx.listeners.has("agent/session-start"), false);
     assert.ok(ctx.listeners.has("agent/status"));
     assert.ok(ctx.listeners.has("subagent/end"));
-    // Command disposers + lifecycle cleanup. Owner ruling 2026-11-05: the
-    // ticket-145 racoons mount is NOT registered unless `racoonsEnabled` is
-    // on, so the default product has no fifth disposer.
-    assert.equal(ctx.disposers.length, 3);
+    // Command disposers (start, steer, model-choice) + the model-choice sync
+    // effect + teardown. Owner ruling 2026-11-05: the ticket-145 racoons mount
+    // is NOT registered unless `racoonsEnabled` is on, so the default product
+    // has no extra disposer.
+    assert.equal(ctx.disposers.length, 5);
   });
 });
 
@@ -248,7 +251,7 @@ describe("feature flag — freeze semantics (ADR-0005)", () => {
     // Boot state unchanged (freeze copied the primitive at apply entry):
     // the commands are still registered and the lifecycle still activates
     // with policy, because `enabled` was true when apply froze it.
-    assert.equal(ctx.registeredCommands.length, 2);
+    assert.equal(ctx.registeredCommands.length, 3);
     const lifecycleAgent = {
       session: { id: "s-1", header: { parentSession: null, delegationDepth: 0 } },
       followup() {},
