@@ -168,7 +168,7 @@ Surface names are **dsh-native**; do not ship Sand tool names.
 | Worker error | Report the true state to user; decide retry / steer / drop |
 | Worker aborted | Close todo as cancelled; tell user if it was visible work |
 | Peer message (Phase 2) | Hidden turn whose **structured source** is `agent-message` (sender session id, message id, priority), with a text cue written for us. Never presented as the user. *(Amended 2026-10-18, ADR-0025: provenance is a field, not a marker.)* |
-| External event — opt-in file inbox | Dispatcher wake turn presenting the job prompt as work material; joins the existing coalescing/batching semantics unchanged *(amended 2026-10-02, ticket 111, ADR-0023: docs/adr/0023-file-driven-external-intake.md — first producer of the `external-event` wake source)* |
+| External event — opt-in file inbox | Dispatcher wake turn presenting the job prompt as work material; joins the existing coalescing/batching semantics unchanged *(amended 2026-10-02, ticket 111, ADR-0023: docs/adr/0023-file-driven-external-intake.md — first producer of the `external-event` wake source)* *(amended 2026-11-30, ADR-0038: docs/adr/0038-wake-backlog-one-turn-and-child-state-collapse.md — replay enqueues the owed inbox jobs back-to-back so they land as ONE wake turn, and a peer message arriving behind an undelivered peer wake joins it in arrival order)* |
 
 **Anti-patterns (explicitly out of policy)**
 
@@ -248,6 +248,8 @@ stateDiagram-v2
 3. Wake bus enqueues **wakeup** on dispatcher session (the same kind of queue entry as a dsh job completion).
 4. Dispatcher turn: pull wakeups → reconcile todos → deliver the result or just update internal records.
 5. If dispatcher is mid-user-turn, use dsh’s busy-inject policy (do not starve the user).
+
+*(Amended 2026-11-30, ADR-0038: docs/adr/0038-wake-backlog-one-turn-and-child-state-collapse.md — the dormant-resume followup carries the composed parked wake text; re-settles for the same worker id collapse in place, latest state wins; a second revive while one is in flight is a no-op, so stock host notices cause at most one revive turn.)*
 
 ### 7.5 Data model (minimal)
 
