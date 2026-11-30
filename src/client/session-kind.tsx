@@ -136,6 +136,25 @@ export const WORKER_GLYPH = "↳";
  * Motion is a slow vertical bob of the whole portrait plus a rarer blink of
  * the two eyes. Nothing is state-driven: the trailing seat renders whether the
  * row is idle or working, and motion is not a status signal.
+ *
+ * ## The host hides the whole resting group on hover or with the row menu open
+ *
+ * The trailing seat sits inside the row's `span.rowResting`, and the stock row
+ * stylesheet swaps that group for the row actions on hover, on keyboard focus,
+ * and while the row's context menu is open
+ * (`dsh-client-ui-workspace/lib/client.js:1955`: `.sessionRow:hover .rowResting,
+ * .sessionRow.menuOpen .rowResting, html[data-input-modality=keyboard]
+ * .sessionRow:focus-within .rowResting{display:none}`). The portrait therefore
+ * vanished exactly where a user points at it, and a click aimed at it lands on
+ * the row-actions trigger that replaces it — which opens the Session menu and
+ * so keeps `.menuOpen` on the row after the pointer leaves.
+ *
+ * The rule below keeps the portrait's cell mounted in those two states without
+ * a second registration and without a host patch: it re-shows `rowResting` for
+ * a row that carries the portrait, and hides the cell's own stock siblings
+ * (time label, pin marker) so only the portrait joins the actions. The product
+ * class names carry a build hash prefix (`YDXeBa_`), so the selectors match the
+ * stable suffixes; `:has()` is already used by the shipped row stylesheet.
  */
 export const SESSION_KIND_GLYPH_CSS = `
 .multitask-dispatcher-kind-glyph{display:inline-flex;align-items:center;justify-content:center;width:16px;height:20px;line-height:0;overflow:hidden}
@@ -144,6 +163,7 @@ export const SESSION_KIND_GLYPH_CSS = `
 @keyframes multitask-dispatcher-kind-glyph-bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-.75px)}}
 @keyframes multitask-dispatcher-kind-glyph-blink{0%,90%,96%,100%{transform:scaleY(1)}93%{transform:scaleY(.15)}}
 @media (prefers-reduced-motion: reduce){.multitask-dispatcher-kind-glyph__bot,.multitask-dispatcher-kind-glyph__eye{animation:none}}
+@media (hover:hover){[class*="sessionRow"]:has(.multitask-dispatcher-kind-glyph):hover [class*="rowResting"],[class*="sessionRow"]:has(.multitask-dispatcher-kind-glyph)[class*="menuOpen"] [class*="rowResting"]{display:inline-flex}[class*="sessionRow"]:has(.multitask-dispatcher-kind-glyph):hover [class*="rowResting"]>[class*="time"],[class*="sessionRow"]:has(.multitask-dispatcher-kind-glyph):hover [class*="rowResting"]>[class*="pinIndicator"],[class*="sessionRow"]:has(.multitask-dispatcher-kind-glyph)[class*="menuOpen"] [class*="rowResting"]>[class*="time"],[class*="sessionRow"]:has(.multitask-dispatcher-kind-glyph)[class*="menuOpen"] [class*="rowResting"]>[class*="pinIndicator"]{display:none}}
 `;
 
 /**
