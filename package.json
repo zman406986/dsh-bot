@@ -1,8 +1,15 @@
 {
   "name": "dsh-multitask-dispatcher",
   "description": "Always-on dispatcher for DeepSeek Harness: routes work to workers and teams and reports results in this chat.",
-  "version": "0.1.0",
-  "keywords": ["cordis", "dsh", "deepseek", "dispatcher", "multitask", "agent"],
+  "version": "0.2.0",
+  "keywords": [
+    "cordis",
+    "dsh",
+    "deepseek",
+    "dispatcher",
+    "multitask",
+    "agent"
+  ],
   "author": "TZ",
   "private": true,
   "type": "module",

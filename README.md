@@ -10,7 +10,11 @@ The dispatcher has three tools of its own: `deliver_result`, `message_agent`, an
 
 Workers are leaves. They never talk to you. A worker returns a final answer, which arrives in dsh's completion notice, and can send the dispatcher an interim note with `send_message`. When a worker needs access it does not have, it says so in its final answer and stops; there is no ask channel.
 
-Status: version 0.1.0. It is not published to npm. Install it from a checkout.
+Status: version 0.2.0. It is not published to npm. Install it from a checkout.
+
+## Compatibility
+
+v0.2.0 is not fully compatible with DSH Agent teamwork. Do not enable both dsh-bot and Agent teamwork in the same dispatcher/tree at the moment. v0.3.0 will ship compatibility.
 
 ## What you need
 
