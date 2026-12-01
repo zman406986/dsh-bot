@@ -13,6 +13,10 @@ import {
   type ModelChoiceRowStore,
   type ModelChoiceState,
 } from "../core/model-choice.js";
+import {
+  parseSummonModelDefaultsRow,
+  type SummonModelDefaults,
+} from "../core/session-model-defaults.js";
 
 
 
@@ -92,6 +96,21 @@ export const WORKER_SESSION_TABLE_NAME = "worker_sessions";
 
 
 export const MODEL_CHOICE_TABLE_NAME = "model_choice";
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export const SESSION_MODEL_DEFAULTS_TABLE_NAME = "session_model_defaults";
 
 
 
@@ -533,6 +552,10 @@ const modelChoiceValueSchema = {
   parse: parseModelChoice,
 };
 
+const sessionModelDefaultsValueSchema = {
+  parse: parseSummonModelDefaultsRow,
+};
+
 
 export function markerDomainSpec(): unknown {
   return {
@@ -582,6 +605,9 @@ export function markerDomainSpec(): unknown {
       },
       [MODEL_CHOICE_TABLE_NAME]: {
         valueSchema: modelChoiceValueSchema,
+      },
+      [SESSION_MODEL_DEFAULTS_TABLE_NAME]: {
+        valueSchema: sessionModelDefaultsValueSchema,
       },
     },
   };
@@ -861,6 +887,18 @@ export function createStorageDomainDurability(
     );
   }
 
+  function ensureSessionModelDefaultsTable(): Promise<
+    KvTableLike<SummonModelDefaults>
+  > {
+    
+    return ensureDomain().then(
+      (domain) =>
+        domain.table(
+          SESSION_MODEL_DEFAULTS_TABLE_NAME,
+        ) as unknown as KvTableLike<SummonModelDefaults>,
+    );
+  }
+
   function ensureModelChoiceTable(): Promise<KvTableLike<ModelChoiceState>> {
     
     
@@ -1084,6 +1122,27 @@ export function createStorageDomainDurability(
           out.push(session);
         }
         return out;
+      });
+    },
+
+    
+    
+    async readSessionModelDefaults(
+      sessionId: string,
+    ): Promise<SummonModelDefaults | undefined> {
+      return trackOperation(async () => {
+        const table = await ensureSessionModelDefaultsTable();
+        return table.get(sessionId);
+      });
+    },
+
+    async writeSessionModelDefaults(
+      sessionId: string,
+      defaults: SummonModelDefaults,
+    ): Promise<void> {
+      return trackOperation(async () => {
+        const table = await ensureSessionModelDefaultsTable();
+        await table.put(sessionId, defaults);
       });
     },
 

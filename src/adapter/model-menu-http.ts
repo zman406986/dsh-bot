@@ -1,0 +1,289 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { ModelMenuErrorBody, ModelMenuState } from "../core/model-menu.js";
+
+export const MODEL_MENU_ROUTE_PATH = "/dsh-bot/model-menu";
+
+
+export const MODEL_MENU_MAX_BODY_BYTES = 16 * 1024;
+
+export interface ModelMenuHttpAnswer {
+  readonly status: number;
+  readonly body: ModelMenuState | ModelMenuErrorBody;
+}
+
+
+export interface ModelMenuHttpHandlers {
+  get(sessionId: string): Promise<ModelMenuHttpAnswer>;
+  post(body: unknown): Promise<ModelMenuHttpAnswer>;
+}
+
+export function modelMenuError(status: number, error: string): ModelMenuHttpAnswer {
+  return { status, body: { ok: false, error } };
+}
+
+function headerValue(
+  headers: Readonly<Record<string, string | string[] | undefined>>,
+  name: string,
+): string | undefined {
+  const raw = headers[name];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed === "" ? undefined : trimmed;
+}
+
+
+
+
+
+
+
+export function isSameOriginRequest(
+  headers: Readonly<Record<string, string | string[] | undefined>>,
+): boolean {
+  const site = headerValue(headers, "sec-fetch-site");
+  if (site !== undefined && site !== "same-origin" && site !== "none") {
+    return false;
+  }
+  const origin = headerValue(headers, "origin");
+  if (origin === undefined) return true;
+  const host = headerValue(headers, "host");
+  if (host === undefined) return false;
+  try {
+    const parsed = new URL(origin);
+    return parsed.host === host;
+  } catch {
+    return false;
+  }
+}
+
+async function readBody(
+  req: IncomingMessage,
+  limit: number,
+): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    for await (const chunk of req as AsyncIterable<Buffer | string>) {
+      const buffer = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+      total += buffer.length;
+      if (total > limit) {
+        return { ok: false, error: `request body exceeds ${limit} bytes` };
+      }
+      chunks.push(Buffer.from(buffer));
+    }
+  } catch {
+    return { ok: false, error: "could not read the request body" };
+  }
+  return { ok: true, text: Buffer.concat(chunks).toString("utf8") };
+}
+
+function send(
+  res: ServerResponse,
+  answer: ModelMenuHttpAnswer,
+  extraHeaders: Readonly<Record<string, string>> = {},
+): void {
+  const body = JSON.stringify(answer.body);
+  res.statusCode = answer.status;
+  res.setHeader("content-type", "application/json; charset=utf-8");
+  res.setHeader("cache-control", "no-store");
+  for (const [name, value] of Object.entries(extraHeaders)) {
+    res.setHeader(name, value);
+  }
+  res.end(body);
+}
+
+function parseUrl(rawUrl: string | undefined): URL | undefined {
+  try {
+    return new URL(rawUrl ?? "/", "http://localhost");
+  } catch {
+    return undefined;
+  }
+}
+
+
+
+
+
+export function createModelMenuHandler(
+  handlers: ModelMenuHttpHandlers,
+): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
+  return async (req, res) => {
+    try {
+      if (!isSameOriginRequest(req.headers)) {
+        send(res, modelMenuError(403, "cross-origin request refused"));
+        return;
+      }
+      const method = (req.method ?? "GET").toUpperCase();
+      if (method === "GET") {
+        const url = parseUrl(req.url);
+        const sessionId = url?.searchParams.get("session")?.trim() ?? "";
+        if (sessionId === "") {
+          send(res, modelMenuError(400, "the 'session' query parameter is required"));
+          return;
+        }
+        send(res, await handlers.get(sessionId));
+        return;
+      }
+      if (method === "POST") {
+        const contentType = headerValue(req.headers, "content-type") ?? "";
+        if (!contentType.toLowerCase().startsWith("application/json")) {
+          send(res, modelMenuError(415, "content-type must be application/json"));
+          return;
+        }
+        const read = await readBody(req, MODEL_MENU_MAX_BODY_BYTES);
+        if (!read.ok) {
+          send(res, modelMenuError(400, read.error));
+          return;
+        }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(read.text);
+        } catch {
+          send(res, modelMenuError(400, "body must be valid JSON"));
+          return;
+        }
+        send(res, await handlers.post(parsed));
+        return;
+      }
+      send(res, modelMenuError(405, `method ${method} is not allowed`), {
+        allow: "GET, POST",
+      });
+    } catch (error) {
+      console.warn(
+        `[multitask-dispatcher] model menu request failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      try {
+        send(res, modelMenuError(500, "internal error"));
+      } catch {
+        
+      }
+    }
+  };
+}
+
+
+export interface ModelMenuWebServerLike {
+  register(route: {
+    kind: "prefix";
+    path: string;
+    handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
+  }): unknown;
+}
+
+
+
+
+
+
+export function registerModelMenuRoute(
+  webServer: ModelMenuWebServerLike | undefined,
+  handlers: ModelMenuHttpHandlers,
+): (() => void) | undefined {
+  if (webServer === undefined || typeof webServer.register !== "function") {
+    return undefined;
+  }
+  try {
+    const dispose = webServer.register({
+      kind: "prefix",
+      path: MODEL_MENU_ROUTE_PATH,
+      handler: createModelMenuHandler(handlers),
+    });
+    return typeof dispose === "function" ? (dispose as () => void) : () => {};
+  } catch (error) {
+    console.warn(
+      `[multitask-dispatcher] could not register the model menu route: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+    return undefined;
+  }
+}
+
+export interface ModelMenuHostContextLike {
+  get?: (name: string) => unknown;
+  inject?: (
+    services: readonly string[],
+    callback: (child: { get?: (name: string) => unknown }) => void,
+  ) => unknown;
+}
+
+
+
+
+
+
+
+export function installModelMenuRoute(
+  ctx: ModelMenuHostContextLike,
+  handlers: ModelMenuHttpHandlers,
+): () => void {
+  let dispose: (() => void) | undefined;
+  let disposed = false;
+  const registerOn = (child: { get?: (name: string) => unknown }): void => {
+    let service: unknown;
+    try {
+      service = typeof child.get === "function" ? child.get("webServer") : undefined;
+    } catch {
+      
+      return;
+    }
+    if (service === undefined || service === null) return;
+    const registered = registerModelMenuRoute(
+      service as ModelMenuWebServerLike,
+      handlers,
+    );
+    if (registered === undefined) return;
+    
+    if (disposed) {
+      registered();
+      return;
+    }
+    dispose = registered;
+  };
+  if (typeof ctx.inject === "function") {
+    try {
+      ctx.inject(["webServer"], registerOn);
+    } catch (error) {
+      console.warn(
+        `[multitask-dispatcher] could not inject the webServer service: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return () => {};
+    }
+    return () => {
+      disposed = true;
+      dispose?.();
+      dispose = undefined;
+    };
+  }
+  registerOn(ctx);
+  return () => {
+    disposed = true;
+    dispose?.();
+    dispose = undefined;
+  };
+}

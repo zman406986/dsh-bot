@@ -89,6 +89,21 @@
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 import type { JSX } from "react";
 import { LOCALE_NAMESPACE, type TranslateFn } from "./overlay.js";
 
@@ -180,80 +195,53 @@ export const SESSION_KIND_GLYPH_CSS = `
 
 
 
-function DispatcherPortrait(): JSX.Element {
+
+
+
+
+
+
+
+const ANCESTRY_BAR_WIDTH = 1.2;
+const ANCESTRY_BAR_HEIGHT = 3.6;
+const ANCESTRY_BAR_TOP = 0.8;
+const ANCESTRY_BAR_PITCH = 3;
+const ANCESTRY_BAR_AXIS = 8;
+
+
+const PORTRAIT_HEAD_TOP = 5.9;
+
+
+const PORTRAIT_HEAD_HEIGHT = 7.7;
+
+
+type PortraitShell = "rounded" | "square";
+
+
+
+
+
+
+function AncestryBars(props: { readonly count: 1 | 2 | 3 }): JSX.Element {
+  const centres = Array.from(
+    { length: props.count },
+    (_, index) =>
+      ANCESTRY_BAR_AXIS + (index - (props.count - 1) / 2) * ANCESTRY_BAR_PITCH,
+  );
   return (
-    <svg
-      className="multitask-dispatcher-kind-glyph__bot"
-      width="16"
-      height="16"
-      viewBox="0 0 16 16"
-      aria-hidden="true"
-      focusable="false"
-    >
-      {}
-      <line
-        x1="8"
-        y1="1.4"
-        x2="8"
-        y2="3.6"
-        stroke="currentColor"
-        strokeWidth="1.1"
-        strokeLinecap="round"
-      />
-      <circle cx="8" cy="1.3" r=".9" fill="currentColor" />
-      {}
-      <rect
-        x="1.9"
-        y="3.8"
-        width="12.2"
-        height="9.6"
-        rx="3.2"
-        fill="currentColor"
-        fillOpacity=".1"
-        stroke="currentColor"
-        strokeWidth="1.2"
-      />
-      {}
-      <rect
-        x=".8"
-        y="7.1"
-        width="1.1"
-        height="2.6"
-        rx=".55"
-        fill="currentColor"
-      />
-      <rect
-        x="14.1"
-        y="7.1"
-        width="1.1"
-        height="2.6"
-        rx=".55"
-        fill="currentColor"
-      />
-      {}
-      <circle
-        className="multitask-dispatcher-kind-glyph__eye"
-        cx="5.8"
-        cy="8.1"
-        r="1.05"
-      />
-      <circle
-        className="multitask-dispatcher-kind-glyph__eye"
-        cx="10.2"
-        cy="8.1"
-        r="1.05"
-      />
-      {}
-      <line
-        x1="6.3"
-        y1="11"
-        x2="9.7"
-        y2="11"
-        stroke="currentColor"
-        strokeWidth="1.1"
-        strokeLinecap="round"
-      />
-    </svg>
+    <>
+      {centres.map((centre) => (
+        <rect
+          key={centre}
+          x={centre - ANCESTRY_BAR_WIDTH / 2}
+          y={ANCESTRY_BAR_TOP}
+          width={ANCESTRY_BAR_WIDTH}
+          height={ANCESTRY_BAR_HEIGHT}
+          rx={ANCESTRY_BAR_WIDTH / 2}
+          fill="currentColor"
+        />
+      ))}
+    </>
   );
 }
 
@@ -271,9 +259,106 @@ function DispatcherPortrait(): JSX.Element {
 
 
 
+function PortraitShapes(props: {
+  readonly bars: 1 | 2 | 3;
+  readonly shell: PortraitShell;
+  readonly animated: boolean;
+}): JSX.Element {
+  const rounded = props.shell === "rounded";
+  const eyeClass = props.animated
+    ? "multitask-dispatcher-kind-glyph__eye"
+    : undefined;
+  return (
+    <>
+      <AncestryBars count={props.bars} />
+      {rounded ? (
+        <>
+          {}
+          <rect
+            x=".8"
+            y="8.4"
+            width="1.1"
+            height="2.4"
+            rx=".55"
+            fill="currentColor"
+          />
+          <rect
+            x="14.1"
+            y="8.4"
+            width="1.1"
+            height="2.4"
+            rx=".55"
+            fill="currentColor"
+          />
+        </>
+      ) : null}
+      {}
+      <rect
+        x={rounded ? 1.9 : 1.6}
+        y={PORTRAIT_HEAD_TOP}
+        width={rounded ? 12.2 : 12.8}
+        height={PORTRAIT_HEAD_HEIGHT}
+        rx={rounded ? 2.6 : 1.5}
+        fill="currentColor"
+        fillOpacity=".1"
+        stroke="currentColor"
+        strokeWidth="1.2"
+      />
+      {rounded ? (
+        <>
+          {}
+          <circle
+            className={eyeClass}
+            cx="5.8"
+            cy="9.3"
+            r="1.05"
+            fill="currentColor"
+          />
+          <circle
+            className={eyeClass}
+            cx="10.2"
+            cy="9.3"
+            r="1.05"
+            fill="currentColor"
+          />
+        </>
+      ) : (
+        <>
+          {}
+          <rect
+            className={eyeClass}
+            x="4.55"
+            y="8.35"
+            width="2.2"
+            height="2.1"
+            rx=".35"
+            fill="currentColor"
+          />
+          <rect
+            className={eyeClass}
+            x="9.25"
+            y="8.35"
+            width="2.2"
+            height="2.1"
+            rx=".35"
+            fill="currentColor"
+          />
+        </>
+      )}
+    </>
+  );
+}
 
 
-function TeamLeaderPortrait(): JSX.Element {
+
+
+
+
+
+function PortraitFrame(props: {
+  readonly bars: 1 | 2 | 3;
+  readonly shell: PortraitShell;
+}): JSX.Element {
   return (
     <svg
       className="multitask-dispatcher-kind-glyph__bot"
@@ -283,67 +368,95 @@ function TeamLeaderPortrait(): JSX.Element {
       aria-hidden="true"
       focusable="false"
     >
-      {}
-      <rect
-        x="3.4"
-        y=".8"
-        width="9.2"
-        height="1.7"
-        rx=".85"
-        fill="currentColor"
-      />
-      <rect x="4.9" y="2.4" width="1.2" height="1.7" fill="currentColor" />
-      <rect x="9.9" y="2.4" width="1.2" height="1.7" fill="currentColor" />
-      {}
-      <rect
-        x="1.6"
-        y="4"
-        width="12.8"
-        height="9.5"
-        rx="1.5"
-        fill="currentColor"
-        fillOpacity=".1"
-        stroke="currentColor"
-        strokeWidth="1.2"
-      />
-      {}
-      <rect
-        className="multitask-dispatcher-kind-glyph__eye"
-        x="4.55"
-        y="7"
-        width="2.2"
-        height="2.2"
-        rx=".35"
-      />
-      <rect
-        className="multitask-dispatcher-kind-glyph__eye"
-        x="9.25"
-        y="7"
-        width="2.2"
-        height="2.2"
-        rx=".35"
-      />
-      {}
-      <line
-        x1="5.9"
-        y1="11.3"
-        x2="7.2"
-        y2="11.3"
-        stroke="currentColor"
-        strokeWidth="1.1"
-        strokeLinecap="round"
-      />
-      <line
-        x1="8.7"
-        y1="11.3"
-        x2="10"
-        y2="11.3"
-        stroke="currentColor"
-        strokeWidth="1.1"
-        strokeLinecap="round"
-      />
+      <PortraitShapes bars={props.bars} shell={props.shell} animated />
     </svg>
   );
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+function DispatcherPortrait(): JSX.Element {
+  return <PortraitFrame bars={1} shell="rounded" />;
+}
+
+
+
+
+
+
+
+
+function TeamLeaderPortrait(): JSX.Element {
+  return <PortraitFrame bars={2} shell="square" />;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+export function ThirdClassPortrait(): JSX.Element {
+  return <PortraitFrame bars={3} shell="square" />;
+}
+
+
+
+
+
+
+
+
+
+function ComposerPortrait(props: {
+  
+  
+  readonly size?: number | undefined;
+  readonly bars: 1 | 2 | 3;
+  readonly shell: PortraitShell;
+}): JSX.Element {
+  const size = props.size ?? 16;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <PortraitShapes bars={props.bars} shell={props.shell} animated={false} />
+    </svg>
+  );
+}
+
+
+export function DispatcherComposerIcon(props: {
+  readonly size?: number;
+}): JSX.Element {
+  return <ComposerPortrait size={props.size} bars={1} shell="rounded" />;
+}
+
+
+export function WorkerComposerIcon(props: {
+  readonly size?: number;
+}): JSX.Element {
+  return <ComposerPortrait size={props.size} bars={3} shell="square" />;
 }
 
 

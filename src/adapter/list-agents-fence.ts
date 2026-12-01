@@ -24,7 +24,7 @@
 
 
 
-import { toToolParametersSchema } from "../core/tools.js";
+import { readScopedToolList, toToolParametersSchema } from "../core/tools.js";
 import type { SubagentListEntryLike } from "./cordis-dsh-host.js";
 
 
@@ -68,8 +68,10 @@ export type ListAgentsProjectedEntry =
 
 
 
+
 export interface ListAgentsFenceToolSurface {
-  schemas(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
+  getAll?(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
+  schemas?(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
   register(definition: unknown): () => void;
 }
 
@@ -192,9 +194,10 @@ export function registerListAgentsFence(
   
   let stockVisible = false;
   try {
-    stockVisible = tools
-      .schemas(options.scope)
-      .some((schema) => schema.name === LIST_AGENTS_TOOL_NAME);
+    const listed = readScopedToolList(tools, options.scope);
+    stockVisible =
+      listed !== undefined &&
+      listed.some((schema) => schema.name === LIST_AGENTS_TOOL_NAME);
   } catch {
     return null;
   }

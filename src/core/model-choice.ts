@@ -39,6 +39,13 @@ import type { ModelRoute } from "./types.js";
 
 
 
+
+
+
+
+
+export const MODEL_CHOICE_COMMAND = "model-choice";
+
 export type ModelChoiceUpdatedBy = "dispatcher" | "human" | "system";
 
 
