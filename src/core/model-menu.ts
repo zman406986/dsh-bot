@@ -20,6 +20,13 @@
 
 
 
+
+
+
+
+
+
+
 import type { ModelChoiceMode } from "./model-choice.js";
 import type { ModelRoute } from "./types.js";
 import {
@@ -62,12 +69,34 @@ export interface ModelMenuColumn {
 }
 
 
+
+
+
+
+
+
+export type ModelMenuRole = "dispatcher" | "team-leader";
+
+
+
+
+
+export function modelMenuColumnClasses(
+  role: ModelMenuRole,
+): readonly SummonModelClass[] {
+  return role === "team-leader" ? ["worker"] : ["dispatcher", "worker"];
+}
+
+
 export interface ModelMenuState {
   readonly ok: true;
   readonly sessionId: string;
   readonly eligible: boolean;
+  readonly role: ModelMenuRole;
   readonly policy: ModelMenuPolicyView;
-  readonly columns: Readonly<Record<SummonModelClass, ModelMenuColumn>>;
+  readonly columns: Readonly<
+    Partial<Record<SummonModelClass, ModelMenuColumn>>
+  >;
 }
 
 
@@ -79,6 +108,8 @@ export interface ModelMenuErrorBody {
 export interface BuildModelMenuInput {
   readonly sessionId: string;
   readonly eligible: boolean;
+  
+  readonly role: ModelMenuRole;
   
   readonly mode: ModelChoiceMode;
   
@@ -189,8 +220,8 @@ export function buildModelMenuState(input: BuildModelMenuInput): ModelMenuState 
     live: input.live,
     ...(policyNote(input) === undefined ? {} : { note: policyNote(input) as string }),
   };
-  const columns = {} as Record<SummonModelClass, ModelMenuColumn>;
-  for (const cls of SUMMON_MODEL_CLASSES) {
+  const columns: Partial<Record<SummonModelClass, ModelMenuColumn>> = {};
+  for (const cls of modelMenuColumnClasses(input.role)) {
     columns[cls] = {
       default: input.defaults[cls] ?? null,
       selected: input.overrides[cls] ?? null,
@@ -201,6 +232,7 @@ export function buildModelMenuState(input: BuildModelMenuInput): ModelMenuState 
     ok: true,
     sessionId: input.sessionId,
     eligible: input.eligible,
+    role: input.role,
     policy,
     columns,
   };
@@ -256,6 +288,35 @@ export function parseModelMenuPatch(raw: unknown): ModelMenuPatchParse {
     patch[cls] = route;
   }
   return { ok: true, sessionId, patch };
+}
+
+
+
+
+export interface ModelMenuWriteRefusal {
+  readonly status: 403;
+  readonly message: string;
+}
+
+
+export const TEAM_LEADER_WRITE_REFUSAL =
+  "a team leader can set only its subagent route; " +
+  "the team-leader route belongs to the dispatcher that summoned it";
+
+
+
+
+
+
+export function modelMenuWriteRefusal(
+  role: ModelMenuRole,
+  patch: SummonModelDefaultsPatch,
+): ModelMenuWriteRefusal | undefined {
+  if (role !== "team-leader") return undefined;
+  if (!Object.prototype.hasOwnProperty.call(patch, "dispatcher")) {
+    return undefined;
+  }
+  return { status: 403, message: TEAM_LEADER_WRITE_REFUSAL };
 }
 
 

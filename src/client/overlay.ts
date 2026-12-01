@@ -268,14 +268,6 @@ export const localeDictionary: LocaleDictionary = {
     
     
     
-    "roster.steer.button": "Steer",
-    "roster.steer.hint":
-      "Placed in the composer for {worker} — review and send.",
-    "roster.steer.copy-fallback":
-      "Composer not reachable here — type /dispatcher-steer {worker} followed by your instruction in this chat.",
-    
-    
-    
     
     "settings.card.title": "Multitask Dispatcher",
     "settings.card.description":
@@ -463,9 +455,11 @@ export const localeDictionary: LocaleDictionary = {
     
     
     
+    
+    
     "model.menu.button": "Choose models",
     "model.menu.title": "Models",
-    "model.menu.dispatchers": "Dispatchers",
+    "model.menu.teamLeaders": "Team leaders",
     "model.menu.subagents": "Subagents",
     "model.menu.default": "Default",
     "model.menu.loading": "Loading models…",
@@ -608,10 +602,6 @@ export const localeDictionary: LocaleDictionary = {
     "toolview.cause.failed": "出了点问题",
     "activation.presence-hint":
       "调度器会在工作中随时汇报进度；结果完成后会直接送达本聊天。",
-    "roster.steer.button": "中途指示",
-    "roster.steer.hint": "已为 {worker} 填入输入框——请检查后发送。",
-    "roster.steer.copy-fallback":
-      "此处无法访问输入框——请在本聊天中输入 /dispatcher-steer {worker} 加上你的指示。",
     
     
     
@@ -768,7 +758,7 @@ export const localeDictionary: LocaleDictionary = {
     
     "model.menu.button": "选择模型",
     "model.menu.title": "模型",
-    "model.menu.dispatchers": "调度器",
+    "model.menu.teamLeaders": "团队负责人",
     "model.menu.subagents": "子代理",
     "model.menu.default": "默认",
     "model.menu.loading": "正在加载模型…",

@@ -56,11 +56,6 @@
 
 
 
-
-
-
-
-
 import type {
   ClientConversationLike,
   ClientRemoteLike,
@@ -68,20 +63,6 @@ import type {
   ScopedAgentContextLike,
   ScopedConversationLike,
 } from "./context.js";
-
-
-export const DISPATCHER_STEER_LINE = "/dispatcher-steer";
-
-
-
-
-
-
-
-
-export function steerCommandPrefill(workerId: string): string {
-  return `${DISPATCHER_STEER_LINE} ${workerId} `;
-}
 
 
 export type CommandSendResult =
@@ -264,70 +245,4 @@ export function bindCommandTransport(sources: TransportSources): CommandTranspor
       return { kind: "sent" };
     },
   };
-}
-
-
-export type SteerPrefillOutcome =
-  | { readonly kind: "prefilled" }
-  | { readonly kind: "unavailable" };
-
-
-export const ROSTER_STEER_BUTTON_KEY = "roster.steer.button";
-
-
-export const ROSTER_STEER_HINT_KEY = "roster.steer.hint";
-
-
-export const ROSTER_STEER_COPY_FALLBACK_KEY = "roster.steer.copy-fallback";
-
-
-
-
-
-
-
-
-
-
-
-export interface SteerPrefillSources {
-  sessions(): ClientSessionsLike | undefined;
-  conversation(): ClientConversationLike | undefined;
-  
-  currentSessionId?(): string | undefined;
-}
-
-
-
-
-
-
-
-
-
-
-export function tryPrefillSteer(
-  sources: SteerPrefillSources,
-  workerId: string,
-): SteerPrefillOutcome {
-  const sessions = sources.sessions();
-  const conversation = sources.conversation();
-  if (sessions === undefined || conversation === undefined) {
-    return { kind: "unavailable" };
-  }
-  const sessionId = sources.currentSessionId?.();
-  if (typeof sessionId !== "string" || sessionId.length === 0) {
-    return { kind: "unavailable" };
-  }
-  try {
-    
-    
-    
-    const actx = sessions.scope(sessionId);
-    if (actx == null) return { kind: "unavailable" };
-    conversation.input.for(actx).setDraft(steerCommandPrefill(workerId));
-    return { kind: "prefilled" };
-  } catch {
-    return { kind: "unavailable" };
-  }
 }

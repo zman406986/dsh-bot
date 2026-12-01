@@ -64,6 +64,7 @@
 
 
 
+
 import { createElement } from "react";
 import type { JSX } from "react";
 import type {
@@ -78,8 +79,6 @@ import {
 } from "./overlay.js";
 import {
   bindCommandTransport,
-  tryPrefillSteer,
-  type SteerPrefillOutcome,
 } from "./actions.js";
 import { createRosterStore, type RosterStore } from "./roster-store.js";
 import { createToolviewComponent } from "./toolview-panel.js";
@@ -665,27 +664,9 @@ export function mountShellPage(
     },
   );
 
-  
-  
-  
-  
-  const currentSessionId = (): string | undefined => {
-    const selection = store.getBox().state.selection;
-    return selection.kind === "session" ? selection.sessionId : undefined;
-  };
-  const onRowSteer = (workerId: string): SteerPrefillOutcome =>
-    tryPrefillSteer(
-      {
-        sessions: sessionsOf,
-        conversation: conversationServiceOf,
-        currentSessionId,
-      },
-      workerId,
-    );
   const seatPanel = createRosterPanel(
     ctx.locale.bind(LOCALE_NAMESPACE),
     seat,
-    onRowSteer,
   );
 
   

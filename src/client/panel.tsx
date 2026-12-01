@@ -35,7 +35,7 @@
 
 
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import type { JSX } from "react";
 import {
   FACT_SEPARATOR,
@@ -48,13 +48,6 @@ import {
   type RosterSectionView,
   type RosterStore,
 } from "./roster-store.js";
-import {
-  ROSTER_STEER_BUTTON_KEY,
-  ROSTER_STEER_COPY_FALLBACK_KEY,
-  ROSTER_STEER_HINT_KEY,
-  type SteerPrefillOutcome,
-} from "./actions.js";
-
 
 export type { TranslateFn } from "./overlay.js";
 import type { TranslateFn } from "./overlay.js";
@@ -98,10 +91,6 @@ export const ROSTER_PANEL_CSS = `
 .multitask-dispatcher-roster-panel__row-activity{opacity:.55}
 .multitask-dispatcher-roster-panel__row-marker{align-self:flex-start;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 6px;border-radius:8px;border:1px solid currentColor}
 .multitask-dispatcher-roster-panel__row-marker--landed{color:var(--dsw-alias-state-success-primary)}
-.multitask-dispatcher-roster-panel__row-steer{display:flex;align-items:center;gap:6px;margin-top:2px;flex-wrap:wrap}
-.multitask-dispatcher-roster-panel__steer{align-self:flex-start;padding:1px 8px;border-radius:6px;border:1px solid var(--dsw-alias-border-l3);background:transparent;color:inherit;opacity:.75;cursor:pointer;font:inherit;font-size:11px}
-.multitask-dispatcher-roster-panel__steer:hover{opacity:1;border-color:var(--dsw-alias-label-tertiary)}
-.multitask-dispatcher-roster-panel__steer-hint{opacity:.6;font-size:11px;min-width:0}
 .multitask-dispatcher-roster-panel__finished-count{opacity:.5;font-size:11px}
 .multitask-dispatcher-roster-panel__finished-count > summary{opacity:1;cursor:default}
 `;
@@ -130,21 +119,11 @@ function factsLine(t: TranslateFn, row: RosterRowView): string {
 
 
 
-
-
-
-
-
-
-
-
 function RosterRow(props: {
   t: TranslateFn;
   row: RosterRowView;
-  onSteer?: ((workerId: string) => SteerPrefillOutcome) | undefined;
 }): JSX.Element {
-  const { t, row, onSteer } = props;
-  const [steerCopyKey, setSteerCopyKey] = useState<string | null>(null);
+  const { t, row } = props;
   return (
     <li
       className={`${PANEL_CLASS}__row`}
@@ -181,30 +160,6 @@ function RosterRow(props: {
         <span className={`${PANEL_CLASS}__row-activity`}>
           {factsLine(t, row)}
         </span>
-        {onSteer !== undefined && row.finished === false ? (
-          <span className={`${PANEL_CLASS}__row-steer`}>
-            <button
-              type="button"
-              className={`${PANEL_CLASS}__steer`}
-              data-worker={row.workerId}
-              onClick={() => {
-                const outcome = onSteer(row.workerId);
-                setSteerCopyKey(
-                  outcome.kind === "prefilled"
-                    ? ROSTER_STEER_HINT_KEY
-                    : ROSTER_STEER_COPY_FALLBACK_KEY,
-                );
-              }}
-            >
-              {t(ROSTER_STEER_BUTTON_KEY)}
-            </button>
-            {steerCopyKey !== null ? (
-              <span className={`${PANEL_CLASS}__steer-hint`}>
-                {formatTemplate(t(steerCopyKey), { worker: row.workerId })}
-              </span>
-            ) : null}
-          </span>
-        ) : null}
       </span>
     </li>
   );
@@ -218,7 +173,6 @@ function RosterRow(props: {
 function rosterSection(
   t: TranslateFn,
   section: RosterSectionView,
-  onSteer?: (workerId: string) => SteerPrefillOutcome,
 ): JSX.Element | null {
   const visible = section.rows.filter((row) => !row.collapsed);
   const collapsed = section.rows.filter((row) => row.collapsed);
@@ -227,7 +181,7 @@ function rosterSection(
     rows.length === 0 ? null : (
       <ul className={`${PANEL_CLASS}__list`}>
         {rows.map((row) => (
-          <RosterRow key={row.workerId} t={t} row={row} onSteer={onSteer} />
+          <RosterRow key={row.workerId} t={t} row={row} />
         ))}
       </ul>
     );
@@ -256,14 +210,9 @@ function rosterSection(
 
 
 
-
-
-
-
 export function createRosterPanel(
   t: TranslateFn,
   store: RosterStore,
-  onSteer?: (workerId: string) => SteerPrefillOutcome,
 ): () => JSX.Element {
   return () => {
     const box = useSyncExternalStore(store.subscribe, store.getBox);
@@ -291,7 +240,7 @@ export function createRosterPanel(
           <div className={`${PANEL_CLASS}__empty`}>{t("roster.empty")}</div>
         ) : (
           <div className={`${PANEL_CLASS}__sections`}>
-            {view.sections.map((section) => rosterSection(t, section, onSteer))}
+            {view.sections.map((section) => rosterSection(t, section))}
           </div>
         )}
       </div>

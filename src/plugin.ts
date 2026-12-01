@@ -38,9 +38,11 @@ import type {
 import type { ModelOptionPurpose, ModelRoute } from "./core/types.js";
 import {
   buildModelMenuState,
+  modelMenuWriteRefusal,
   parseModelMenuPatch,
   routeSelectableError,
   type ModelMenuCatalog,
+  type ModelMenuRole,
   type ModelMenuState,
 } from "./core/model-menu.js";
 import {
@@ -62,7 +64,6 @@ import {
   type ModelMenuHostContextLike,
   readSettingsPolicy,
   registerDispatcherStartCommand,
-  registerDispatcherSteerCommand,
   registerDispatcherTools,
   registerSessionKindProjection,
   registerMicrocompact,
@@ -2977,23 +2978,6 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
   
-  ctx.effect(function* () {
-    yield registerDispatcherSteerCommand({
-      ctx,
-      activeSessionIds: () => lifecycle.dispatcherSessionIds(),
-      steer: (workerId, message) => multitask.steerWorker(workerId, message),
-      
-      
-      language: () => language,
-    });
-  }, "multitask-dispatcher: dispatcher-steer command");
-
-  
-  
-  
-  
-  
-  
 
   
   
@@ -3054,6 +3038,16 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
         unavailable: false,
       };
     };
+    
+    
+    
+    
+    const menuRoleOf = (sessionId: string): ModelMenuRole =>
+      dispatcherClassBySession.get(sessionId) === "spawned" ||
+      host.isDurablyMarkedDispatcher(sessionId) ||
+      lifecycle.dispatcherOrigin(sessionId) === "spawned"
+        ? "team-leader"
+        : "dispatcher";
     const menuState = async (
       sessionId: string,
       overrides: SummonModelDefaults,
@@ -3068,6 +3062,7 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       return buildModelMenuState({
         sessionId,
         eligible: lifecycle.isDispatcherSession(sessionId),
+        role: menuRoleOf(sessionId),
         mode: modelChoice.mode(),
         subsetRoutes: modelChoice.routes(),
         catalog: await menuCatalog(),
@@ -3112,6 +3107,13 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
         }
         const current = await readOverrides(sessionId);
         const before = await menuState(sessionId, current);
+        
+        
+        
+        const refusal = modelMenuWriteRefusal(before.role, parsed.patch);
+        if (refusal !== undefined) {
+          return modelMenuError(refusal.status, refusal.message);
+        }
         for (const cls of SUMMON_MODEL_CLASSES) {
           const route = parsed.patch[cls];
           if (route === undefined || route === null) continue;

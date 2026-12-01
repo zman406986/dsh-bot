@@ -104,6 +104,11 @@
 
 
 
+
+
+
+
+
 import type { JSX } from "react";
 import { LOCALE_NAMESPACE, type TranslateFn } from "./overlay.js";
 
@@ -277,15 +282,15 @@ function PortraitShapes(props: {
           <rect
             x=".8"
             y="8.4"
-            width="1.1"
+            width="2.1"
             height="2.4"
             rx=".55"
             fill="currentColor"
           />
           <rect
-            x="14.1"
+            x="13.1"
             y="8.4"
-            width="1.1"
+            width="2.1"
             height="2.4"
             rx=".55"
             fill="currentColor"
@@ -294,9 +299,9 @@ function PortraitShapes(props: {
       ) : null}
       {}
       <rect
-        x={rounded ? 1.9 : 1.6}
+        x={rounded ? 2.9 : 2.6}
         y={PORTRAIT_HEAD_TOP}
-        width={rounded ? 12.2 : 12.8}
+        width={rounded ? 10.2 : 10.8}
         height={PORTRAIT_HEAD_HEIGHT}
         rx={rounded ? 2.6 : 1.5}
         fill="currentColor"
@@ -450,6 +455,13 @@ export function DispatcherComposerIcon(props: {
   readonly size?: number;
 }): JSX.Element {
   return <ComposerPortrait size={props.size} bars={1} shell="rounded" />;
+}
+
+
+export function TeamLeaderComposerIcon(props: {
+  readonly size?: number;
+}): JSX.Element {
+  return <ComposerPortrait size={props.size} bars={2} shell="square" />;
 }
 
 

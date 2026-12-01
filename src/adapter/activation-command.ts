@@ -65,7 +65,6 @@ export const ACTIVATION_PRESENCE_HINT =
 
 export const DISPATCHER_START_SUCCESS =
   "Dispatcher active in this chat. Workers spawned here report back here; " +
-  "use /dispatcher-steer to nudge a running worker. " +
   ACTIVATION_PRESENCE_HINT;
 
 
@@ -94,7 +93,7 @@ export const ACTIVATION_NOTICE_SUMMARY = "Dispatcher active in this chat.";
 
 
 export const ACTIVATION_COMMAND_CARD_TEXT =
-  "Dispatcher active. Results arrive here; /dispatcher-steer to nudge.";
+  "Dispatcher active. Results arrive here.";
 
 
 
