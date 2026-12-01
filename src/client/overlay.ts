@@ -460,6 +460,20 @@ export const localeDictionary: LocaleDictionary = {
     "indicator.dispatcher": "Dispatcher",
     "indicator.team-leader": "Summoned dispatcher",
     "indicator.worker": "Worker",
+    
+    
+    
+    "model.menu.button": "Choose models",
+    "model.menu.title": "Models",
+    "model.menu.dispatchers": "Dispatchers",
+    "model.menu.subagents": "Subagents",
+    "model.menu.default": "Default",
+    "model.menu.loading": "Loading models…",
+    "model.menu.empty": "No model routes to choose.",
+    "model.menu.error": "Couldn't change the model — try again.",
+    "model.menu.saved": "Saved",
+    "model.menu.stale": "No longer offered",
+    "model.menu.disabled": "Model changes are off for this session.",
   },
   zh: {
     "roster.title": "工作者",
@@ -751,6 +765,18 @@ export const localeDictionary: LocaleDictionary = {
     "indicator.dispatcher": "调度器",
     "indicator.team-leader": "被召唤的调度器",
     "indicator.worker": "工作者",
+    
+    "model.menu.button": "选择模型",
+    "model.menu.title": "模型",
+    "model.menu.dispatchers": "调度器",
+    "model.menu.subagents": "子代理",
+    "model.menu.default": "默认",
+    "model.menu.loading": "正在加载模型…",
+    "model.menu.empty": "没有可选的模型路由。",
+    "model.menu.error": "无法更改模型——请重试。",
+    "model.menu.saved": "已保存",
+    "model.menu.stale": "已不再提供",
+    "model.menu.disabled": "此会话已关闭模型更改。",
   },
 };
 

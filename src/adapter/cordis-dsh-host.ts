@@ -7,6 +7,13 @@ import type {
 import type { AgentMessageWakeOrigin } from "../core/peer-types.js";
 import { randomUUID } from "node:crypto";
 import { clampActivity, clampRecentResultExcerpt } from "../core/report-clamp.js";
+import { readScopedToolList } from "../core/tools.js";
+import {
+  inheritSummonModelDefaults,
+  isEmptySummonModelDefaults,
+  normalizeSummonModelDefaults,
+  type SummonModelDefaults,
+} from "../core/session-model-defaults.js";
 import {
   isTerminalStatus,
   type SettledEvent,
@@ -335,11 +342,15 @@ export interface JobSnapshotLike {
 
 
 
+
 export interface ToolsLike {
   
   get?(name: string, scope?: unknown): any;
   executable?(name: string, scope?: unknown): any;
-  schemas(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
+  
+  getAll?(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
+  
+  schemas?(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
   
   register?(definition: unknown): () => void;
 }
@@ -536,6 +547,15 @@ export interface AdapterContext {
 export interface CordisDshHostOptions {
   
   markers?: DurabilityPort;
+  
+
+
+
+
+
+
+
+  isSummonRouteAllowed?: (route: ModelRoute) => boolean;
   
   workerAgentDef?: WorkerAgentDef;
   
@@ -754,6 +774,20 @@ export interface CordisDshHost extends DshHost {
 
 
   currentRouteFor(sessionId: string): ModelRoute | undefined;
+  
+
+
+
+
+
+  sessionRouteFor(sessionId: string): ModelRoute | undefined;
+  
+
+
+
+
+
+  summonRouteDefaults(sessionId: string): Promise<SummonModelDefaults>;
   
   workerModelDefaultFor(agent: AgentLike): Promise<ModelRoute | undefined>;
   
@@ -1210,7 +1244,6 @@ export function normalizeWorkerReport(
 
 
 
-
 export function listGlobalToolNames(
   ctx: AdapterContext,
   scope: unknown,
@@ -1218,8 +1251,8 @@ export function listGlobalToolNames(
   const tools = ctx.tools;
   if (tools === undefined) return new Set();
   try {
-    const schemas = tools.schemas(scope);
-    return new Set(schemas.map((schema) => schema.name));
+    const listed = readScopedToolList(tools, scope);
+    return new Set((listed ?? []).map((schema) => schema.name));
   } catch {
     return new Set();
   }
@@ -1895,6 +1928,7 @@ export function createCordisDshHost(
     if (resolution.kind === "rejected") throw new Error(resolution.message);
   };
   const markers = options?.markers;
+  const isSummonRouteAllowed = options?.isSummonRouteAllowed;
   const composeWakeText = options?.composeWakeText;
   const workerLocalTools = options?.workerLocalTools;
   const onDispatcherSpawned = options?.onDispatcherSpawned;
@@ -3197,6 +3231,51 @@ export function createCordisDshHost(
 
 
 
+  async function readSummonOverrides(
+    sessionId: string,
+  ): Promise<SummonModelDefaults> {
+    const read = markers?.readSessionModelDefaults;
+    if (typeof read !== "function") return Object.freeze({});
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const stalled = new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), bookkeepingTimeoutMs);
+      });
+      const stored = await Promise.race([
+        Promise.resolve(read.call(markers, sessionId)),
+        stalled,
+      ]);
+      return normalizeSummonModelDefaults(stored);
+    } catch {
+      return Object.freeze({});
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  
+
+
+
+
+
+  function allowedSummonRoute(route: ModelRoute | undefined): ModelRoute | undefined {
+    const usable = usableRoute(route);
+    if (usable === undefined) return undefined;
+    if (typeof isSummonRouteAllowed !== "function") return usable;
+    try {
+      return isSummonRouteAllowed(usable) === true ? usable : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  
+
+
+
+
+
 
 
   function boundedBookkeeping(
@@ -4123,6 +4202,53 @@ export function createCordisDshHost(
       return { provider: route.provider, model: route.model };
     },
 
+    sessionRouteFor(sessionId: string): ModelRoute | undefined {
+      const agent = liveAgentOf(sessionId);
+      if (agent === undefined) return undefined;
+      const route = liveSummonerRoute(agent);
+      if (route.provider === undefined || route.model === undefined) {
+        return undefined;
+      }
+      return { provider: route.provider, model: route.model };
+    },
+
+    async summonRouteDefaults(sessionId: string): Promise<SummonModelDefaults> {
+      const own = ((): ModelRoute | undefined => {
+        const agent = liveAgentOf(sessionId);
+        if (agent === undefined) return undefined;
+        const route = liveSummonerRoute(agent);
+        if (route.provider === undefined || route.model === undefined) {
+          return undefined;
+        }
+        return { provider: route.provider, model: route.model };
+      })();
+      
+      
+      
+      let worker = usableRoute(workerModelDefaults.get(sessionId));
+      if (worker === undefined && markers?.readDispatcherMark !== undefined) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const mark = await Promise.race([
+            Promise.resolve(markers.readDispatcherMark(sessionId)),
+            new Promise<undefined>((resolve) => {
+              timer = setTimeout(() => resolve(undefined), bookkeepingTimeoutMs);
+            }),
+          ]);
+          worker = usableRoute(mark?.workerModel);
+        } catch {
+          worker = undefined;
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
+        }
+      }
+      const out: { dispatcher?: ModelRoute; worker?: ModelRoute } = {};
+      if (own !== undefined) out.dispatcher = own;
+      const effectiveWorker = worker ?? own;
+      if (effectiveWorker !== undefined) out.worker = effectiveWorker;
+      return Object.freeze(out);
+    },
+
     async workerModelDefaultFor(agent: AgentLike): Promise<ModelRoute | undefined> {
       const sessionId = String(agent.session.id);
       const assertLive = (): void => {
@@ -4622,6 +4748,13 @@ export function createCordisDshHost(
       
       
       const explicitWorker = usableRoute(opts.model);
+      
+      
+      
+      
+      const overrideWorker = allowedSummonRoute(
+        (await readSummonOverrides(opts.parentSessionId)).worker,
+      );
       const storedDefault = usableRoute(
         workerModelDefaults.get(opts.parentSessionId),
       );
@@ -4630,10 +4763,13 @@ export function createCordisDshHost(
       
       
       
+      
       const workerRoute = resolveSpawnRoute(
         "worker",
         explicitWorker,
-        storedDefault === undefined ? [] : [storedDefault],
+        [overrideWorker, storedDefault].filter(
+          (route): route is ModelRoute => route !== undefined,
+        ),
       );
       const request: ActivationSpecLike["request"] = {
         prompt: textBlocks(prompt),
@@ -4952,12 +5088,21 @@ export function createCordisDshHost(
       
       
       
+      
+      
+      const parentOverrides = await readSummonOverrides(opts.parentSessionId);
+      const overrideLeader = allowedSummonRoute(parentOverrides.dispatcher);
       const explicitLeader = usableRoute(opts.model);
       
       
       
       
-      const leaderRoute = resolveSpawnRoute("leader", explicitLeader);
+      
+      const leaderRoute = resolveSpawnRoute(
+        "leader",
+        explicitLeader,
+        overrideLeader === undefined ? [] : [overrideLeader],
+      );
       
       
       
@@ -5225,6 +5370,13 @@ export function createCordisDshHost(
         
         
         
+        
+        
+        
+        
+        const inheritedDefaults = inheritSummonModelDefaults(parentOverrides);
+        const effectiveWorkerDefault =
+          allowedSummonRoute(parentOverrides.worker) ?? usableRoute(opts.workerModel);
         await boundedBookkeeping(
           writeDispatcherMark(
             dispatcherId,
@@ -5232,10 +5384,39 @@ export function createCordisDshHost(
             childGeneration,
             
             
-            opts.workerModel,
+            effectiveWorkerDefault,
           ),
           `dispatcher mark for ${dispatcherId}`,
         );
+        
+        
+        
+        
+        
+        
+        
+        if (!isEmptySummonModelDefaults(inheritedDefaults)) {
+          await boundedBookkeeping(
+            Promise.resolve()
+              .then(() =>
+                markers?.writeSessionModelDefaults?.(
+                  dispatcherId,
+                  inheritedDefaults,
+                ),
+              )
+              .catch((error: unknown) => {
+                try {
+                  console.warn(
+                    `[multitask-dispatcher] summon-model defaults for ${dispatcherId} were not stored:`,
+                    error,
+                  );
+                } catch {
+                  
+                }
+              }),
+            `summon-model defaults for ${dispatcherId}`,
+          );
+        }
         
         
         

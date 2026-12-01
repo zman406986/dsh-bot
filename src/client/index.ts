@@ -60,6 +60,10 @@
 
 
 
+
+
+
+
 import { createElement } from "react";
 import type { JSX } from "react";
 import type {
@@ -132,6 +136,10 @@ import {
   createDispatcherClassGlyph,
   dispatcherGlyphRegistration,
 } from "./session-kind.js";
+import {
+  createComposerModelMenu,
+  composerModelMenuRegistration,
+} from "./model-menu.js";
 
 
 
@@ -329,6 +337,24 @@ export function applyClientModule(
       return ctx.slots.register(
         dispatcherGlyphRegistration(),
         createDispatcherClassGlyph(t),
+      );
+    },
+  );
+
+  
+  
+  
+  
+  
+  
+  
+  ctx.slots.inject(
+    composerModelMenuRegistration().name,
+    () => {
+      const t = ctx.locale.bind(LOCALE_NAMESPACE);
+      return ctx.slots.register(
+        composerModelMenuRegistration(),
+        createComposerModelMenu(t),
       );
     },
   );

@@ -37,6 +37,19 @@ import type {
 } from "./core/policy/prompts.js";
 import type { ModelOptionPurpose, ModelRoute } from "./core/types.js";
 import {
+  buildModelMenuState,
+  parseModelMenuPatch,
+  routeSelectableError,
+  type ModelMenuCatalog,
+  type ModelMenuState,
+} from "./core/model-menu.js";
+import {
+  mergeSummonModelDefaults,
+  normalizeSummonModelDefaults,
+  SUMMON_MODEL_CLASSES,
+  type SummonModelDefaults,
+} from "./core/session-model-defaults.js";
+import {
   assembleRestartNotice,
   bindDispatcherLifecycle,
   createCordisDshHost,
@@ -44,10 +57,13 @@ import {
   deriveModelCatalog,
   readInboxJobDiskState,
   readLlmCatalog,
+  installModelMenuRoute,
+  modelMenuError,
+  type ModelMenuHostContextLike,
+  readSettingsPolicy,
   registerDispatcherStartCommand,
   registerDispatcherSteerCommand,
   registerDispatcherTools,
-  registerModelChoiceCommand,
   registerSessionKindProjection,
   registerMicrocompact,
   resolveInboxJobText,
@@ -56,6 +72,7 @@ import {
   sessionKindOf,
   dispatcherClassOf,
   startInboxWatcher,
+  subagentRuntimeReadsPolicyLive,
   writeInboxCancelled,
   writeInboxFailed,
   writeInboxReply,
@@ -118,6 +135,7 @@ import {
 import { clampActivity, emptyReportPlaceholder } from "./core/report-clamp.js";
 import {
   PEER_DIRECT_CONVERSATION_ID,
+  readScopedToolList,
   withholdHostSpawnTools,
 } from "./core/tools.js";
 import type {
@@ -1558,6 +1576,23 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     markers,
     
     
+    
+    
+    
+    isSummonRouteAllowed: (route) => {
+      const mode = modelChoice.mode();
+      if (mode === "locked") return false;
+      if (mode === "all") return true;
+      return modelChoice
+        .routes()
+        .some(
+          (candidate) =>
+            candidate.provider === route.provider &&
+            candidate.model === route.model,
+        );
+    },
+    
+    
     workerAgentDef,
     language,
     
@@ -2050,7 +2085,9 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       const registrationSurface: ToolsLike & {
         register(definition: unknown): () => void;
       } = {
-        schemas: (scope?: unknown) => scopedSurface.schemas(scope),
+        
+        
+        getAll: (scope?: unknown) => readScopedToolList(scopedSurface, scope) ?? [],
         register: (definition: unknown): (() => void) => {
           const dispose = registerTool.call(scopedSurface, definition);
           disposers.push(dispose);
@@ -2066,19 +2103,40 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       const getStockTool = scopedSurface.get;
       const executableStockTool = scopedSurface.executable;
-      if (agent !== undefined && getStockTool !== undefined && executableStockTool !== undefined) {
+      
+      
+      
+      
+      
+      
+      
+      const rootRegistry = typeof scopedSurface.getAll === "function";
+      if (
+        agent !== undefined &&
+        getStockTool !== undefined &&
+        (executableStockTool !== undefined || rootRegistry)
+      ) {
         disposers.push(registerStockWorkerModelDefaultBridge({
           agent,
           tools: {
             get: (name, scope) => getStockTool.call(scopedSurface, name, scope) as StockWorkerToolDefinition | undefined,
-            executable: (name, scope) => executableStockTool.call(scopedSurface, name, scope) as StockWorkerToolDefinition | undefined,
+            ...(executableStockTool === undefined
+              ? {}
+              : {
+                  executable: (name: string, scope: object) =>
+                    executableStockTool.call(scopedSurface, name, scope) as StockWorkerToolDefinition | undefined,
+                }),
             register: (definition) => registerTool.call(scopedSurface, definition),
           },
           inherited: () => {
             const parentScope = scopeParentOf(agent);
             return {
               definition: getStockTool.call(scopedSurface, "subagent", parentScope) as StockWorkerToolDefinition | undefined,
-              executable: executableStockTool.call(scopedSurface, "subagent", parentScope) as StockWorkerToolDefinition | undefined,
+              ...(executableStockTool === undefined
+                ? {}
+                : {
+                    executable: executableStockTool.call(scopedSurface, "subagent", parentScope) as StockWorkerToolDefinition | undefined,
+                  }),
             };
           },
           onToolsChange: (listener) => ctx.on("tools/change", listener),
@@ -2936,17 +2994,12 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
   
-  
-  ctx.effect(function* () {
-    yield registerModelChoiceCommand({
-      ctx,
-      deps: modelChoiceActionDeps,
-      
-      
-      inheritedRoute: (sessionId) => host.currentRouteFor(sessionId),
-    });
-  }, "multitask-dispatcher: model-choice command");
 
+  
+  
+  
+  
+  
   
   
   
@@ -2962,12 +3015,127 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       reconcile: modelChoiceReconcileDeps,
       sync: modelChoiceActionDeps,
       healSettings: healModelChoiceSettingsAtBoot,
+      runtimePolicyReadsLive: () => subagentRuntimeReadsPolicyLive(ctx),
       logWarning,
     });
     
     
     yield ctx.on("settings/document-updated", onSettingsDocumentUpdated);
   }, "multitask-dispatcher: model-choice sync");
+
+  
+  
+  
+  
+  
+  ctx.effect(function* () {
+    const readOverrides = async (
+      sessionId: string,
+    ): Promise<SummonModelDefaults> => {
+      try {
+        return normalizeSummonModelDefaults(
+          await markers.readSessionModelDefaults?.(sessionId),
+        );
+      } catch {
+        return normalizeSummonModelDefaults(undefined);
+      }
+    };
+    const menuCatalog = async (): Promise<ModelMenuCatalog> => {
+      const listing = await listModelChoiceRoutes();
+      if (listing.kind === "unavailable") {
+        return { entries: [], unavailable: true };
+      }
+      return {
+        entries: listing.routes.map((route) => ({
+          provider: route.provider,
+          model: route.model,
+          ...(route.modelName === undefined ? {} : { label: route.modelName }),
+        })),
+        unavailable: false,
+      };
+    };
+    const menuState = async (
+      sessionId: string,
+      overrides: SummonModelDefaults,
+    ): Promise<ModelMenuState> => {
+      const settings = readSettingsPolicy(ctx);
+      const notes: string[] = [];
+      if (settings.present && !settings.enabled) {
+        notes.push(
+          "The profile's subagent-model-selection card is disabled, so the stock subagent tool grants no route there; this menu still governs the dispatcher's own summons.",
+        );
+      }
+      return buildModelMenuState({
+        sessionId,
+        eligible: lifecycle.isDispatcherSession(sessionId),
+        mode: modelChoice.mode(),
+        subsetRoutes: modelChoice.routes(),
+        catalog: await menuCatalog(),
+        defaults: await host.summonRouteDefaults(sessionId),
+        overrides,
+        live: subagentRuntimeReadsPolicyLive(ctx),
+        ...(notes.length === 0 ? {} : { notes }),
+      });
+    };
+    const knownSession = (sessionId: string): boolean =>
+      lifecycle.isDispatcherSession(sessionId) ||
+      host.dispatcherMarkAnswer(sessionId) !== "unknown" ||
+      host.dispatcherCwdOf(sessionId) !== undefined ||
+      host.sessionRouteFor(sessionId) !== undefined;
+    
+    
+    
+    yield installModelMenuRoute(ctx as unknown as ModelMenuHostContextLike, {
+      async get(sessionId) {
+        if (!knownSession(sessionId)) {
+          return modelMenuError(404, "unknown session");
+        }
+        return {
+          status: 200,
+          body: await menuState(sessionId, await readOverrides(sessionId)),
+        };
+      },
+      async post(raw) {
+        const parsed = parseModelMenuPatch(raw);
+        if (!parsed.ok) return modelMenuError(400, parsed.error);
+        const sessionId = parsed.sessionId;
+        if (!knownSession(sessionId)) {
+          return modelMenuError(404, "unknown session");
+        }
+        
+        
+        if (!lifecycle.isDispatcherSession(sessionId)) {
+          return modelMenuError(
+            403,
+            "session is not an eligible live dispatcher session",
+          );
+        }
+        const current = await readOverrides(sessionId);
+        const before = await menuState(sessionId, current);
+        for (const cls of SUMMON_MODEL_CLASSES) {
+          const route = parsed.patch[cls];
+          if (route === undefined || route === null) continue;
+          const problem = routeSelectableError(route, before.policy.allowed);
+          if (problem !== undefined) return modelMenuError(400, problem);
+        }
+        const next = mergeSummonModelDefaults(current, parsed.patch);
+        if (typeof markers.writeSessionModelDefaults !== "function") {
+          return modelMenuError(503, "no durable store is available for the selection");
+        }
+        try {
+          await markers.writeSessionModelDefaults(sessionId, next);
+        } catch (error) {
+          logWarning(
+            `session model defaults were not stored for ${sessionId}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+          return modelMenuError(503, "could not persist the selection");
+        }
+        return { status: 200, body: await menuState(sessionId, next) };
+      },
+    });
+  }, "multitask-dispatcher: model menu route");
 
   
   
@@ -3106,6 +3274,15 @@ export interface ModelChoiceSyncOptions {
 
 
   readonly healSettings?: () => Promise<void>;
+  
+
+
+
+
+
+
+
+  readonly runtimePolicyReadsLive?: () => boolean;
   readonly logWarning: (message: string, error?: unknown) => void;
 }
 
@@ -3269,9 +3446,27 @@ export function createModelChoiceSettingsWriteGate(
 
 
 export function installModelChoiceSync(options: ModelChoiceSyncOptions): () => void {
-  const { on, whenReady, reconcile, sync, healSettings, logWarning } = options;
+  const {
+    on,
+    whenReady,
+    reconcile,
+    sync,
+    healSettings,
+    runtimePolicyReadsLive,
+    logWarning,
+  } = options;
   let stopped = false;
   const disposers: Array<() => void> = [];
+  
+  
+  let policyReadsLive = false;
+  try {
+    policyReadsLive = runtimePolicyReadsLive?.() === true;
+  } catch (error) {
+    logWarning("model-choice live-policy probe failed", error);
+    policyReadsLive = false;
+  }
+
 
   const reconcileBeforeSession = async (payload: unknown): Promise<void> => {
     try {
@@ -3311,7 +3506,13 @@ export function installModelChoiceSync(options: ModelChoiceSyncOptions): () => v
   };
 
   try {
-    disposers.push(on("agent/created", reconcileBeforeSession, { prepend: true }));
+    
+    
+    
+    
+    if (!policyReadsLive) {
+      disposers.push(on("agent/created", reconcileBeforeSession, { prepend: true }));
+    }
     disposers.push(on("llm/models-updated", syncAfterCatalogChange));
     disposers.push(on("llm/adapters-updated", syncAfterCatalogChange));
     
@@ -3368,6 +3569,9 @@ export function installModelChoiceSync(options: ModelChoiceSyncOptions): () => v
 interface ScopedToolGuardSurface {
   get?(name: string, scope?: unknown): unknown;
   executable?(name: string, scope?: unknown): unknown;
+  
+  getAll?(scope?: unknown): ReadonlyArray<{ readonly name?: unknown }>;
+  
   schemas?(scope?: unknown): ReadonlyArray<{ readonly name?: unknown }>;
   restrict?(filter: {
     readonly deny?: readonly string[];
@@ -3379,6 +3583,16 @@ interface ScopedToolGuardSurface {
       readonly agent?: unknown;
     }) => string | undefined,
   ): (() => void) | undefined;
+}
+
+
+function readGuardSurfaceNames(
+  surface: ScopedToolGuardSurface,
+  scope: unknown,
+): ReadonlyArray<{ readonly name?: unknown }> | undefined {
+  if (typeof surface.getAll === "function") return surface.getAll(scope);
+  if (typeof surface.schemas === "function") return surface.schemas(scope);
+  return undefined;
 }
 
 
@@ -3410,11 +3624,10 @@ function registerStockSubagentRestriction(
   if (typeof surface.restrict !== "function") {
     let ungated = false;
     try {
+      const listed = readGuardSurfaceNames(surface, options.agent);
       ungated =
-        typeof surface.schemas === "function" &&
-        surface.schemas(options.agent).some(
-          (schema) => schema?.name === "subagent",
-        );
+        listed !== undefined &&
+        listed.some((schema) => schema?.name === "subagent");
     } catch {
       ungated = false;
     }
@@ -3425,7 +3638,6 @@ function registerStockSubagentRestriction(
     }
     return null;
   }
-  if (typeof surface.schemas !== "function") return null;
   let unlocked = false;
   try {
     unlocked = options.isModelUnlocked();
@@ -3436,9 +3648,10 @@ function registerStockSubagentRestriction(
   if (unlocked) return null;
   let visible = false;
   try {
-    visible = surface
-      .schemas(options.agent)
-      .some((schema) => schema?.name === "subagent");
+    const listed = readGuardSurfaceNames(surface, options.agent);
+    visible =
+      listed !== undefined &&
+      listed.some((schema) => schema?.name === "subagent");
   } catch {
     
     return null;

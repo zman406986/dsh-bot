@@ -66,7 +66,7 @@ The offline suite is the default lane. A second harness, `npm run e2e`, drives a
 Two more commands:
 
 - `/dispatcher-steer <worker id> <instruction>` corrects a worker that is still running.
-- `/model-choice [status|list|unlock|lock]` shows or changes the profile-wide model-choice switch (see [Choosing models](#choosing-models)).
+- The browser model menu sets, per dispatcher chat, which model a summon uses (see [Choosing models](#choosing-models)). It is served by the plugin at `/dsh-bot/model-menu` (same-origin JSON).
 
 To stop, close the chat or unload the plugin. There is no stop command.
 
@@ -84,14 +84,12 @@ The dispatcher can call `spawn_dispatcher` to summon another dispatcher.
 
 ### Choosing models
 
-Delegated work inherits the caller's route by default. Naming a different route needs the profile-wide model-choice switch unlocked; it starts **locked**.
+Delegated work inherits the caller's route by default. There are two model controls, and neither is a slash command:
 
-- While locked, an explicit `provider`, `model`, or `reasoning_effort` on a worker spawn, or `model` / `worker_model` on `spawn_dispatcher`, is refused. Omit them to inherit the caller's route — that always works.
-- `/model-choice unlock` with no routes allows every model on the profile's live catalog. It is a mode, not a snapshot: a model added later is allowed without unlocking again.
-- `/model-choice unlock <provider/model ...>` allows exactly the named routes, for example `/model-choice unlock deepseek/deepseek-reasoner qwen/qwen4-max-preview`. An explicitly empty list is an error and changes nothing.
-- While unlocked, an explicit route must be one of the unlocked routes. A running chat keeps the routes it started with; a route unlocked later is usable by a new chat or a newly summoned dispatcher.
-- A stored route can carry a reasoning effort: the stored value is used when the call omits `reasoning_effort`, and a value the call names wins.
-- `/model-choice` with no argument, or `status`, reports the switch; `list` shows the profile's routes and marks the unlocked set and the inherited route; `lock` closes every route.
+- The dispatcher's `model_choice` tool (visible only to a dispatcher, never to a chat) owns the profile-wide allowlist switch: `status`, `list`, `unlock [<provider/model> ...]`, `lock`. While locked, an explicit `provider`, `model`, or `reasoning_effort` on a worker spawn, or `model` / `worker_model` on `spawn_dispatcher`, is refused; omitting them to inherit the caller's route always works. `unlock` with no routes allows every model on the profile's live catalog (a mode, not a snapshot); `unlock <route ...>` allows exactly those routes; an explicitly empty list is an error and changes nothing. `list` marks the unlocked set and the inherited route.
+- The browser model menu (`GET`/`POST /dsh-bot/model-menu`, same-origin JSON) lets the human pin, per dispatcher chat, which route a summon from that chat uses when the dispatcher names none: one row for a summoned team leader, one for a subagent/worker. The choice is durable (it survives a restart), is inherited by a summoned team leader (its workers inherit the worker half), and is cleared by posting `null`. An explicit route on the spawn call still wins; a choice the allowlist no longer permits is ignored.
+
+The allowlist lives in dsh's profile settings row. The installed harness records that row for a session when the session is created, so a chat that was already running keeps the routes it started with; a route unlocked later is usable by a new chat or a newly summoned dispatcher. The menu's selections still apply immediately to this plugin's summons.
 
 ## Configuration
 

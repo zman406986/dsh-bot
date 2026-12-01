@@ -442,9 +442,36 @@ export const HOST_SPAWN_TOOL_CANDIDATES: readonly string[] = [
 
 
 
-export interface DispatcherScopedToolSurface {
+
+
+
+export interface ScopedToolListingSurface {
   
-  schemas(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
+  getAll?(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
+  
+  schemas?(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
+}
+
+
+
+
+
+
+
+export function readScopedToolList(
+  tools: ScopedToolListingSurface,
+  scope?: unknown,
+): ReadonlyArray<{ readonly name: string }> | undefined {
+  if (typeof tools.getAll === "function") return tools.getAll(scope);
+  if (typeof tools.schemas === "function") return tools.schemas(scope);
+  return undefined;
+}
+
+
+
+
+
+export interface DispatcherScopedToolSurface extends ScopedToolListingSurface {
   
 
 
@@ -497,9 +524,18 @@ export function withholdHostSpawnTools(
   scope?: unknown,
 ): (() => void) | null {
   if (typeof surface.restrict !== "function") return null;
+  
+  
+  
+  
+  if (typeof surface.getAll === "function" && typeof surface.schemas !== "function") {
+    return surface.restrict({ deny: DISPATCHER_WITHHELD_HOST_TOOLS });
+  }
   let known: ReadonlySet<string>;
   try {
-    known = new Set(surface.schemas(scope).map((schema) => schema.name));
+    const listed = readScopedToolList(surface, scope);
+    if (listed === undefined) return null;
+    known = new Set(listed.map((schema) => schema.name));
   } catch {
     
     
@@ -1026,7 +1062,7 @@ export function createDispatcherTools(
             'lock, its durability rule and the exact next step. "list" shows ' +
             "every provider/model route on the active profile and marks the " +
             'inherited route. "unlock" derives every route, writes the DSH ' +
-            "profile settings entry for new top-level sessions, waits for the " +
+            "profile settings entry the host reads live at every delegation, waits for the " +
             'write, then unlocks. "lock" relocks; the switch is durable ' +
             "profile-wide state. An unknown action changes nothing.",
         },

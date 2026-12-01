@@ -59,11 +59,19 @@ export interface StockWorkerModelDefaultBridgeOptions {
   readonly tools: {
     get(name: string, scope: object): StockWorkerToolDefinition | undefined;
     
-    executable(name: string, scope: object): StockWorkerToolDefinition | undefined;
+
+
+
+
+
+    executable?(name: string, scope: object): StockWorkerToolDefinition | undefined;
     register(definition: StockWorkerToolDefinition): () => void;
   };
   
-  readonly inherited: () => { definition: StockWorkerToolDefinition | undefined; executable: StockWorkerToolDefinition | undefined };
+  readonly inherited: () => {
+    definition: StockWorkerToolDefinition | undefined;
+    executable?: StockWorkerToolDefinition | undefined;
+  };
   readonly onToolsChange: (listener: () => void) => () => void;
   
   readonly getDefault: (agent: object) => Promise<StockWorkerModelRoute | undefined>;
@@ -209,6 +217,38 @@ export function registerStockWorkerModelDefaultBridge(
 
 
 
+
+
+
+  const readStockTool = (scope: object): StockWorkerToolDefinition | undefined => {
+    try {
+      return tools.get("subagent", scope);
+    } catch {
+      return undefined;
+    }
+  };
+  const executableStockTool = options.tools.executable;
+  const executableOf = (scope: object): StockWorkerToolDefinition | undefined => {
+    if (typeof executableStockTool !== "function") return undefined;
+    try {
+      return executableStockTool.call(options.tools, "subagent", scope);
+    } catch {
+      return undefined;
+    }
+  };
+  
+  const executableAgrees = (
+    own: StockWorkerToolDefinition | undefined,
+    inherited: StockWorkerToolDefinition | undefined,
+  ): boolean =>
+    typeof executableStockTool !== "function" ||
+    (own === inherited && own !== undefined);
+
+  
+
+
+
+
   const unlockedNow = (): boolean => {
     const predicate = options.isModelChoiceUnlocked;
     if (predicate === undefined) return false;
@@ -223,18 +263,28 @@ export function registerStockWorkerModelDefaultBridge(
     if (!active || refreshing) return;
     refreshing = true;
     try {
-      const inherited = options.inherited();
+      const inherited = (() => {
+        try {
+          return options.inherited();
+        } catch {
+          return { definition: undefined };
+        }
+      })();
       if (current !== undefined && inherited.definition === capturedSource &&
-        inherited.executable === capturedSource && tools.get("subagent", agent) === current) return;
+        executableAgrees(inherited.executable, capturedSource) &&
+        readStockTool(agent) === current) return;
       if (disposeCurrent !== undefined) {
         const dispose = disposeCurrent;
         disposeCurrent = undefined;
         current = undefined;
         dispose();
       }
-      const source = tools.get("subagent", agent);
+      const source = readStockTool(agent);
+      const sourceExecutable = executableOf(agent);
       if (source === undefined || source.name !== "subagent" || typeof source.execute !== "function" ||
-        tools.executable("subagent", agent) !== source || inherited.definition !== source || inherited.executable !== source) {
+        !executableAgrees(sourceExecutable, source) ||
+        inherited.definition !== source ||
+        (typeof executableStockTool === "function" && inherited.executable !== source)) {
         return;
       }
 
@@ -248,7 +298,7 @@ export function registerStockWorkerModelDefaultBridge(
             exec === null ||
             typeof exec !== "object" ||
             (exec as { agent?: unknown }).agent !== agent ||
-            tools.get("subagent", agent) !== wrapper
+            readStockTool(agent) !== wrapper
           ) {
             throw new Error("stock subagent definition is no longer active for this dispatcher");
           }
@@ -309,7 +359,7 @@ export function registerStockWorkerModelDefaultBridge(
               throw new Error(MODEL_CHOICE_LOCK_STATE_UNREADABLE_ERROR);
             }
             
-            if (!active || current !== wrapper || tools.get("subagent", agent) !== wrapper) {
+            if (!active || current !== wrapper || readStockTool(agent) !== wrapper) {
               throw new Error("stock subagent definition is no longer active for this dispatcher");
             }
           }

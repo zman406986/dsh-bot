@@ -273,6 +273,57 @@ export async function readSettings(
 
 
 
+
+export function readSettingsPolicy(ctx: AdapterContext): {
+  readonly present: boolean;
+  readonly enabled: boolean;
+  readonly allowedModels: readonly ModelRoute[];
+} {
+  const row = readSubagentModelSelectionDescriptor(ctx);
+  if (row === undefined) {
+    return { present: false, enabled: false, allowedModels: [] };
+  }
+  const value = row.value;
+  if (typeof value !== "object" || value === null) {
+    return { present: false, enabled: false, allowedModels: [] };
+  }
+  const record = value as SubagentModelSelectionRow;
+  const checked = checkNativeAllowedModels(record.allowedModels ?? []);
+  return {
+    present: true,
+    enabled: record.enabled === true,
+    allowedModels: checked.ok ? checked.routes : [],
+  };
+}
+
+
+
+
+
+
+
+
+
+
+
+export function subagentRuntimeReadsPolicyLive(ctx: AdapterContext): boolean {
+  if (typeof ctx.get !== "function") return false;
+  try {
+    const service = ctx.get("subagentModelSelection");
+    if (typeof service !== "object" || service === null) return false;
+    return (
+      typeof (service as { allowedRoutes?: unknown }).allowedRoutes === "function"
+    );
+  } catch {
+    return false;
+  }
+}
+
+
+
+
+
+
 export interface SubagentModelSelectionPayload {
   readonly enabled: boolean;
   readonly allowedModels: readonly ModelRoute[];
@@ -1229,7 +1280,7 @@ export async function restoreSubagentModelSelectionSettings(
           SUBAGENT_MODEL_SELECTION_SETTINGS_NAMESPACE +
           " is invalid (" +
           row.detail +
-          ") and native DSH throws on that row at top-level session creation; it was healed to the neutral payload " +
+          ") and native DSH refuses explicit selection on that row until it is healed; it was healed to the neutral payload " +
           JSON.stringify(NEUTRAL_SUBAGENT_MODEL_SELECTION_SETTINGS) +
           ".",
       );
@@ -1256,7 +1307,7 @@ export async function restoreSubagentModelSelectionSettings(
             String(writeTimeoutMs) +
             "ms"
           : "") +
-        "; new top-level sessions may still throw until it is repaired. " +
+        "; explicit selection and model-discovery calls keep failing with INVALID_MODEL_SELECTION_SETTINGS until it is repaired. " +
         restoreRecoveryText(),
     );
     return heal.timedOut
