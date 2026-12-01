@@ -269,6 +269,20 @@ export function parseModelMenuPayload(
 
 
 
+
+
+export function modelMenuControlsEnabled(
+  snapshot: Pick<ModelMenuSnapshot, "columnKinds" | "columns">,
+): boolean {
+  return snapshot.columnKinds.some(
+    (kind) => (snapshot.columns[kind]?.options.length ?? 0) > 0,
+  );
+}
+
+
+
+
+
 function parseRole(
   value: unknown,
   hasDispatcherColumn: boolean,
@@ -805,6 +819,11 @@ export function createComposerModelMenu(
     const buttonLabel = t("model.menu.button");
     const menuTitle = t("model.menu.title");
     const busy = pending !== null;
+    
+    
+    
+    
+    const controlsEnabled = modelMenuControlsEnabled(snapshot);
 
     const toggle = (): void => {
       if (open) {
@@ -822,7 +841,7 @@ export function createComposerModelMenu(
     };
 
     const pick = (kind: ModelColumnKind, route: ModelRoute | null): void => {
-      if (pending !== null || !snapshot.enabled) return;
+      if (pending !== null || !controlsEnabled) return;
       
       
       refreshRef.current?.abort();
@@ -925,7 +944,7 @@ export function createComposerModelMenu(
                   title={view.title}
                   icon={view.icon}
                   column={view.column}
-                  enabled={snapshot.enabled}
+                  enabled={controlsEnabled}
                   pending={pending}
                   loading={refreshing}
                   t={t}
@@ -951,7 +970,7 @@ export function createComposerModelMenu(
                   {t("model.menu.saved")}
                 </span>
               ) : null}
-              {snapshot.enabled ? null : (
+              {controlsEnabled ? null : (
                 <span className={`${MODEL_MENU_CLASS}__hint`}>
                   {t("model.menu.disabled")}
                 </span>

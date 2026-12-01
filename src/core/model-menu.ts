@@ -27,6 +27,10 @@
 
 
 
+
+
+
+
 import type { ModelChoiceMode } from "./model-choice.js";
 import type { ModelRoute } from "./types.js";
 import {
@@ -42,6 +46,8 @@ import {
 
 export interface ModelMenuOption extends ModelRoute {
   readonly label?: string;
+  
+  readonly unlocked?: boolean;
 }
 
 
@@ -137,6 +143,21 @@ function optionKey(route: ModelRoute): string {
 }
 
 
+function uniqueRoutes(routes: readonly ModelRoute[]): ModelRoute[] {
+  const out: ModelRoute[] = [];
+  const seen = new Set<string>();
+  for (const route of routes) {
+    const usable = usableModelRoute(route);
+    if (usable === undefined) continue;
+    const key = optionKey(usable);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(usable);
+  }
+  return out;
+}
+
+
 
 
 
@@ -186,9 +207,43 @@ function optionsOf(
   return allowed.map((route) => {
     const label = labels.get(optionKey(route));
     return label === undefined
-      ? { provider: route.provider, model: route.model }
-      : { provider: route.provider, model: route.model, label };
+      ? { provider: route.provider, model: route.model, unlocked: true }
+      : { provider: route.provider, model: route.model, label, unlocked: true };
   });
+}
+
+
+
+
+
+
+export function modelMenuOptionsFor(input: {
+  readonly mode: ModelChoiceMode;
+  readonly allowed: readonly ModelRoute[];
+  readonly catalog: ModelMenuCatalog;
+}): ModelMenuOption[] {
+  if (input.catalog.unavailable) return optionsOf(input.allowed, input.catalog);
+  const allowedKeys = new Set(input.allowed.map(optionKey));
+  const out: ModelMenuOption[] = [];
+  const seen = new Set<string>();
+  for (const entry of input.catalog.entries) {
+    const route = usableModelRoute(entry);
+    if (route === undefined) continue;
+    const key = optionKey(route);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const label =
+      typeof entry.label === "string" && entry.label.trim() !== ""
+        ? entry.label.trim()
+        : undefined;
+    out.push({
+      provider: route.provider,
+      model: route.model,
+      ...(label === undefined ? {} : { label }),
+      unlocked: input.mode === "all" || allowedKeys.has(key),
+    });
+  }
+  return out;
 }
 
 function policyNote(input: BuildModelMenuInput): string | undefined {
@@ -198,10 +253,18 @@ function policyNote(input: BuildModelMenuInput): string | undefined {
     lines.push(
       "The live model catalog could not be read, so the selectable routes are limited to what the stored policy already names.",
     );
-  }
-  if (input.mode === "locked") {
+    if (input.mode === "locked") {
+      lines.push(
+        "The model-choice lock is on: no explicit spawn model is accepted, so no route can be selected here.",
+      );
+    }
+  } else if (input.mode === "locked") {
     lines.push(
-      "The model-choice lock is on: no explicit spawn model is accepted, so no route can be selected here.",
+      "The model-choice lock is on; choosing a route here unlocks it.",
+    );
+  } else if (input.mode === "subset") {
+    lines.push(
+      "Choosing a route outside the current unlocked set unlocks it.",
     );
   }
   for (const note of input.notes ?? []) {
@@ -213,9 +276,20 @@ function policyNote(input: BuildModelMenuInput): string | undefined {
 
 export function buildModelMenuState(input: BuildModelMenuInput): ModelMenuState {
   const allowed = allowedRoutesForMenu(input);
-  const options = optionsOf(allowed, input.catalog);
+  const options = modelMenuOptionsFor({
+    mode: input.mode,
+    allowed,
+    catalog: input.catalog,
+  });
+  
+  
+  
+  
+  const enabled = input.catalog.unavailable
+    ? input.mode !== "locked"
+    : true;
   const policy: ModelMenuPolicyView = {
-    enabled: input.mode !== "locked",
+    enabled,
     allowed,
     live: input.live,
     ...(policyNote(input) === undefined ? {} : { note: policyNote(input) as string }),
@@ -235,6 +309,81 @@ export function buildModelMenuState(input: BuildModelMenuInput): ModelMenuState 
     role: input.role,
     policy,
     columns,
+  };
+}
+
+
+
+
+
+
+export function modelMenuSelectableRoutes(state: ModelMenuState): ModelRoute[] {
+  for (const cls of SUMMON_MODEL_CLASSES) {
+    const column = state.columns[cls];
+    if (column !== undefined) {
+      return column.options.map((option) => ({
+        provider: option.provider,
+        model: option.model,
+      }));
+    }
+  }
+  return [];
+}
+
+
+
+
+
+
+
+
+export function menuUnlockRoutes(input: {
+  readonly mode: ModelChoiceMode;
+  readonly allowed: readonly ModelRoute[];
+  readonly chosen: readonly ModelRoute[];
+}): ModelRoute[] {
+  if (input.mode === "all") return [];
+  const allowedKeys = new Set(input.allowed.map(optionKey));
+  const chosenUnique = uniqueRoutes(input.chosen);
+  const fresh = chosenUnique.filter(
+    (route) => !allowedKeys.has(optionKey(route)),
+  );
+  if (fresh.length === 0) return [];
+  if (input.mode === "locked") return fresh;
+  return uniqueRoutes([...input.allowed, ...fresh]);
+}
+
+
+export type ModelMenuWritePlan =
+  | { readonly ok: true; readonly unlockRoutes: readonly ModelRoute[] }
+  | { readonly ok: false; readonly error: string };
+
+
+
+
+
+
+export function planModelMenuWrite(input: {
+  readonly state: ModelMenuState;
+  readonly mode: ModelChoiceMode;
+  readonly patch: SummonModelDefaultsPatch;
+}): ModelMenuWritePlan {
+  const selectable = modelMenuSelectableRoutes(input.state);
+  const chosen: ModelRoute[] = [];
+  for (const cls of SUMMON_MODEL_CLASSES) {
+    const route = input.patch[cls];
+    if (route === undefined || route === null) continue;
+    const problem = routeSelectableError(route, selectable);
+    if (problem !== undefined) return { ok: false, error: problem };
+    chosen.push(route);
+  }
+  return {
+    ok: true,
+    unlockRoutes: menuUnlockRoutes({
+      mode: input.mode,
+      allowed: input.state.policy.allowed,
+      chosen,
+    }),
   };
 }
 
