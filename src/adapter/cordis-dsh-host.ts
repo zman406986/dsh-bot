@@ -7,6 +7,13 @@ import type {
 import type { AgentMessageWakeOrigin } from "../core/peer-types.js";
 import { randomUUID } from "node:crypto";
 import { clampActivity, clampRecentResultExcerpt } from "../core/report-clamp.js";
+import { readScopedToolList } from "../core/tools.js";
+import {
+  inheritSummonModelDefaults,
+  isEmptySummonModelDefaults,
+  normalizeSummonModelDefaults,
+  type SummonModelDefaults,
+} from "../core/session-model-defaults.js";
 import {
   isTerminalStatus,
   type SettledEvent,
@@ -331,15 +338,19 @@ export interface JobSnapshotLike {
  * Structural view of `ctx.tools` for listing an agent's tool names and
  * registering dispatcher tools.
  *
- * `schemas(scope)` with NO scope answers the context-global layer only (on
- * dsh 0.2.1 that is the two bookkeeping tools); pass the agent to read the
- * surface it actually inherits. `listGlobalToolNames` requires that scope.
+ * 0.2.3 answers `getAll(scope)` from the selected root registry; the older
+ * `schemas(scope)` reader is kept as a fallback for stub contexts. Pass the
+ * agent: an unscoped read answers the context-global layer only, not the
+ * surface that agent actually inherits.
  */
 export interface ToolsLike {
   /** Public registry readers; dynamic stock definitions vary by deployment. */
   get?(name: string, scope?: unknown): any;
   executable?(name: string, scope?: unknown): any;
-  schemas(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
+  /** 0.2.3+ root registry listing for one scope. */
+  getAll?(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
+  /** Pre-0.2.3 listing; absent on 0.2.3. */
+  schemas?(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
   /** Register a tool; returns the exact disposer. Optional for stub contexts. */
   register?(definition: unknown): () => void;
 }
@@ -536,6 +547,15 @@ export interface AdapterContext {
 export interface CordisDshHostOptions {
   /** Durable marker store (T08 DurabilityPort over storageDomain). */
   markers?: DurabilityPort;
+  /**
+   * ADR-0038: the LIVE model-choice allowlist predicate, supplied by the
+   * plugin. A per-session summon-model override is applied only when this
+   * answers true; otherwise the spawn falls back to the inherited route and
+   * one warning names the session. Synchronous on purpose: `model_choice`
+   * keeps its state in memory at spawn time. Omitted (pre-menu hosts, test
+   * doubles) means "no policy to consult", which keeps today's behavior.
+   */
+  isSummonRouteAllowed?: (route: ModelRoute) => boolean;
   /** Worker agent definition; T10 supplies the real one. */
   workerAgentDef?: WorkerAgentDef;
   /**
@@ -754,6 +774,20 @@ export interface CordisDshHost extends DshHost {
    * list uses it to MARK the inherited route, never to select one.
    */
   currentRouteFor(sessionId: string): ModelRoute | undefined;
+  /**
+   * ADR-0038: the live route THIS session's own agent will use on its next
+   * request — the dispatcher default the model menu shows for a user-started
+   * chat (which has no parent agent), and the fallback for a leader whose
+   * `worker_model` was never set. `undefined` when no agent is bound.
+   */
+  sessionRouteFor(sessionId: string): ModelRoute | undefined;
+  /**
+   * ADR-0038: the effective summon defaults of a session for the model menu —
+   * `dispatcher` = the live route a summoned leader would start on,
+   * `worker` = the leader's stored worker default, else that same live route.
+   * Read-only; the durable override layer is separate.
+   */
+  summonRouteDefaults(sessionId: string): Promise<SummonModelDefaults>;
   /** Resolve this exact live leader's default after durable mark readiness. */
   workerModelDefaultFor(agent: AgentLike): Promise<ModelRoute | undefined>;
   /**
@@ -1205,11 +1239,10 @@ export function normalizeWorkerReport(
 /**
  * Live tool names visible to ONE agent scope (empty when tools are absent).
  *
- * The `scope` argument is REQUIRED and load-bearing: on dsh 0.2.1
- * `tools.schemas()` with no scope answers only the context-global layer, which
- * is the same two bookkeeping tools for every agent — not the surface the agent
- * actually inherits. A caller that wants a meaningful set must pass the agent
- * (the same rule `src/worker/preset.ts` documents).
+ * The `scope` argument is REQUIRED and load-bearing: an unscoped listing
+ * answers only the context-global layer, not the surface the agent actually
+ * inherits. A caller that wants a meaningful set must pass the agent (the same
+ * rule `src/worker/preset.ts` documents).
  */
 export function listGlobalToolNames(
   ctx: AdapterContext,
@@ -1218,8 +1251,8 @@ export function listGlobalToolNames(
   const tools = ctx.tools;
   if (tools === undefined) return new Set();
   try {
-    const schemas = tools.schemas(scope);
-    return new Set(schemas.map((schema) => schema.name));
+    const listed = readScopedToolList(tools, scope);
+    return new Set((listed ?? []).map((schema) => schema.name));
   } catch {
     return new Set();
   }
@@ -1895,6 +1928,7 @@ export function createCordisDshHost(
     if (resolution.kind === "rejected") throw new Error(resolution.message);
   };
   const markers = options?.markers;
+  const isSummonRouteAllowed = options?.isSummonRouteAllowed;
   const composeWakeText = options?.composeWakeText;
   const workerLocalTools = options?.workerLocalTools;
   const onDispatcherSpawned = options?.onDispatcherSpawned;
@@ -3192,6 +3226,51 @@ export function createCordisDshHost(
    * lost mark is the accepted crash window, one step wider.
    */
   /**
+   * ADR-0038: read one session's durable summon-model defaults. A store that
+   * omits the seam, a broken store, and a stalled one all answer "no
+   * overrides" — a spawn must never be refused (or held) by this lookup.
+   * The read is bounded by the same timeout as post-create bookkeeping.
+   */
+  async function readSummonOverrides(
+    sessionId: string,
+  ): Promise<SummonModelDefaults> {
+    const read = markers?.readSessionModelDefaults;
+    if (typeof read !== "function") return Object.freeze({});
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const stalled = new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), bookkeepingTimeoutMs);
+      });
+      const stored = await Promise.race([
+        Promise.resolve(read.call(markers, sessionId)),
+        stalled,
+      ]);
+      return normalizeSummonModelDefaults(stored);
+    } catch {
+      return Object.freeze({});
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  /**
+   * ADR-0038: a stored override is only as good as the LIVE policy. While the
+   * model-choice lock is on (or the route is outside the subset), the spawn
+   * falls back to the inherited route exactly as an explicit route would; the
+   * human's choice never opens a route the policy refuses.
+   */
+  function allowedSummonRoute(route: ModelRoute | undefined): ModelRoute | undefined {
+    const usable = usableRoute(route);
+    if (usable === undefined) return undefined;
+    if (typeof isSummonRouteAllowed !== "function") return usable;
+    try {
+      return isSummonRouteAllowed(usable) === true ? usable : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
    * SECOND-ROUND AUDIT (first-turn ordering): bound one POST-CREATE
    * bookkeeping step. The mark write still runs BEFORE the first turn for
    * crash safety, but a store that never settles must not block `followup`
@@ -4123,6 +4202,53 @@ export function createCordisDshHost(
       return { provider: route.provider, model: route.model };
     },
 
+    sessionRouteFor(sessionId: string): ModelRoute | undefined {
+      const agent = liveAgentOf(sessionId);
+      if (agent === undefined) return undefined;
+      const route = liveSummonerRoute(agent);
+      if (route.provider === undefined || route.model === undefined) {
+        return undefined;
+      }
+      return { provider: route.provider, model: route.model };
+    },
+
+    async summonRouteDefaults(sessionId: string): Promise<SummonModelDefaults> {
+      const own = ((): ModelRoute | undefined => {
+        const agent = liveAgentOf(sessionId);
+        if (agent === undefined) return undefined;
+        const route = liveSummonerRoute(agent);
+        if (route.provider === undefined || route.model === undefined) {
+          return undefined;
+        }
+        return { provider: route.provider, model: route.model };
+      })();
+      // A cold-restored leader's durable worker default may not be mirrored
+      // yet; read the row before treating it as absent, bounded so a stalled
+      // store cannot hold a menu read open.
+      let worker = usableRoute(workerModelDefaults.get(sessionId));
+      if (worker === undefined && markers?.readDispatcherMark !== undefined) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const mark = await Promise.race([
+            Promise.resolve(markers.readDispatcherMark(sessionId)),
+            new Promise<undefined>((resolve) => {
+              timer = setTimeout(() => resolve(undefined), bookkeepingTimeoutMs);
+            }),
+          ]);
+          worker = usableRoute(mark?.workerModel);
+        } catch {
+          worker = undefined;
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
+        }
+      }
+      const out: { dispatcher?: ModelRoute; worker?: ModelRoute } = {};
+      if (own !== undefined) out.dispatcher = own;
+      const effectiveWorker = worker ?? own;
+      if (effectiveWorker !== undefined) out.worker = effectiveWorker;
+      return Object.freeze(out);
+    },
+
     async workerModelDefaultFor(agent: AgentLike): Promise<ModelRoute | undefined> {
       const sessionId = String(agent.session.id);
       const assertLive = (): void => {
@@ -4622,18 +4748,28 @@ export function createCordisDshHost(
       // happened in the tool path; this is the last guard, not a second
       // resolver.
       const explicitWorker = usableRoute(opts.model);
+      // ADR-0038: the human's per-session menu choice is the DEFAULT for this
+      // session's workers — above the leader's `worker_model` mark (which the
+      // human never set) and below an explicit route on this call. A route the
+      // live policy no longer allows is ignored, never forced through.
+      const overrideWorker = allowedSummonRoute(
+        (await readSummonOverrides(opts.parentSessionId)).worker,
+      );
       const storedDefault = usableRoute(
         workerModelDefaults.get(opts.parentSessionId),
       );
       // ADR-0039: the settings gate decides, read live on every spawn —
-      // explicit (refused with a plain message when not allowed) -> the
-      // default this leader was given -> the settings worker default ->
-      // inherit. With an empty allowed list and no settings default this is
-      // exactly the two-step resolution described above.
+      // explicit (refused with a plain message when not allowed) -> the menu's
+      // per-session default (ADR-0038) -> the default this leader was given ->
+      // the settings worker default -> inherit. With an empty allowed list and
+      // no settings default this is exactly the two-step resolution described
+      // above.
       const workerRoute = resolveSpawnRoute(
         "worker",
         explicitWorker,
-        storedDefault === undefined ? [] : [storedDefault],
+        [overrideWorker, storedDefault].filter(
+          (route): route is ModelRoute => route !== undefined,
+        ),
       );
       const request: ActivationSpecLike["request"] = {
         prompt: textBlocks(prompt),
@@ -4952,12 +5088,21 @@ export function createCordisDshHost(
       // tuning, and an effort chosen for the summoner's model may not exist on
       // the chosen one. A malformed route is absent (one warning inside
       // `usableRoute`) and the inherited route stands.
+      // ADR-0038: a team leader summoned by this session starts on the
+      // human's per-session dispatcher choice when the call names no route.
+      const parentOverrides = await readSummonOverrides(opts.parentSessionId);
+      const overrideLeader = allowedSummonRoute(parentOverrides.dispatcher);
       const explicitLeader = usableRoute(opts.model);
       // ADR-0039: the settings gate decides, read live on every spawn. An
       // explicit leader route is refused (plain message) when the allowed
-      // list excludes it; with none, the settings leader default applies; with
-      // neither, the inherited route stands exactly as before.
-      const leaderRoute = resolveSpawnRoute("leader", explicitLeader);
+      // list excludes it; with none, the menu's per-session default applies,
+      // then the settings leader default; with neither, the inherited route
+      // stands exactly as before.
+      const leaderRoute = resolveSpawnRoute(
+        "leader",
+        explicitLeader,
+        overrideLeader === undefined ? [] : [overrideLeader],
+      );
       // The worker default this summon binds is an explicit choice in the
       // call, so it must be on the allowed list too — refused here, BEFORE
       // any leader session exists, never after.
@@ -5225,6 +5370,13 @@ export function createCordisDshHost(
         // in-memory mirror is already updated synchronously inside
         // `writeDispatcherMark`, so a stalled store only delays durability —
         // it must never delay the turn forever.
+        // ADR-0038: the HUMAN's per-session choices are inherited by the
+        // child (both classes), and the child's effective worker default is
+        // the human's worker choice when it has one, else the dispatcher's
+        // `worker_model` — that is the value its own workers inherit.
+        const inheritedDefaults = inheritSummonModelDefaults(parentOverrides);
+        const effectiveWorkerDefault =
+          allowedSummonRoute(parentOverrides.worker) ?? usableRoute(opts.workerModel);
         await boundedBookkeeping(
           writeDispatcherMark(
             dispatcherId,
@@ -5232,10 +5384,39 @@ export function createCordisDshHost(
             childGeneration,
             // Ticket 285: the worker default rides the same durable row, so
             // a cold-resumed leader restores it (refreshDispatcherMarks).
-            opts.workerModel,
+            effectiveWorkerDefault,
           ),
           `dispatcher mark for ${dispatcherId}`,
         );
+        // ADR-0038: carry the parent session's summon-model choices into the
+        // child. The child's own workers default to the inherited `worker`
+        // route (this is what "a session's choice is inherited by its
+        // children" means), and — for consistency, although a team leader
+        // cannot summon a dispatcher — the `dispatcher` route rides along too.
+        // Only written when there is something to inherit, so sessions the
+        // human never configured gain no row.
+        if (!isEmptySummonModelDefaults(inheritedDefaults)) {
+          await boundedBookkeeping(
+            Promise.resolve()
+              .then(() =>
+                markers?.writeSessionModelDefaults?.(
+                  dispatcherId,
+                  inheritedDefaults,
+                ),
+              )
+              .catch((error: unknown) => {
+                try {
+                  console.warn(
+                    `[multitask-dispatcher] summon-model defaults for ${dispatcherId} were not stored:`,
+                    error,
+                  );
+                } catch {
+                  // A broken console must not break the spawn.
+                }
+              }),
+            `summon-model defaults for ${dispatcherId}`,
+          );
+        }
         // DEFECT FIX (a summoned session landed under "Ungrouped"): file the
         // peer under its summoner's project NOW, in this process, so the
         // sidebar draws it in that group the first time it appears.

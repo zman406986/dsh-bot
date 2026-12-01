@@ -439,12 +439,39 @@ export const HOST_SPAWN_TOOL_CANDIDATES: readonly string[] = [
 ];
 
 /**
+ * The scoped tool listing both host eras expose, structurally.
+ *
+ * 0.2.3 replaced the executor with a root registry: `getAll(scope)` answers
+ * the selected root's entries and `schemas()` is gone. The pre-0.2.3 shape is
+ * kept as a fallback for stub contexts and older hosts.
+ */
+export interface ScopedToolListingSurface {
+  /** 0.2.3+ root registry: the entries this scope selects. */
+  getAll?(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
+  /** Pre-0.2.3 registries; removed in 0.2.3. */
+  schemas?(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
+}
+
+/**
+ * Read one scope's tool listing on whichever API the host exposes.
+ *
+ * Returns `undefined` when the surface has neither reader, so callers can
+ * keep "unreadable" distinct from "nothing there" (an empty array).
+ */
+export function readScopedToolList(
+  tools: ScopedToolListingSurface,
+  scope?: unknown,
+): ReadonlyArray<{ readonly name: string }> | undefined {
+  if (typeof tools.getAll === "function") return tools.getAll(scope);
+  if (typeof tools.schemas === "function") return tools.schemas(scope);
+  return undefined;
+}
+
+/**
  * The one method this module needs from a dispatcher's scoped tool surface
  * (the host's `agent.ctx.tools`). Structural.
  */
-export interface DispatcherScopedToolSurface {
-  /** Live tool names as this scope sees them (host: `tools.schemas(scope)`). */
-  schemas(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
+export interface DispatcherScopedToolSurface extends ScopedToolListingSurface {
   /**
    * Restrict inherited tools for this scope; returns the disposer that lifts
    * the restriction. Absent on stub contexts.
@@ -497,9 +524,18 @@ export function withholdHostSpawnTools(
   scope?: unknown,
 ): (() => void) | null {
   if (typeof surface.restrict !== "function") return null;
+  // 0.2.3: `restrict({ deny })` accepts names nothing offers yet, and a PTC
+  // root lists only `run_code` — never its bindings — so an intersection
+  // would miss the host verbs entirely. Withhold by NAME on a root registry;
+  // the fork verb cannot come back until the restriction is lifted.
+  if (typeof surface.getAll === "function" && typeof surface.schemas !== "function") {
+    return surface.restrict({ deny: DISPATCHER_WITHHELD_HOST_TOOLS });
+  }
   let known: ReadonlySet<string>;
   try {
-    known = new Set(surface.schemas(scope).map((schema) => schema.name));
+    const listed = readScopedToolList(surface, scope);
+    if (listed === undefined) return null;
+    known = new Set(listed.map((schema) => schema.name));
   } catch {
     // A surface that cannot be read is not proof a verb is there; refuse to
     // guess a deny list, exactly like `globalToolNames`.
@@ -1026,7 +1062,7 @@ export function createDispatcherTools(
             'lock, its durability rule and the exact next step. "list" shows ' +
             "every provider/model route on the active profile and marks the " +
             'inherited route. "unlock" derives every route, writes the DSH ' +
-            "profile settings entry for new top-level sessions, waits for the " +
+            "profile settings entry the host reads live at every delegation, waits for the " +
             'write, then unlocks. "lock" relocks; the switch is durable ' +
             "profile-wide state. An unknown action changes nothing.",
         },

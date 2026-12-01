@@ -3,10 +3,10 @@
  * all-mode projection sync.
  *
  * DSH's subagent model selection reads the profile entry
- * `subagent-model-selection-settings` (`enabled`, `allowedModels`) at the
- * moment a NEW top-level session is created; the entry's two fields are
- * volatile profile config, which is exactly what the settings service's
- * `update` writes (`dsh-settings/lib/index.js:470-473`).
+ * `subagent-model-selection-settings` (`enabled`, `allowedModels`) live on
+ * every delegation (0.2.3 dropped the per-session policy projection); the
+ * entry's two fields are volatile profile config, which is exactly what the
+ * settings service's `update` writes (`dsh-settings/lib/index.js:470-473`).
  *
  * The service is read optionally, through `ctx.get("settings")`: the plugin
  * must NOT add it to its `inject` list (a deployment without the settings
@@ -155,7 +155,7 @@ export async function writeSubagentModelSelectionSettings(
 }
 
 /**
- * The settings row as DSH samples it for a NEW top-level session.
+ * The settings row as DSH's live model-selection reader consumes it.
  *
  * Read by {@link readSettings} and handed to `reconcileModelChoice` for
  * settings-row adoption / crash repair. Exported so callers do not re-invent
@@ -267,6 +267,57 @@ export async function readSettings(
   return { routes };
 }
 
+
+/**
+ * ADR-0038: the live profile row as the model menu reports it — the `enabled`
+ * flag plus the raw allowed list, without the "non-empty" normalization
+ * {@link readSettings} applies (the menu must be able to say "disabled").
+ * Total: an absent service/row or a malformed value answers `present: false`.
+ */
+export function readSettingsPolicy(ctx: AdapterContext): {
+  readonly present: boolean;
+  readonly enabled: boolean;
+  readonly allowedModels: readonly ModelRoute[];
+} {
+  const row = readSubagentModelSelectionDescriptor(ctx);
+  if (row === undefined) {
+    return { present: false, enabled: false, allowedModels: [] };
+  }
+  const value = row.value;
+  if (typeof value !== "object" || value === null) {
+    return { present: false, enabled: false, allowedModels: [] };
+  }
+  const record = value as SubagentModelSelectionRow;
+  const checked = checkNativeAllowedModels(record.allowedModels ?? []);
+  return {
+    present: true,
+    enabled: record.enabled === true,
+    allowedModels: checked.ok ? checked.routes : [],
+  };
+}
+
+/**
+ * ADR-0038: does the INSTALLED subagent runtime read the allowance live on
+ * every subagent call (0.2.2-rc.3) instead of snapshotting it into a session
+ * projection at session creation (0.2.2-rc.1)?
+ *
+ * The observable difference is the public `allowedRoutes()` method the live
+ * service exposes; the old projection service does not have it. The menu
+ * reports this honestly (`policy.live`) and the settings-sync hook uses it to
+ * skip the per-session reconcile that only the snapshot runtime needs.
+ */
+export function subagentRuntimeReadsPolicyLive(ctx: AdapterContext): boolean {
+  if (typeof ctx.get !== "function") return false;
+  try {
+    const service = ctx.get("subagentModelSelection");
+    if (typeof service !== "object" || service === null) return false;
+    return (
+      typeof (service as { allowedRoutes?: unknown }).allowedRoutes === "function"
+    );
+  } catch {
+    return false;
+  }
+}
 
 /**
  * One exact enabled + allowedModels pair as the native consumer samples it.
@@ -1215,7 +1266,7 @@ export async function restoreSubagentModelSelectionSettings(
   }
   if (row.status === "absent") return { kind: "left-absent" };
   if (row.status === "invalid") {
-    // Native DSH throws on this row at every new top-level session, so ending
+    // Native DSH refuses explicit selection on this row until it is healed, so ending
     // teardown with it in place bricks session creation. Heal it even if the
     // plugin never wrote it or someone else last touched it.
     const heal = await writeRestorePayload(
@@ -1229,7 +1280,7 @@ export async function restoreSubagentModelSelectionSettings(
           SUBAGENT_MODEL_SELECTION_SETTINGS_NAMESPACE +
           " is invalid (" +
           row.detail +
-          ") and native DSH throws on that row at top-level session creation; it was healed to the neutral payload " +
+          ") and native DSH refuses explicit selection on that row until it is healed; it was healed to the neutral payload " +
           JSON.stringify(NEUTRAL_SUBAGENT_MODEL_SELECTION_SETTINGS) +
           ".",
       );
@@ -1256,7 +1307,7 @@ export async function restoreSubagentModelSelectionSettings(
             String(writeTimeoutMs) +
             "ms"
           : "") +
-        "; new top-level sessions may still throw until it is repaired. " +
+        "; explicit selection and model-discovery calls keep failing with INVALID_MODEL_SELECTION_SETTINGS until it is repaired. " +
         restoreRecoveryText(),
     );
     return heal.timedOut

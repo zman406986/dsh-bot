@@ -35,6 +35,10 @@
  *    composed — ticket 140's header chip was removed on 2026-10-28, since a
  *    summoned dispatcher is now a top-level session with its own sidebar row).
  *    The WORKER marker is still declined and not composed in any seat.
+ * 5. the composer model menu: one additive `conversation.composer.dock` list
+ *    entry, a 20px button that asks the host for THIS session's two-column
+ *    model state and renders nothing unless the answer is `eligible:true`.
+ *    The picker is a top-layer native `<dialog>` (no react-dom seed word).
  *
  * The roster/config watch and its feeds are NOT composed: no client service
  * serves that document on 0.2.1. `mountShellPage` and the shell-mount
@@ -132,6 +136,10 @@ import {
   createDispatcherClassGlyph,
   dispatcherGlyphRegistration,
 } from "./session-kind.js";
+import {
+  createComposerModelMenu,
+  composerModelMenuRegistration,
+} from "./model-menu.js";
 
 /**
  * Client services this module READS on `ctx`, declared per the shipped
@@ -329,6 +337,24 @@ export function applyClientModule(
       return ctx.slots.register(
         dispatcherGlyphRegistration(),
         createDispatcherClassGlyph(t),
+      );
+    },
+  );
+
+  // Composer model menu (the two-column route picker in the stock composer's
+  // dock, `conversation.composer.dock`): one additive list entry. The
+  // component asks the host for THIS session's menu state and renders nothing
+  // unless the answer is `eligible:true`; ordinary chats and worker sessions
+  // keep a completely untouched composer. Like the glyph, it only needs the
+  // `slots`/`locale` seats already in the module inject list; the host HTTP
+  // call is a same-origin `fetch` inside the component, not a client service.
+  ctx.slots.inject(
+    composerModelMenuRegistration().name,
+    () => {
+      const t = ctx.locale.bind(LOCALE_NAMESPACE);
+      return ctx.slots.register(
+        composerModelMenuRegistration(),
+        createComposerModelMenu(t),
       );
     },
   );

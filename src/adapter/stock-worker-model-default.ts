@@ -58,12 +58,20 @@ export interface StockWorkerModelDefaultBridgeOptions {
   readonly agent: object;
   readonly tools: {
     get(name: string, scope: object): StockWorkerToolDefinition | undefined;
-    /** Called without step admission, so a conditional registration is absent. */
-    executable(name: string, scope: object): StockWorkerToolDefinition | undefined;
+    /**
+     * Pre-0.2.3 reader: called without step admission, so a conditional
+     * registration is absent. 0.2.3 removed step-time tool conditions and
+     * `executable()` with them — per-Agent visibility is resolved by `get()`
+     * itself — so this reader is absent and the gate compares on `get()`.
+     */
+    executable?(name: string, scope: object): StockWorkerToolDefinition | undefined;
     register(definition: StockWorkerToolDefinition): () => void;
   };
   /** Public parent-scope lookup without removing the own-layer shadow. */
-  readonly inherited: () => { definition: StockWorkerToolDefinition | undefined; executable: StockWorkerToolDefinition | undefined };
+  readonly inherited: () => {
+    definition: StockWorkerToolDefinition | undefined;
+    executable?: StockWorkerToolDefinition | undefined;
+  };
   readonly onToolsChange: (listener: () => void) => () => void;
   /** Must resolve only after this agent's durable default has been restored. */
   readonly getDefault: (agent: object) => Promise<StockWorkerModelRoute | undefined>;
@@ -205,6 +213,38 @@ export function registerStockWorkerModelDefaultBridge(
   let capturedSource: StockWorkerToolDefinition | undefined;
 
   /**
+   * One scope's view of stock `subagent`.
+   *
+   * 0.2.3 `ctx.tools.get()` THROWS when no root registry is selected yet
+   * (`TOOL_REGISTRY_UNAVAILABLE`) where earlier hosts answered undefined. A
+   * read that cannot answer is "not visible", which keeps the bridge
+   * fail-closed and lets `tools/change` re-install once the root arrives.
+   */
+  const readStockTool = (scope: object): StockWorkerToolDefinition | undefined => {
+    try {
+      return tools.get("subagent", scope);
+    } catch {
+      return undefined;
+    }
+  };
+  const executableStockTool = options.tools.executable;
+  const executableOf = (scope: object): StockWorkerToolDefinition | undefined => {
+    if (typeof executableStockTool !== "function") return undefined;
+    try {
+      return executableStockTool.call(options.tools, "subagent", scope);
+    } catch {
+      return undefined;
+    }
+  };
+  /** Comparison against the pre-0.2.3 admission reader; vacuous when absent. */
+  const executableAgrees = (
+    own: StockWorkerToolDefinition | undefined,
+    inherited: StockWorkerToolDefinition | undefined,
+  ): boolean =>
+    typeof executableStockTool !== "function" ||
+    (own === inherited && own !== undefined);
+
+  /**
    * Read the lock live on every call: an absent predicate is locked, and a
    * predicate that throws (or does not answer `true`) stays locked so an
    * unreadable switch never widens what a dispatcher may choose.
@@ -223,18 +263,28 @@ export function registerStockWorkerModelDefaultBridge(
     if (!active || refreshing) return;
     refreshing = true;
     try {
-      const inherited = options.inherited();
+      const inherited = (() => {
+        try {
+          return options.inherited();
+        } catch {
+          return { definition: undefined };
+        }
+      })();
       if (current !== undefined && inherited.definition === capturedSource &&
-        inherited.executable === capturedSource && tools.get("subagent", agent) === current) return;
+        executableAgrees(inherited.executable, capturedSource) &&
+        readStockTool(agent) === current) return;
       if (disposeCurrent !== undefined) {
         const dispose = disposeCurrent;
         disposeCurrent = undefined;
         current = undefined;
         dispose();
       }
-      const source = tools.get("subagent", agent);
+      const source = readStockTool(agent);
+      const sourceExecutable = executableOf(agent);
       if (source === undefined || source.name !== "subagent" || typeof source.execute !== "function" ||
-        tools.executable("subagent", agent) !== source || inherited.definition !== source || inherited.executable !== source) {
+        !executableAgrees(sourceExecutable, source) ||
+        inherited.definition !== source ||
+        (typeof executableStockTool === "function" && inherited.executable !== source)) {
         return;
       }
 
@@ -248,7 +298,7 @@ export function registerStockWorkerModelDefaultBridge(
             exec === null ||
             typeof exec !== "object" ||
             (exec as { agent?: unknown }).agent !== agent ||
-            tools.get("subagent", agent) !== wrapper
+            readStockTool(agent) !== wrapper
           ) {
             throw new Error("stock subagent definition is no longer active for this dispatcher");
           }
@@ -309,7 +359,7 @@ export function registerStockWorkerModelDefaultBridge(
               throw new Error(MODEL_CHOICE_LOCK_STATE_UNREADABLE_ERROR);
             }
             // The await may have yielded: re-admit this exact live wrapper.
-            if (!active || current !== wrapper || tools.get("subagent", agent) !== wrapper) {
+            if (!active || current !== wrapper || readStockTool(agent) !== wrapper) {
               throw new Error("stock subagent definition is no longer active for this dispatcher");
             }
           }

@@ -37,6 +37,19 @@ import type {
 } from "./core/policy/prompts.js";
 import type { ModelOptionPurpose, ModelRoute } from "./core/types.js";
 import {
+  buildModelMenuState,
+  parseModelMenuPatch,
+  routeSelectableError,
+  type ModelMenuCatalog,
+  type ModelMenuState,
+} from "./core/model-menu.js";
+import {
+  mergeSummonModelDefaults,
+  normalizeSummonModelDefaults,
+  SUMMON_MODEL_CLASSES,
+  type SummonModelDefaults,
+} from "./core/session-model-defaults.js";
+import {
   assembleRestartNotice,
   bindDispatcherLifecycle,
   createCordisDshHost,
@@ -44,10 +57,13 @@ import {
   deriveModelCatalog,
   readInboxJobDiskState,
   readLlmCatalog,
+  installModelMenuRoute,
+  modelMenuError,
+  type ModelMenuHostContextLike,
+  readSettingsPolicy,
   registerDispatcherStartCommand,
   registerDispatcherSteerCommand,
   registerDispatcherTools,
-  registerModelChoiceCommand,
   registerSessionKindProjection,
   registerMicrocompact,
   resolveInboxJobText,
@@ -56,6 +72,7 @@ import {
   sessionKindOf,
   dispatcherClassOf,
   startInboxWatcher,
+  subagentRuntimeReadsPolicyLive,
   writeInboxCancelled,
   writeInboxFailed,
   writeInboxReply,
@@ -118,6 +135,7 @@ import {
 import { clampActivity, emptyReportPlaceholder } from "./core/report-clamp.js";
 import {
   PEER_DIRECT_CONVERSATION_ID,
+  readScopedToolList,
   withholdHostSpawnTools,
 } from "./core/tools.js";
 import type {
@@ -1556,6 +1574,23 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   };
   const host: CordisDshHost = createCordisDshHost(ctx, {
     markers,
+    // ADR-0038: the model menu's selection must never force a route the live
+    // model-choice policy refuses. The host asks this predicate before it uses
+    // a stored per-session route; `locked` refuses every explicit route and
+    // `subset` admits only its rows, exactly like the tool gate. Read from the
+    // accessor at spawn time (synchronous, no store read).
+    isSummonRouteAllowed: (route) => {
+      const mode = modelChoice.mode();
+      if (mode === "locked") return false;
+      if (mode === "all") return true;
+      return modelChoice
+        .routes()
+        .some(
+          (candidate) =>
+            candidate.provider === route.provider &&
+            candidate.model === route.model,
+        );
+    },
     // Ticket 153: the worker contract ships in the same language as the
     // dispatcher policy (resolved lazily — see `workerAgentDef` above).
     workerAgentDef,
@@ -2050,7 +2085,9 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       const registrationSurface: ToolsLike & {
         register(definition: unknown): () => void;
       } = {
-        schemas: (scope?: unknown) => scopedSurface.schemas(scope),
+        // 0.2.3 root registry listing (pre-0.2.3 `schemas` when that is all a
+        // stub context answers).
+        getAll: (scope?: unknown) => readScopedToolList(scopedSurface, scope) ?? [],
         register: (definition: unknown): (() => void) => {
           const dispose = registerTool.call(scopedSurface, definition);
           disposers.push(dispose);
@@ -2066,19 +2103,40 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       // the bridge's own disposer tracks provider registration changes.
       const getStockTool = scopedSurface.get;
       const executableStockTool = scopedSurface.executable;
-      if (agent !== undefined && getStockTool !== undefined && executableStockTool !== undefined) {
+      // 0.2.3 removed `executable()` along with step-time tool conditions; the
+      // per-Agent registry read is the admission view now, so `get` alone is
+      // enough to shadow the stock verb (see the bridge's option docs).
+      // 0.2.3 answers `get` alone (per-Agent visibility replaced step-time
+      // conditions). Older hosts expose `executable` instead; a bare stub with
+      // neither reader keeps the pre-0.2.3 "cannot inspect, do not shadow"
+      // behavior.
+      const rootRegistry = typeof scopedSurface.getAll === "function";
+      if (
+        agent !== undefined &&
+        getStockTool !== undefined &&
+        (executableStockTool !== undefined || rootRegistry)
+      ) {
         disposers.push(registerStockWorkerModelDefaultBridge({
           agent,
           tools: {
             get: (name, scope) => getStockTool.call(scopedSurface, name, scope) as StockWorkerToolDefinition | undefined,
-            executable: (name, scope) => executableStockTool.call(scopedSurface, name, scope) as StockWorkerToolDefinition | undefined,
+            ...(executableStockTool === undefined
+              ? {}
+              : {
+                  executable: (name: string, scope: object) =>
+                    executableStockTool.call(scopedSurface, name, scope) as StockWorkerToolDefinition | undefined,
+                }),
             register: (definition) => registerTool.call(scopedSurface, definition),
           },
           inherited: () => {
             const parentScope = scopeParentOf(agent);
             return {
               definition: getStockTool.call(scopedSurface, "subagent", parentScope) as StockWorkerToolDefinition | undefined,
-              executable: executableStockTool.call(scopedSurface, "subagent", parentScope) as StockWorkerToolDefinition | undefined,
+              ...(executableStockTool === undefined
+                ? {}
+                : {
+                    executable: executableStockTool.call(scopedSurface, "subagent", parentScope) as StockWorkerToolDefinition | undefined,
+                  }),
             };
           },
           onToolsChange: (listener) => ctx.on("tools/change", listener),
@@ -2930,29 +2988,24 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     });
   }, "multitask-dispatcher: dispatcher-steer command");
 
-  // Model-choice command: the HUMAN face of the same shared action the
-  // `model_choice` tool runs (`src/core/model-choice-action.ts`). Registered
-  // dormant like the two commands above, and deliberately NOT gated on this
-  // chat being an active dispatcher: the lock is profile-wide, so status/list
-  // (and the human's own unlock/lock decision) work in ANY chat where the
-  // plugin is active. An unknown or multi-token action is a usage error and
-  // changes nothing.
-  ctx.effect(function* () {
-    yield registerModelChoiceCommand({
-      ctx,
-      deps: modelChoiceActionDeps,
-      // Only `list` reads it: mark the invoking session's route when the host
-      // still has a bound Agent for it; a plain chat simply has no marker.
-      inheritedRoute: (sessionId) => host.currentRouteFor(sessionId),
-    });
-  }, "multitask-dispatcher: model-choice command");
+  // Model-choice command: REMOVED from the human surface (ADR-0038). The
+  // `/model-choice` slash command used to be the human face of the shared
+  // action; the human's surface is now the browser model menu (below) and the
+  // dispatcher's is the `model_choice` agent tool. The action module stays —
+  // the tool and the sync/reconcile lanes share it — but nothing registers a
+  // command, so the + menu no longer lists one.
 
   // Model-choice sync / reconcile. Two jobs share one effect:
   // - boot reconcile AFTER the accessor's first durable read, so a crash or a
   //   settings-page edit is repaired before the next session samples the row;
-  // - per-session reconcile on `agent/created` with `prepend: true`, which
-  //   runs BEFORE dsh-tool-subagent's own serial listener samples the policy
-  //   for a fresh top-level session — the stale window this lane closes.
+  // - the per-session reconcile on `agent/created` with `prepend: true` — the
+  //   compat lane for a SNAPSHOT runtime (0.2.2-rc.1), where dsh-tool-subagent
+  //   samples the row once per fresh top-level session and a running session
+  //   can never gain a route. `runtimePolicyReadsLive` is the probe that
+  //   decides whether that lane is still needed at all (ADR-0038): on a
+  //   live-read runtime the row is consulted per call, so pre-writing it at
+  //   session creation would be the obsolete pre-determination the design
+  //   drops. The mode row itself stays the source of allowed routes on both.
   // Everything here is failure-contained: hooks log and return, never abort a
   // session creation or the plugin activation.
   ctx.effect(function* () {
@@ -2962,12 +3015,127 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       reconcile: modelChoiceReconcileDeps,
       sync: modelChoiceActionDeps,
       healSettings: healModelChoiceSettingsAtBoot,
+      runtimePolicyReadsLive: () => subagentRuntimeReadsPolicyLive(ctx),
       logWarning,
     });
     // ADR-0039: the settings-card allowed list mirrors into the stock row on
     // every change of our own namespace's document.
     yield ctx.on("settings/document-updated", onSettingsDocumentUpdated);
   }, "multitask-dispatcher: model-choice sync");
+
+  // ADR-0038: the browser model menu — the human's per-session summon-model
+  // control. Registered on the host `webServer` service when the deployment
+  // mounts one (desktop and stub hosts simply get no route). Answers are built
+  // from the SAME live model-choice accessor and catalog the dispatcher tool
+  // uses, so a menu option is always a route the spawn path accepts.
+  ctx.effect(function* () {
+    const readOverrides = async (
+      sessionId: string,
+    ): Promise<SummonModelDefaults> => {
+      try {
+        return normalizeSummonModelDefaults(
+          await markers.readSessionModelDefaults?.(sessionId),
+        );
+      } catch {
+        return normalizeSummonModelDefaults(undefined);
+      }
+    };
+    const menuCatalog = async (): Promise<ModelMenuCatalog> => {
+      const listing = await listModelChoiceRoutes();
+      if (listing.kind === "unavailable") {
+        return { entries: [], unavailable: true };
+      }
+      return {
+        entries: listing.routes.map((route) => ({
+          provider: route.provider,
+          model: route.model,
+          ...(route.modelName === undefined ? {} : { label: route.modelName }),
+        })),
+        unavailable: false,
+      };
+    };
+    const menuState = async (
+      sessionId: string,
+      overrides: SummonModelDefaults,
+    ): Promise<ModelMenuState> => {
+      const settings = readSettingsPolicy(ctx);
+      const notes: string[] = [];
+      if (settings.present && !settings.enabled) {
+        notes.push(
+          "The profile's subagent-model-selection card is disabled, so the stock subagent tool grants no route there; this menu still governs the dispatcher's own summons.",
+        );
+      }
+      return buildModelMenuState({
+        sessionId,
+        eligible: lifecycle.isDispatcherSession(sessionId),
+        mode: modelChoice.mode(),
+        subsetRoutes: modelChoice.routes(),
+        catalog: await menuCatalog(),
+        defaults: await host.summonRouteDefaults(sessionId),
+        overrides,
+        live: subagentRuntimeReadsPolicyLive(ctx),
+        ...(notes.length === 0 ? {} : { notes }),
+      });
+    };
+    const knownSession = (sessionId: string): boolean =>
+      lifecycle.isDispatcherSession(sessionId) ||
+      host.dispatcherMarkAnswer(sessionId) !== "unknown" ||
+      host.dispatcherCwdOf(sessionId) !== undefined ||
+      host.sessionRouteFor(sessionId) !== undefined;
+    // The shared `inject` surface is typed for the projection child; the menu
+    // only needs `get`, and Cordis hands every injected child one. The cast
+    // keeps the projection registration typing untouched.
+    yield installModelMenuRoute(ctx as unknown as ModelMenuHostContextLike, {
+      async get(sessionId) {
+        if (!knownSession(sessionId)) {
+          return modelMenuError(404, "unknown session");
+        }
+        return {
+          status: 200,
+          body: await menuState(sessionId, await readOverrides(sessionId)),
+        };
+      },
+      async post(raw) {
+        const parsed = parseModelMenuPatch(raw);
+        if (!parsed.ok) return modelMenuError(400, parsed.error);
+        const sessionId = parsed.sessionId;
+        if (!knownSession(sessionId)) {
+          return modelMenuError(404, "unknown session");
+        }
+        // A menu write is a HUMAN act on a live dispatcher: cold, foreign and
+        // worker sessions have no menu to write.
+        if (!lifecycle.isDispatcherSession(sessionId)) {
+          return modelMenuError(
+            403,
+            "session is not an eligible live dispatcher session",
+          );
+        }
+        const current = await readOverrides(sessionId);
+        const before = await menuState(sessionId, current);
+        for (const cls of SUMMON_MODEL_CLASSES) {
+          const route = parsed.patch[cls];
+          if (route === undefined || route === null) continue;
+          const problem = routeSelectableError(route, before.policy.allowed);
+          if (problem !== undefined) return modelMenuError(400, problem);
+        }
+        const next = mergeSummonModelDefaults(current, parsed.patch);
+        if (typeof markers.writeSessionModelDefaults !== "function") {
+          return modelMenuError(503, "no durable store is available for the selection");
+        }
+        try {
+          await markers.writeSessionModelDefaults(sessionId, next);
+        } catch (error) {
+          logWarning(
+            `session model defaults were not stored for ${sessionId}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+          return modelMenuError(503, "could not persist the selection");
+        }
+        return { status: 200, body: await menuState(sessionId, next) };
+      },
+    });
+  }, "multitask-dispatcher: model menu route");
 
   // Teardown restore of the settings row, created once per plugin load and
   // shared by the dispose below and the graceful-stop hook.
@@ -3106,6 +3274,15 @@ export interface ModelChoiceSyncOptions {
    * agent/created listener samples it. Must never create an absent row.
    */
   readonly healSettings?: () => Promise<void>;
+  /**
+   * ADR-0038: true when the INSTALLED subagent runtime reads the allowance
+   * live per call (0.2.2-rc.3+, `subagentModelSelection.allowedRoutes()`).
+   * The per-session reconcile below is then obsolete pre-determination and is
+   * never subscribed: the settings row is read at every summon, so there is
+   * nothing to pre-write for a new session. Omitted (or false) keeps the
+   * SNAPSHOT compat lane the installed 0.2.2-rc.1 still requires.
+   */
+  readonly runtimePolicyReadsLive?: () => boolean;
   readonly logWarning: (message: string, error?: unknown) => void;
 }
 
@@ -3269,9 +3446,27 @@ export function createModelChoiceSettingsWriteGate(
  * boot reconcile. Never throws.
  */
 export function installModelChoiceSync(options: ModelChoiceSyncOptions): () => void {
-  const { on, whenReady, reconcile, sync, healSettings, logWarning } = options;
+  const {
+    on,
+    whenReady,
+    reconcile,
+    sync,
+    healSettings,
+    runtimePolicyReadsLive,
+    logWarning,
+  } = options;
   let stopped = false;
   const disposers: Array<() => void> = [];
+  // ADR-0038: ask the runtime BEFORE subscribing. A probe that throws reads as
+  // "not live", which keeps the compat lane rather than silently dropping it.
+  let policyReadsLive = false;
+  try {
+    policyReadsLive = runtimePolicyReadsLive?.() === true;
+  } catch (error) {
+    logWarning("model-choice live-policy probe failed", error);
+    policyReadsLive = false;
+  }
+
 
   const reconcileBeforeSession = async (payload: unknown): Promise<void> => {
     try {
@@ -3311,7 +3506,13 @@ export function installModelChoiceSync(options: ModelChoiceSyncOptions): () => v
   };
 
   try {
-    disposers.push(on("agent/created", reconcileBeforeSession, { prepend: true }));
+    // Snapshot-runtime compat lane only (see `runtimePolicyReadsLive`): on a
+    // live-read runtime a fresh session samples the row itself on its first
+    // subagent call, so pre-writing it at session creation is exactly the
+    // pre-determination this design drops.
+    if (!policyReadsLive) {
+      disposers.push(on("agent/created", reconcileBeforeSession, { prepend: true }));
+    }
     disposers.push(on("llm/models-updated", syncAfterCatalogChange));
     disposers.push(on("llm/adapters-updated", syncAfterCatalogChange));
     // Boot reconcile: exactly once per process, AFTER the first durable read.
@@ -3368,6 +3569,9 @@ export function installModelChoiceSync(options: ModelChoiceSyncOptions): () => v
 interface ScopedToolGuardSurface {
   get?(name: string, scope?: unknown): unknown;
   executable?(name: string, scope?: unknown): unknown;
+  /** 0.2.3+ root registry listing for one scope. */
+  getAll?(scope?: unknown): ReadonlyArray<{ readonly name?: unknown }>;
+  /** Pre-0.2.3 listing; absent on 0.2.3. */
   schemas?(scope?: unknown): ReadonlyArray<{ readonly name?: unknown }>;
   restrict?(filter: {
     readonly deny?: readonly string[];
@@ -3379,6 +3583,16 @@ interface ScopedToolGuardSurface {
       readonly agent?: unknown;
     }) => string | undefined,
   ): (() => void) | undefined;
+}
+
+/** One scope's tool listing on whichever reader the host exposes. */
+function readGuardSurfaceNames(
+  surface: ScopedToolGuardSurface,
+  scope: unknown,
+): ReadonlyArray<{ readonly name?: unknown }> | undefined {
+  if (typeof surface.getAll === "function") return surface.getAll(scope);
+  if (typeof surface.schemas === "function") return surface.schemas(scope);
+  return undefined;
 }
 
 /** Inputs for {@link registerStockSubagentModelChoiceGuard}. */
@@ -3410,11 +3624,10 @@ function registerStockSubagentRestriction(
   if (typeof surface.restrict !== "function") {
     let ungated = false;
     try {
+      const listed = readGuardSurfaceNames(surface, options.agent);
       ungated =
-        typeof surface.schemas === "function" &&
-        surface.schemas(options.agent).some(
-          (schema) => schema?.name === "subagent",
-        );
+        listed !== undefined &&
+        listed.some((schema) => schema?.name === "subagent");
     } catch {
       ungated = false;
     }
@@ -3425,7 +3638,6 @@ function registerStockSubagentRestriction(
     }
     return null;
   }
-  if (typeof surface.schemas !== "function") return null;
   let unlocked = false;
   try {
     unlocked = options.isModelUnlocked();
@@ -3436,9 +3648,10 @@ function registerStockSubagentRestriction(
   if (unlocked) return null;
   let visible = false;
   try {
-    visible = surface
-      .schemas(options.agent)
-      .some((schema) => schema?.name === "subagent");
+    const listed = readGuardSurfaceNames(surface, options.agent);
+    visible =
+      listed !== undefined &&
+      listed.some((schema) => schema?.name === "subagent");
   } catch {
     // A surface that cannot be read is not proof the verb is there.
     return null;
