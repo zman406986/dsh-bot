@@ -6,11 +6,11 @@
  * exact JSON contract the client menu worker was given, so the wire shape is
  * pinned in ONE place:
  *
- *   { ok: true, sessionId, eligible,
+ *   { ok: true, sessionId, eligible, role,
  *     policy: { enabled, allowed: [{provider, model}], live, note? },
  *     columns: {
- *       dispatcher: { default: route|null, selected: route|null,
- *                     options: [{provider, model, label?}] },
+ *       dispatcher?: { default: route|null, selected: route|null,
+ *                      options: [{provider, model, label?}] },
  *       worker:     { ... },
  *     } }
  *
@@ -18,6 +18,13 @@
  * under the plugin's live model-choice policy AND the live catalog. A route
  * outside that set is refused by the write validator too, so the menu never
  * offers a choice the spawn path (or the tool gate) would reject.
+ *
+ * `columns` is a PARTIAL record: it carries only the summon classes the
+ * acting session may control. A root dispatcher (the human's own chat) owns
+ * both summon routes; a spawned team leader owns only its subagent route.
+ * The wire keys stay `dispatcher`/`worker` — the `dispatcher` class IS the
+ * team-leader route (`session-model-defaults.ts`) — so this is a visibility
+ * split, not a storage migration.
  */
 
 import type { ModelChoiceMode } from "./model-choice.js";
@@ -61,13 +68,35 @@ export interface ModelMenuColumn {
   readonly options: readonly ModelMenuOption[];
 }
 
+/**
+ * Which summon routes a session's menu may show. `dispatcher` is the
+ * human-started root chat: it controls the team leaders it summons AND their
+ * subagents. `team-leader` is a spawned dispatcher: it controls only the
+ * subagents it summons; its own model route belongs to the dispatcher that
+ * summoned it (native DSH controls that).
+ */
+export type ModelMenuRole = "dispatcher" | "team-leader";
+
+/**
+ * The columns a role may see, in display order. The `dispatcher` wire key is
+ * the team-leader route, so it must sort first when both are present.
+ */
+export function modelMenuColumnClasses(
+  role: ModelMenuRole,
+): readonly SummonModelClass[] {
+  return role === "team-leader" ? ["worker"] : ["dispatcher", "worker"];
+}
+
 /** The 200 answer shape (also returned by POST). */
 export interface ModelMenuState {
   readonly ok: true;
   readonly sessionId: string;
   readonly eligible: boolean;
+  readonly role: ModelMenuRole;
   readonly policy: ModelMenuPolicyView;
-  readonly columns: Readonly<Record<SummonModelClass, ModelMenuColumn>>;
+  readonly columns: Readonly<
+    Partial<Record<SummonModelClass, ModelMenuColumn>>
+  >;
 }
 
 /** The 4xx/5xx answer shape. */
@@ -79,6 +108,8 @@ export interface ModelMenuErrorBody {
 export interface BuildModelMenuInput {
   readonly sessionId: string;
   readonly eligible: boolean;
+  /** Which summon routes this session controls (see {@link ModelMenuRole}). */
+  readonly role: ModelMenuRole;
   /** The profile model-choice mode (locked = no explicit route may be used). */
   readonly mode: ModelChoiceMode;
   /** Canonical routes the profile allows (empty unless the mode is subset). */
@@ -189,8 +220,8 @@ export function buildModelMenuState(input: BuildModelMenuInput): ModelMenuState 
     live: input.live,
     ...(policyNote(input) === undefined ? {} : { note: policyNote(input) as string }),
   };
-  const columns = {} as Record<SummonModelClass, ModelMenuColumn>;
-  for (const cls of SUMMON_MODEL_CLASSES) {
+  const columns: Partial<Record<SummonModelClass, ModelMenuColumn>> = {};
+  for (const cls of modelMenuColumnClasses(input.role)) {
     columns[cls] = {
       default: input.defaults[cls] ?? null,
       selected: input.overrides[cls] ?? null,
@@ -201,6 +232,7 @@ export function buildModelMenuState(input: BuildModelMenuInput): ModelMenuState 
     ok: true,
     sessionId: input.sessionId,
     eligible: input.eligible,
+    role: input.role,
     policy,
     columns,
   };
@@ -256,6 +288,35 @@ export function parseModelMenuPatch(raw: unknown): ModelMenuPatchParse {
     patch[cls] = route;
   }
   return { ok: true, sessionId, patch };
+}
+
+/**
+ * A write refusal the HTTP layer turns into the given 4xx answer verbatim.
+ */
+export interface ModelMenuWriteRefusal {
+  readonly status: 403;
+  readonly message: string;
+}
+
+/** The one 403 sentence a team leader gets when it tries the route it may not own. */
+export const TEAM_LEADER_WRITE_REFUSAL =
+  "a team leader can set only its subagent route; " +
+  "the team-leader route belongs to the dispatcher that summoned it";
+
+/**
+ * A team leader may not write the `dispatcher` class in any form: that class
+ * is the team-leader summon route, owned by the dispatcher that summoned it.
+ * `null` (an explicit clear) is refused too. Root dispatchers may write both.
+ */
+export function modelMenuWriteRefusal(
+  role: ModelMenuRole,
+  patch: SummonModelDefaultsPatch,
+): ModelMenuWriteRefusal | undefined {
+  if (role !== "team-leader") return undefined;
+  if (!Object.prototype.hasOwnProperty.call(patch, "dispatcher")) {
+    return undefined;
+  }
+  return { status: 403, message: TEAM_LEADER_WRITE_REFUSAL };
 }
 
 /**

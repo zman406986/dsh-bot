@@ -38,9 +38,11 @@ import type {
 import type { ModelOptionPurpose, ModelRoute } from "./core/types.js";
 import {
   buildModelMenuState,
+  modelMenuWriteRefusal,
   parseModelMenuPatch,
   routeSelectableError,
   type ModelMenuCatalog,
+  type ModelMenuRole,
   type ModelMenuState,
 } from "./core/model-menu.js";
 import {
@@ -62,7 +64,6 @@ import {
   type ModelMenuHostContextLike,
   readSettingsPolicy,
   registerDispatcherStartCommand,
-  registerDispatcherSteerCommand,
   registerDispatcherTools,
   registerSessionKindProjection,
   registerMicrocompact,
@@ -2971,23 +2972,6 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     });
   }, "multitask-dispatcher: dsh-bot command");
 
-  // Steer input command (ticket 22, design-16 §4.3): same lifecycle pattern
-  // as dsh-bot — registered dormant, the handler gates on the
-  // INVOKING chat's own dispatcher activation (ADR-0019: a set of active
-  // sessions, not one slot) and routes into the existing core steer queue
-  // path (`Multitask.steerWorker`, shared with the steer_worker tool).
-  // Same generator-effect shape as dsh-bot (ticket 44).
-  ctx.effect(function* () {
-    yield registerDispatcherSteerCommand({
-      ctx,
-      activeSessionIds: () => lifecycle.dispatcherSessionIds(),
-      steer: (workerId, message) => multitask.steerWorker(workerId, message),
-      // Ticket 180: the command's user-facing refusal/success copy follows
-      // the same settled language as every other model-facing asset.
-      language: () => language,
-    });
-  }, "multitask-dispatcher: dispatcher-steer command");
-
   // Model-choice command: REMOVED from the human surface (ADR-0038). The
   // `/model-choice` slash command used to be the human face of the shared
   // action; the human's surface is now the browser model menu (below) and the
@@ -3054,6 +3038,16 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
         unavailable: false,
       };
     };
+    // The menu follows the session's ROLE, not just its eligibility: a spawned
+    // team leader controls only the subagents it summons (its own team-leader
+    // route belongs to the dispatcher that summoned it); the human's root
+    // chat controls both summon routes.
+    const menuRoleOf = (sessionId: string): ModelMenuRole =>
+      dispatcherClassBySession.get(sessionId) === "spawned" ||
+      host.isDurablyMarkedDispatcher(sessionId) ||
+      lifecycle.dispatcherOrigin(sessionId) === "spawned"
+        ? "team-leader"
+        : "dispatcher";
     const menuState = async (
       sessionId: string,
       overrides: SummonModelDefaults,
@@ -3068,6 +3062,7 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       return buildModelMenuState({
         sessionId,
         eligible: lifecycle.isDispatcherSession(sessionId),
+        role: menuRoleOf(sessionId),
         mode: modelChoice.mode(),
         subsetRoutes: modelChoice.routes(),
         catalog: await menuCatalog(),
@@ -3112,6 +3107,13 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
         }
         const current = await readOverrides(sessionId);
         const before = await menuState(sessionId, current);
+        // A team leader may not write the team-leader route (the `dispatcher`
+        // class): it belongs to the dispatcher that summoned it. Refuse the
+        // field even when it is an explicit null clear.
+        const refusal = modelMenuWriteRefusal(before.role, parsed.patch);
+        if (refusal !== undefined) {
+          return modelMenuError(refusal.status, refusal.message);
+        }
         for (const cls of SUMMON_MODEL_CLASSES) {
           const route = parsed.patch[cls];
           if (route === undefined || route === null) continue;

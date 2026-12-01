@@ -49,11 +49,12 @@
  * at THIS composition point and nowhere else: the narrow CommandTransport
  * (start = the composer's exact `commands.execute` transaction with
  * `/dsh-bot` verbatim; stop = the scope-addressed plain-prompt
- * sink with the locale-keyed conversational phrasing) and the per-row steer
- * prefill seat (`input.for(actx).setDraft`) are built in `mountShellPage`
- * over lazy service sources — the conversation pane and hosted roster panel
- * are their only consumers. `mountShellPage` is NOT composed by default (no
- * inject calls it); offline tests drive it directly.
+ * sink with the locale-keyed conversational phrasing) is built in
+ * `mountShellPage` over lazy service sources — the conversation pane is its
+ * only consumer. The per-row steer prefill (`input.for(actx).setDraft`) was
+ * removed with the human steer command (menu-tier cleanup, 2026-12-01).
+ * `mountShellPage` is NOT composed by default (no inject calls it); offline
+ * tests drive it directly.
  * The faces are resolved lazily so their VALUES are fresh at send/click time;
  * they are resolved AT THE MOUNT POINT (`resolveShellService` — the
  * service-method boundary plus a guarded property fallback), NOT declared in
@@ -78,8 +79,6 @@ import {
 } from "./overlay.js";
 import {
   bindCommandTransport,
-  tryPrefillSteer,
-  type SteerPrefillOutcome,
 } from "./actions.js";
 import { createRosterStore, type RosterStore } from "./roster-store.js";
 import { createToolviewComponent } from "./toolview-panel.js";
@@ -665,27 +664,9 @@ export function mountShellPage(
     },
   );
 
-  // The hosted panel's per-row steer affordance uses the same verified
-  // prefill seam as the capsule (lazily resolved at click time). 0.2.x has no
-  // feed `current` selection, so the CURRENT session is this shell's own
-  // selection — the view owns selection and the store is the view's state.
-  const currentSessionId = (): string | undefined => {
-    const selection = store.getBox().state.selection;
-    return selection.kind === "session" ? selection.sessionId : undefined;
-  };
-  const onRowSteer = (workerId: string): SteerPrefillOutcome =>
-    tryPrefillSteer(
-      {
-        sessions: sessionsOf,
-        conversation: conversationServiceOf,
-        currentSessionId,
-      },
-      workerId,
-    );
   const seatPanel = createRosterPanel(
     ctx.locale.bind(LOCALE_NAMESPACE),
     seat,
-    onRowSteer,
   );
 
   // Seat projection: keep the hosted panel's store on the selected session's

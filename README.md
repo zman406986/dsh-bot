@@ -63,10 +63,9 @@ The offline suite is the default lane. A second harness, `npm run e2e`, drives a
 2. Type `/dsh-bot`. That chat becomes the dispatcher.
 3. Ask for work. The dispatcher keeps answering and gives long jobs to workers.
 
-Two more commands:
+One more surface:
 
-- `/dispatcher-steer <worker id> <instruction>` corrects a worker that is still running.
-- The browser model menu sets, per dispatcher chat, which model a summon uses (see [Choosing models](#choosing-models)). It is served by the plugin at `/dsh-bot/model-menu` (same-origin JSON).
+- The browser model menu sets, per dispatcher chat, which model a summon uses (see [Choosing models](#choosing-models)). It is served by the plugin at `/dsh-bot/model-menu` (same-origin JSON). The dispatcher corrects a running worker with its `steer_worker` tool, not a human chat command.
 
 To stop, close the chat or unload the plugin. There is no stop command.
 

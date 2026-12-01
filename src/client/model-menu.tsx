@@ -1,7 +1,8 @@
 /**
  * Composer-dock model menu: a 20px button in the stock composer's dock that
- * opens a two-column picker (dispatcher routes + worker routes) for the
- * CURRENT session.
+ * opens a role-scoped picker for the CURRENT session: a root dispatcher sees
+ * its team-leader route beside its subagent route, while a spawned team
+ * leader sees only the subagent route it controls.
  *
  * ## Where it lives
  *
@@ -45,6 +46,7 @@ import type { JSX } from "react";
 
 import {
   DispatcherComposerIcon,
+  TeamLeaderComposerIcon,
   WorkerComposerIcon,
 } from "./session-kind.js";
 import {
@@ -109,11 +111,18 @@ interface ModelColumnSnapshot {
   readonly options: readonly ModelRouteOption[];
 }
 
+/** Which summon routes the acting session controls; the host decides. */
+type ModelMenuRole = "dispatcher" | "team-leader";
+
 interface ModelMenuSnapshot {
   readonly enabled: boolean;
   readonly note: string | null;
-  readonly dispatcher: ModelColumnSnapshot;
-  readonly worker: ModelColumnSnapshot;
+  readonly role: ModelMenuRole;
+  /** Only the columns the host sent, in display order (one or two). */
+  readonly columnKinds: readonly ModelColumnKind[];
+  readonly columns: Readonly<
+    Partial<Record<ModelColumnKind, ModelColumnSnapshot>>
+  >;
 }
 
 type ModelColumnKind = "dispatcher" | "worker";
@@ -143,6 +152,7 @@ interface MenuPickPatch {
 }
 
 const MENU_WIDTH = 432;
+const MENU_SINGLE_WIDTH = 264;
 const MENU_GAP = 8;
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -207,7 +217,7 @@ function parseColumn(value: unknown): ModelColumnSnapshot | null {
  * `policy` is read only for `enabled`; the other contract fields are for the
  * host's own display and are deliberately ignored here.
  */
-function parseModelMenuPayload(
+export function parseModelMenuPayload(
   payload: unknown,
   sessionId: string,
 ): { readonly eligible: boolean; readonly snapshot: ModelMenuSnapshot | null } | null {
@@ -222,9 +232,21 @@ function parseModelMenuPayload(
   if (!eligible) return { eligible: false, snapshot: null };
   const columns = asRecord(record["columns"]);
   if (columns === null) return null;
-  const dispatcher = parseColumn(columns["dispatcher"]);
-  const worker = parseColumn(columns["worker"]);
-  if (dispatcher === null || worker === null) return null;
+  const hasDispatcher = columns["dispatcher"] !== undefined;
+  const hasWorker = columns["worker"] !== undefined;
+  // A role-scoped host sends at least one column: both for a root dispatcher,
+  // `worker` alone for a spawned team leader. An empty record is malformed.
+  if (!hasDispatcher && !hasWorker) return null;
+  const dispatcher = hasDispatcher ? parseColumn(columns["dispatcher"]) : null;
+  const worker = hasWorker ? parseColumn(columns["worker"]) : null;
+  if ((hasDispatcher && dispatcher === null) || (hasWorker && worker === null)) {
+    return null;
+  }
+  const role = parseRole(record["role"], hasDispatcher);
+  if (role === null) return null;
+  const columnKinds: ModelColumnKind[] = [];
+  if (dispatcher !== null) columnKinds.push("dispatcher");
+  if (worker !== null) columnKinds.push("worker");
   const policy = asRecord(record["policy"]);
   const note = policy === null ? undefined : policy["note"];
   return {
@@ -233,10 +255,28 @@ function parseModelMenuPayload(
       enabled: policy === null || policy["enabled"] !== false,
       note:
         typeof note === "string" && note.trim() !== "" ? note.trim() : null,
-      dispatcher,
-      worker,
+      role,
+      columnKinds,
+      columns: {
+        ...(dispatcher === null ? {} : { dispatcher }),
+        ...(worker === null ? {} : { worker }),
+      },
     },
   };
+}
+
+/**
+ * The host's role field, or - for an older host that predates it - the role
+ * implied by the columns it sent. An unknown role string is malformed.
+ */
+function parseRole(
+  value: unknown,
+  hasDispatcherColumn: boolean,
+): ModelMenuRole | null {
+  if (value === undefined) {
+    return hasDispatcherColumn ? "dispatcher" : "team-leader";
+  }
+  return value === "dispatcher" || value === "team-leader" ? value : null;
 }
 
 function routeKey(route: ModelRoute): string {
@@ -340,12 +380,17 @@ function readSessionId(props: unknown): string | null {
  * it, clamped to the viewport, with the available space above the composer as
  * the height cap so the top layer never climbs off-screen.
  */
-function measureMenuPosition(button: HTMLButtonElement | null): MenuPosition | null {
+function measureMenuPosition(
+  button: HTMLButtonElement | null,
+  columnCount: number,
+): MenuPosition | null {
   if (button === null || typeof window === "undefined") return null;
   const rect = button.getBoundingClientRect();
   const viewportWidth = window.innerWidth;
   const viewportHeight = window.innerHeight;
-  const width = Math.max(240, Math.min(MENU_WIDTH, viewportWidth - 16));
+  // One column gets a narrower surface; the two-column board keeps its width.
+  const preferredWidth = columnCount > 1 ? MENU_WIDTH : MENU_SINGLE_WIDTH;
+  const width = Math.max(240, Math.min(preferredWidth, viewportWidth - 16));
   const maxLeft = Math.max(MENU_GAP, viewportWidth - width - MENU_GAP);
   return {
     left: Math.min(Math.max(MENU_GAP, rect.left), maxLeft),
@@ -358,7 +403,7 @@ function measureMenuPosition(button: HTMLButtonElement | null): MenuPosition | n
 const MODEL_MENU_CLASS = "multitask-dispatcher-model-menu";
 
 /**
- * Style surface for the dock seat and the two-column popover. Colours resolve
+ * Style surface for the dock seat and the role-scoped popover. Colours resolve
  * only through the host's `--dsw-alias-*` token layer (no raw literals), so
  * both shipped themes work unchanged. The surface is `position:fixed` with
  * `inset:auto`: the inline coordinates from the button rect do the placing.
@@ -703,7 +748,10 @@ export function createComposerModelMenu(
     useEffect(() => {
       if (!open) return undefined;
       const update = (): void => {
-        const next = measureMenuPosition(buttonRef.current);
+        const next = measureMenuPosition(
+          buttonRef.current,
+          snapshot?.columnKinds.length ?? 0,
+        );
         if (next === null) return;
         setPosition((previous) =>
           previous !== null &&
@@ -722,7 +770,7 @@ export function createComposerModelMenu(
         window.removeEventListener("resize", update);
         document.removeEventListener("scroll", update, true);
       };
-    }, [open]);
+    }, [open, snapshot?.columnKinds.length]);
 
     useEffect(() => {
       if (!open) return undefined;
@@ -763,7 +811,10 @@ export function createComposerModelMenu(
         setOpen(false);
         return;
       }
-      const next = measureMenuPosition(buttonRef.current);
+      const next = measureMenuPosition(
+        buttonRef.current,
+        snapshot.columnKinds.length,
+      );
       if (next === null) return;
       setPosition(next);
       setNotice(null);
@@ -806,6 +857,30 @@ export function createComposerModelMenu(
         });
     };
 
+    // The board is built from the columns the host actually sent: one column
+    // for a team leader, two for a root dispatcher. No blank filler column.
+    const columnViews = snapshot.columnKinds.flatMap((kind) => {
+      const column = snapshot.columns[kind];
+      if (column === undefined) return [];
+      return [
+        {
+          kind,
+          column,
+          title: t(
+            kind === "dispatcher"
+              ? "model.menu.teamLeaders"
+              : "model.menu.subagents",
+          ),
+          icon:
+            kind === "dispatcher" ? (
+              <TeamLeaderComposerIcon size={16} />
+            ) : (
+              <WorkerComposerIcon size={16} />
+            ),
+        },
+      ];
+    });
+
     return (
       <span className={MODEL_MENU_CLASS} ref={seatRef}>
         <style>{MODEL_MENU_CSS}</style>
@@ -819,7 +894,11 @@ export function createComposerModelMenu(
           title={buttonLabel}
           onClick={toggle}
         >
-          <DispatcherComposerIcon size={16} />
+          {snapshot.role === "team-leader" ? (
+            <TeamLeaderComposerIcon size={16} />
+          ) : (
+            <DispatcherComposerIcon size={16} />
+          )}
         </button>
         {open && position !== null ? (
           <dialog
@@ -835,29 +914,24 @@ export function createComposerModelMenu(
             }}
           >
             <div className={`${MODEL_MENU_CLASS}__title`}>{menuTitle}</div>
-            <div className={`${MODEL_MENU_CLASS}__columns`}>
-              <ModelColumn
-                kind="dispatcher"
-                title={t("model.menu.dispatchers")}
-                icon={<DispatcherComposerIcon size={16} />}
-                column={snapshot.dispatcher}
-                enabled={snapshot.enabled}
-                pending={pending}
-                loading={refreshing}
-                t={t}
-                onPick={pick}
-              />
-              <ModelColumn
-                kind="worker"
-                title={t("model.menu.subagents")}
-                icon={<WorkerComposerIcon size={16} />}
-                column={snapshot.worker}
-                enabled={snapshot.enabled}
-                pending={pending}
-                loading={refreshing}
-                t={t}
-                onPick={pick}
-              />
+            <div
+              className={`${MODEL_MENU_CLASS}__columns`}
+              data-columns={columnViews.length}
+            >
+              {columnViews.map((view) => (
+                <ModelColumn
+                  key={view.kind}
+                  kind={view.kind}
+                  title={view.title}
+                  icon={view.icon}
+                  column={view.column}
+                  enabled={snapshot.enabled}
+                  pending={pending}
+                  loading={refreshing}
+                  t={t}
+                  onPick={pick}
+                />
+              ))}
             </div>
             {snapshot.note === null ? null : (
               <p className={`${MODEL_MENU_CLASS}__note`}>{snapshot.note}</p>

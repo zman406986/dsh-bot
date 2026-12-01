@@ -210,27 +210,6 @@ export {
   restartUnknownStateLine,
 } from "./restart-notice.js";
 export {
-  createDispatcherSteerCommand,
-  DISPATCHER_STEER_COMMAND,
-  DISPATCHER_STEER_COPY_EN,
-  DISPATCHER_STEER_COPY_ZH,
-  DISPATCHER_STEER_DESCRIPTION,
-  DISPATCHER_STEER_INPUT_HINT,
-  DISPATCHER_STEER_NOT_ACTIVE,
-  DISPATCHER_STEER_NOT_DISPATCHER,
-  DISPATCHER_STEER_USAGE,
-  dispatcherSteerCopy,
-  dispatcherSteerNotRunning,
-  dispatcherSteerSuccess,
-  dispatcherSteerUnknownWorker,
-  parseSteerInput,
-  registerDispatcherSteerCommand,
-  steerRefusalCopy,
-  type DispatcherSteerCopy,
-  type ParsedSteerInput,
-  type RegisterDispatcherSteerCommandOptions,
-} from "./steer-command.js";
-export {
   PLUGIN_NAME,
   PEER_WAKE_CUE,
   RESUME_WAKE_CUE,

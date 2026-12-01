@@ -99,9 +99,14 @@
  * bottom edge, so the row cell still fits. The worker portrait is exported as
  * {@link ThirdClassPortrait} but NOT composed — the declined worker seat still
  * draws {@link WORKER_GLYPH}, and no resolver, glyph factory or sidebar mapping
- * gained a worker branch. {@link DispatcherComposerIcon} and
- * {@link WorkerComposerIcon} are the same drawings as size-aware standalone
- * icons that need no stylesheet, for surfaces outside the sidebar.
+ * gained a worker branch. {@link DispatcherComposerIcon},
+ * {@link TeamLeaderComposerIcon} and {@link WorkerComposerIcon} are the same
+ * drawings as size-aware standalone icons that need no stylesheet, for
+ * surfaces outside the sidebar. The menu-tier redraw (2026-12-01) narrowed
+ * every head by one unit per side (rounded x=2.9 w=10.2, square x=2.6
+ * w=10.8) and kept each rounded side ear anchored at its outer edge while
+ * extending it inward (x=.8 w=2.1 and x=13.1 w=2.1), so the narrower head
+ * still meets both ears.
  */
 
 import type { JSX } from "react";
@@ -277,15 +282,15 @@ function PortraitShapes(props: {
           <rect
             x=".8"
             y="8.4"
-            width="1.1"
+            width="2.1"
             height="2.4"
             rx=".55"
             fill="currentColor"
           />
           <rect
-            x="14.1"
+            x="13.1"
             y="8.4"
-            width="1.1"
+            width="2.1"
             height="2.4"
             rx=".55"
             fill="currentColor"
@@ -294,9 +299,9 @@ function PortraitShapes(props: {
       ) : null}
       {/* Head: a rounded shell or a square box, with a whisper of fill. */}
       <rect
-        x={rounded ? 1.9 : 1.6}
+        x={rounded ? 2.9 : 2.6}
         y={PORTRAIT_HEAD_TOP}
-        width={rounded ? 12.2 : 12.8}
+        width={rounded ? 10.2 : 10.8}
         height={PORTRAIT_HEAD_HEIGHT}
         rx={rounded ? 2.6 : 1.5}
         fill="currentColor"
@@ -450,6 +455,13 @@ export function DispatcherComposerIcon(props: {
   readonly size?: number;
 }): JSX.Element {
   return <ComposerPortrait size={props.size} bars={1} shell="rounded" />;
+}
+
+/** The 2-bar team-leader portrait as a standalone, size-aware icon. */
+export function TeamLeaderComposerIcon(props: {
+  readonly size?: number;
+}): JSX.Element {
+  return <ComposerPortrait size={props.size} bars={2} shell="square" />;
 }
 
 /** The 3-bar worker-class portrait as a standalone, size-aware icon. */

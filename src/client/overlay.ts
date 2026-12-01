@@ -94,9 +94,9 @@ export interface LocaleDictionary {
  * detail rows and the degraded-row fallback. Outcome values and check-row
  * status labels stay verbatim payload/core vocabulary, never localized.
  *
- * Ticket 40 adds the per-row steer affordance copy: the button, the
- * post-prefill hint (focus is not exposed so the user must review and send),
- * and the copy-only fallback for when the composer draft is unreachable.
+ * Ticket 40's per-row steer affordance copy (button, post-prefill hint, and
+ * copy-only fallback) was removed with the human steer command (menu-tier
+ * cleanup, 2026-12-01): steering is the dispatcher's `steer_worker` tool.
  *
  * Ticket 89 (2026-09-19): the capsule-era copy — the ticket-38 chip labels,
  * the ticket-39 activation row, the ticket-40 action/stop phrasing, the
@@ -265,14 +265,6 @@ export const localeDictionary: LocaleDictionary = {
     // panel claim was removed by ticket 134 (ADR-0024: no panel is mounted).
     "activation.presence-hint":
       "The dispatcher reports progress as it works; results arrive in this chat as they finish.",
-    // Ticket 40: the per-row steer affordance. The hint renders after a
-    // successful prefill (focus is not exposed — review and send); the
-    // fallback is the copy-only degrade for when the draft is unreachable.
-    "roster.steer.button": "Steer",
-    "roster.steer.hint":
-      "Placed in the composer for {worker} — review and send.",
-    "roster.steer.copy-fallback":
-      "Composer not reachable here — type /dispatcher-steer {worker} followed by your instruction in this chat.",
     // Ticket 47: the Settings → 插件配置 card. The title is the plugin's
     // display name; the enabled hint states the ADR-0005 rule in the user's
     // words (a saved change lands in NEW chats — the running chat keeps the
@@ -460,12 +452,14 @@ export const localeDictionary: LocaleDictionary = {
     "indicator.dispatcher": "Dispatcher",
     "indicator.team-leader": "Summoned dispatcher",
     "indicator.worker": "Worker",
-    // Composer model menu: the two-column route picker in the stock composer's
-    // dock. All of it stays invisible unless the host answers eligible:true for
-    // the session, so ordinary chats and workers never see these strings.
+    // Composer model menu: the role-scoped route picker in the stock composer's
+    // dock — two columns for a root dispatcher (its team-leader and subagent
+    // routes), one ("Subagents") for a spawned team leader. All of it stays
+    // invisible unless the host answers eligible:true for the session, so
+    // ordinary chats and workers never see these strings.
     "model.menu.button": "Choose models",
     "model.menu.title": "Models",
-    "model.menu.dispatchers": "Dispatchers",
+    "model.menu.teamLeaders": "Team leaders",
     "model.menu.subagents": "Subagents",
     "model.menu.default": "Default",
     "model.menu.loading": "Loading models…",
@@ -608,10 +602,6 @@ export const localeDictionary: LocaleDictionary = {
     "toolview.cause.failed": "出了点问题",
     "activation.presence-hint":
       "调度器会在工作中随时汇报进度；结果完成后会直接送达本聊天。",
-    "roster.steer.button": "中途指示",
-    "roster.steer.hint": "已为 {worker} 填入输入框——请检查后发送。",
-    "roster.steer.copy-fallback":
-      "此处无法访问输入框——请在本聊天中输入 /dispatcher-steer {worker} 加上你的指示。",
     // Ticket 47：设置 → 插件配置 卡片。标题即插件显示名；启用项的说明用用户的话
     // 说清 ADR-0005 规则（保存的更改对新会话生效——当前会话沿用启动时的开关值），
     // 以免这个控件被读成实时开关。
@@ -768,7 +758,7 @@ export const localeDictionary: LocaleDictionary = {
     // 输入框模型菜单（仅当宿主返回 eligible:true 时显示）。
     "model.menu.button": "选择模型",
     "model.menu.title": "模型",
-    "model.menu.dispatchers": "调度器",
+    "model.menu.teamLeaders": "团队负责人",
     "model.menu.subagents": "子代理",
     "model.menu.default": "默认",
     "model.menu.loading": "正在加载模型…",

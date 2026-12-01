@@ -65,7 +65,6 @@ export const ACTIVATION_PRESENCE_HINT =
 /** Success copy shown in the activated chat. */
 export const DISPATCHER_START_SUCCESS =
   "Dispatcher active in this chat. Workers spawned here report back here; " +
-  "use /dispatcher-steer to nudge a running worker. " +
   ACTIVATION_PRESENCE_HINT;
 
 /**
@@ -84,17 +83,17 @@ export const ACTIVATION_NOTICE_SUMMARY = "Dispatcher active in this chat.";
  * collapsed row (`white-space: nowrap` + ellipsis) and builds a body only
  * when the text contains a newline (`dsh-client-ui-chat/lib/client.js:8489`,
  * `:8499-8501`), so this line must be self-contained and short enough to read
- * in full: dispatcher active, results arrive in this chat, and
- * `/dispatcher-steer` nudges a running worker.
+ * in full: dispatcher active and results arrive in this chat.
  *
- * Measured against the shipped row at 13px: 67 characters render 372px wide,
- * with no clipping down to a 480px chat column; the content column itself is
+ * Measured against the shipped row at 13px: the pre-cleanup 67-character line
+ * rendered 372px wide with no clipping down to a 480px chat column, and the
+ * current shorter line stays well inside that; the content column itself is
  * `clamp(680px, 64% of the conversation column, 920px)`. Deliberately separate
- * from {@link DISPATCHER_START_SUCCESS}, whose 208-character paragraph stays
- * the deferred notice body.
+ * from {@link DISPATCHER_START_SUCCESS}, whose paragraph stays the deferred
+ * notice body.
  */
 export const ACTIVATION_COMMAND_CARD_TEXT =
-  "Dispatcher active. Results arrive here; /dispatcher-steer to nudge.";
+  "Dispatcher active. Results arrive here.";
 
 /**
  * The /dsh-bot card for a BARE command: activation stood and, by design, no

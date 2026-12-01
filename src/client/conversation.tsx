@@ -18,8 +18,9 @@
  * - the composer is a plain textarea + send: NO draft persistence of any
  *   kind (component state only; switching sessions remounts it and the
  *   draft is gone — recorded, never simulated: ADR-0018 U-B), no attachments
- *   UI, no special steer UI (plain text; the roster rows' `/dispatcher-steer`
- *   prefill affordance remains the power path), and NO stop/cancel
+ *   UI, no special steer UI (plain text; the human steer command and the
+ *   roster prefill were removed — steering is the dispatcher's `steer_worker`
+ *   tool), and NO stop/cancel
  *   affordance anywhere (area 7 conformity — the verified scoped
  *   `IConversation.cancel` verb is deliberately unused, recorded on the
  *   ticket).

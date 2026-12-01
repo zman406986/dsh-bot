@@ -42,16 +42,11 @@
  *   reached. See {@link scopedConversation} for the citations. This is the
  *   path the wrapper shell's conversation composer rides (ticket 80).
  *
- * **Per-row steer affordance** — prefill only, per seam 3's verdict:
- * `ctx.conversation.input.for(actx).setDraft(text)` writes
- * `/dispatcher-steer <workerId> ` into the composer draft (caret at end).
- * Focus is NOT exposed to plugins, so the affordance pairs the prefill with
- * a locale hint ("placed in the composer — review and send"); when the
- * session scope or the input resolver is unavailable, it degrades to the
- * copy-only fallback (type the command in this chat). The steer TRANSPORT is
- * unchanged and host-side (the `/dispatcher-steer` command → core last-wins
- * queue, `src/adapter/steer-command.ts`) — this module never steers; it only
- * fills the user's own draft.
+ * **No human steer affordance** (menu-tier cleanup, 2026-12-01): the roster's
+ * per-row "steer" button and its `/dispatcher-steer` draft prefill are gone,
+ * together with the human command. Steering is the dispatcher's `steer_worker`
+ * tool (core last-wins queue); the human asks the dispatcher in plain
+ * language. This module never steers.
  *
  * Ticket 89 (2026-09-19): the capsule-era activation machinery — the start/
  * stop intents, the CAPSULE_ACTION_* + CAPSULE_STOP_MESSAGE_KEY copy keys,
@@ -68,20 +63,6 @@ import type {
   ScopedAgentContextLike,
   ScopedConversationLike,
 } from "./context.js";
-
-/** The steer command name used for the per-row prefill (power path). */
-export const DISPATCHER_STEER_LINE = "/dispatcher-steer";
-
-/**
- * Exactly what the per-row steer affordance writes into the composer:
- * the exact-target power path with a trailing space, ready for the user's
- * instruction (ticket 40: `/dispatcher-steer <workerId> `). The command is
- * never REQUIRED — plain language in the activated chat stays the primary
- * steer path (design-17 §4.4).
- */
-export function steerCommandPrefill(workerId: string): string {
-  return `${DISPATCHER_STEER_LINE} ${workerId} `;
-}
 
 /** Result of one command-path send (the host's command transaction). */
 export type CommandSendResult =
@@ -264,70 +245,4 @@ export function bindCommandTransport(sources: TransportSources): CommandTranspor
       return { kind: "sent" };
     },
   };
-}
-
-/** Per-row steer outcome: the draft was written, or prefill was impossible. */
-export type SteerPrefillOutcome =
-  | { readonly kind: "prefilled" }
-  | { readonly kind: "unavailable" };
-
-/** Locale key for the per-row steer affordance button. */
-export const ROSTER_STEER_BUTTON_KEY = "roster.steer.button";
-
-/** Locale key for the post-prefill hint ({workerId} substituted). */
-export const ROSTER_STEER_HINT_KEY = "roster.steer.hint";
-
-/** Locale key for the copy-only fallback when prefill is impossible. */
-export const ROSTER_STEER_COPY_FALLBACK_KEY = "roster.steer.copy-fallback";
-
-/**
- * Lazy sources for the steer prefill's verified seam (ticket 36 §3): the
- * sessions service (scope) and the conversation input resolver, plus the
- * current session id.
- *
- * 0.2.x removed the feed's `current` selection (`SessionListState` carries no
- * such field; selection is view-owned). The caller therefore supplies the
- * session the user is looking at — the shell mount passes its own selection
- * store — instead of reading a selection the host no longer tracks.
- */
-export interface SteerPrefillSources {
-  sessions(): ClientSessionsLike | undefined;
-  conversation(): ClientConversationLike | undefined;
-  /** The selected session id (the view owner's selection), if any. */
-  currentSessionId?(): string | undefined;
-}
-
-/**
- * Prefill the host composer draft with `/dispatcher-steer <workerId> ` for
- * one roster row (ticket 40), via the verified resolver path
- * `ctx.conversation.input.for(actx).setDraft(text)`. Focus is NOT part of
- * the seam (package-internal to the composer) — the caller pairs a
- * `prefilled` result with the locale hint; `unavailable` (no session, no
- * scope, no resolver, or a throwing read) degrades to the copy-only
- * fallback. Never touches the host-side steer transport.
- */
-export function tryPrefillSteer(
-  sources: SteerPrefillSources,
-  workerId: string,
-): SteerPrefillOutcome {
-  const sessions = sources.sessions();
-  const conversation = sources.conversation();
-  if (sessions === undefined || conversation === undefined) {
-    return { kind: "unavailable" };
-  }
-  const sessionId = sources.currentSessionId?.();
-  if (typeof sessionId !== "string" || sessionId.length === 0) {
-    return { kind: "unavailable" };
-  }
-  try {
-    // Inside the try: `sessions.scope` is a host service call and a
-    // host-shaped scope can throw at the read. A throw is the honest
-    // "prefill unreachable", never a crash out of a click handler.
-    const actx = sessions.scope(sessionId);
-    if (actx == null) return { kind: "unavailable" };
-    conversation.input.for(actx).setDraft(steerCommandPrefill(workerId));
-    return { kind: "prefilled" };
-  } catch {
-    return { kind: "unavailable" };
-  }
 }

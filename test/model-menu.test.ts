@@ -5,8 +5,11 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 import {
   buildModelMenuState,
+  modelMenuColumnClasses,
+  modelMenuWriteRefusal,
   parseModelMenuPatch,
   routeSelectableError,
+  TEAM_LEADER_WRITE_REFUSAL,
   type BuildModelMenuInput,
   type ModelMenuCatalog,
   type ModelMenuState,
@@ -47,6 +50,7 @@ function input(overrides: Partial<BuildModelMenuInput> = {}): BuildModelMenuInpu
   return {
     sessionId: "session-1",
     eligible: true,
+    role: "dispatcher",
     mode: "all",
     subsetRoutes: [],
     catalog: CATALOG,
@@ -72,11 +76,11 @@ describe("model menu state (ADR-0038)", () => {
     assert.equal(state.policy.live, true);
     assert.deepEqual(state.policy.allowed, [ROUTE_A, ROUTE_B]);
     assert.equal(state.policy.note, undefined);
-    assert.deepEqual(state.columns.dispatcher.default, ROUTE_A);
-    assert.deepEqual(state.columns.dispatcher.selected, null);
-    assert.deepEqual(state.columns.worker.default, null);
-    assert.deepEqual(state.columns.worker.selected, ROUTE_B);
-    assert.deepEqual(state.columns.dispatcher.options, [
+    assert.deepEqual(state.columns.dispatcher!.default, ROUTE_A);
+    assert.deepEqual(state.columns.dispatcher!.selected, null);
+    assert.deepEqual(state.columns.worker!.default, null);
+    assert.deepEqual(state.columns.worker!.selected, ROUTE_B);
+    assert.deepEqual(state.columns.dispatcher!.options, [
       { provider: "prov-a", model: "alpha", label: "Alpha" },
       { provider: "prov-b", model: "beta" },
     ]);
@@ -86,7 +90,7 @@ describe("model menu state (ADR-0038)", () => {
     const locked = buildModelMenuState(input({ mode: "locked" }));
     assert.equal(locked.policy.enabled, false);
     assert.deepEqual(locked.policy.allowed, []);
-    assert.deepEqual(locked.columns.dispatcher.options, []);
+    assert.deepEqual(locked.columns.dispatcher!.options, []);
     assert.equal(
       locked.policy.note?.includes("model-choice lock is on"),
       true,
@@ -99,9 +103,29 @@ describe("model menu state (ADR-0038)", () => {
     // prov-c/gamma is not in the catalog: offering it would hand the spawn
     // path a route the model cannot actually run.
     assert.deepEqual(subset.policy.allowed, [ROUTE_A]);
-    assert.deepEqual(subset.columns.worker.options, [
+    assert.deepEqual(subset.columns.worker!.options, [
       { provider: "prov-a", model: "alpha", label: "Alpha" },
     ]);
+  });
+
+  it("scopes columns by role: root dispatcher both, team leader only workers", () => {
+    const root = buildModelMenuState(input({ role: "dispatcher" }));
+    assert.equal(root.role, "dispatcher");
+    assert.deepEqual(modelMenuColumnClasses(root.role), ["dispatcher", "worker"]);
+    assert.deepEqual(Object.keys(root.columns).sort(), ["dispatcher", "worker"]);
+
+    const leader = buildModelMenuState(input({ role: "team-leader" }));
+    assert.equal(leader.role, "team-leader");
+    assert.deepEqual(modelMenuColumnClasses(leader.role), ["worker"]);
+    assert.deepEqual(Object.keys(leader.columns), ["worker"]);
+    assert.equal(leader.columns.dispatcher, undefined);
+  });
+
+  it("refuses a team leader's own-key dispatcher write, including a clear", () => {
+    assert.equal(modelMenuWriteRefusal("dispatcher", { dispatcher: ROUTE_A }), undefined);
+    assert.equal(modelMenuWriteRefusal("team-leader", { worker: ROUTE_A }), undefined);
+    const refusal = modelMenuWriteRefusal("team-leader", { dispatcher: null });
+    assert.deepEqual(refusal, { status: 403, message: TEAM_LEADER_WRITE_REFUSAL });
   });
 
   it("reports a snapshot runtime and an unreadable catalog honestly", () => {
