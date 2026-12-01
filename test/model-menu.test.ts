@@ -8,6 +8,7 @@ import {
   modelMenuColumnClasses,
   modelMenuWriteRefusal,
   parseModelMenuPatch,
+  planModelMenuWrite,
   routeSelectableError,
   TEAM_LEADER_WRITE_REFUSAL,
   type BuildModelMenuInput,
@@ -81,31 +82,46 @@ describe("model menu state (ADR-0038)", () => {
     assert.deepEqual(state.columns.worker!.default, null);
     assert.deepEqual(state.columns.worker!.selected, ROUTE_B);
     assert.deepEqual(state.columns.dispatcher!.options, [
-      { provider: "prov-a", model: "alpha", label: "Alpha" },
-      { provider: "prov-b", model: "beta" },
+      { provider: "prov-a", model: "alpha", label: "Alpha", unlocked: true },
+      { provider: "prov-b", model: "beta", unlocked: true },
     ]);
   });
 
-  it("locked offers no option; subset offers only its rows that the catalog still carries", () => {
+  it("locked mode offers the full live catalog and enables the menu as the unlock path", () => {
     const locked = buildModelMenuState(input({ mode: "locked" }));
-    assert.equal(locked.policy.enabled, false);
+    assert.equal(locked.policy.enabled, true);
     assert.deepEqual(locked.policy.allowed, []);
-    assert.deepEqual(locked.columns.dispatcher!.options, []);
-    assert.equal(
-      locked.policy.note?.includes("model-choice lock is on"),
-      true,
-      "the lock note explains the empty list",
+    assert.deepEqual(locked.columns.dispatcher!.options, [
+      { provider: "prov-a", model: "alpha", label: "Alpha", unlocked: false },
+      { provider: "prov-b", model: "beta", unlocked: false },
+    ]);
+    assert.deepEqual(locked.columns.worker!.options, [
+      { provider: "prov-a", model: "alpha", label: "Alpha", unlocked: false },
+      { provider: "prov-b", model: "beta", unlocked: false },
+    ]);
+    assert.match(
+      locked.policy.note ?? "",
+      /choosing a route here unlocks it/,
+      "the lock note says a pick is itself the unlock",
     );
+  });
 
+  it("subset mode offers every live route and marks only the current rows unlocked", () => {
     const subset = buildModelMenuState(
       input({ mode: "subset", subsetRoutes: [ROUTE_A, ROUTE_C] }),
     );
+    assert.equal(subset.policy.enabled, true);
     // prov-c/gamma is not in the catalog: offering it would hand the spawn
     // path a route the model cannot actually run.
     assert.deepEqual(subset.policy.allowed, [ROUTE_A]);
     assert.deepEqual(subset.columns.worker!.options, [
-      { provider: "prov-a", model: "alpha", label: "Alpha" },
+      { provider: "prov-a", model: "alpha", label: "Alpha", unlocked: true },
+      { provider: "prov-b", model: "beta", unlocked: false },
     ]);
+    assert.match(
+      subset.policy.note ?? "",
+      /Choosing a route outside the current unlocked set unlocks it/,
+    );
   });
 
   it("scopes columns by role: root dispatcher both, team leader only workers", () => {
@@ -137,6 +153,28 @@ describe("model menu state (ADR-0038)", () => {
     assert.equal(state.policy.note?.includes("snapshots its subagent model allowance"), true);
     assert.equal(state.policy.note?.includes("catalog could not be read"), true);
   });
+
+  it("an unreadable catalog falls back to the allowed routes and keeps locked mode disabled", () => {
+    const unreadable: ModelMenuCatalog = { entries: [], unavailable: true };
+    const subset = buildModelMenuState(
+      input({ mode: "subset", subsetRoutes: [ROUTE_A, ROUTE_C], catalog: unreadable }),
+    );
+    assert.equal(subset.policy.enabled, true);
+    assert.deepEqual(subset.policy.allowed, [ROUTE_A, ROUTE_C]);
+    assert.deepEqual(subset.columns.worker!.options, [
+      { provider: "prov-a", model: "alpha", unlocked: true },
+      { provider: "prov-c", model: "gamma", unlocked: true },
+    ]);
+    assert.match(subset.policy.note ?? "", /catalog could not be read/);
+
+    const locked = buildModelMenuState(
+      input({ mode: "locked", catalog: unreadable }),
+    );
+    assert.equal(locked.policy.enabled, false);
+    assert.deepEqual(locked.policy.allowed, []);
+    assert.deepEqual(locked.columns.dispatcher!.options, []);
+    assert.match(locked.policy.note ?? "", /model-choice lock is on/);
+  });
 });
 
 describe("model menu request validation", () => {
@@ -166,6 +204,71 @@ describe("model menu request validation", () => {
     assert.equal(routeSelectableError(ROUTE_A, [ROUTE_A]), undefined);
     assert.match(routeSelectableError(ROUTE_C, [ROUTE_A]) ?? "", /not allowed/);
     assert.match(routeSelectableError(ROUTE_A, []) ?? "", /no route is selectable/);
+  });
+});
+
+describe("model menu unlock plan", () => {
+  it("a locked pick unlocks exactly the chosen routes", () => {
+    const state = buildModelMenuState(input({ mode: "locked" }));
+    assert.deepEqual(
+      planModelMenuWrite({
+        state,
+        mode: "locked",
+        patch: { dispatcher: ROUTE_A, worker: ROUTE_B },
+      }),
+      { ok: true, unlockRoutes: [ROUTE_A, ROUTE_B] },
+    );
+  });
+
+  it("a subset pick unions the existing allowance so no allowed route is dropped", () => {
+    const state = buildModelMenuState(
+      input({ mode: "subset", subsetRoutes: [ROUTE_A] }),
+    );
+    assert.deepEqual(state.policy.allowed, [ROUTE_A]);
+    assert.deepEqual(
+      planModelMenuWrite({ state, mode: "subset", patch: { worker: ROUTE_B } }),
+      { ok: true, unlockRoutes: [ROUTE_A, ROUTE_B] },
+    );
+    // Picking an already-unlocked route needs no policy write at all.
+    assert.deepEqual(
+      planModelMenuWrite({ state, mode: "subset", patch: { worker: ROUTE_A } }),
+      { ok: true, unlockRoutes: [] },
+    );
+  });
+
+  it("all mode and an explicit clear never need an unlock write", () => {
+    const all = buildModelMenuState(input());
+    assert.deepEqual(
+      planModelMenuWrite({ state: all, mode: "all", patch: { worker: ROUTE_B } }),
+      { ok: true, unlockRoutes: [] },
+    );
+    const locked = buildModelMenuState(input({ mode: "locked" }));
+    assert.deepEqual(
+      planModelMenuWrite({ state: locked, mode: "locked", patch: { dispatcher: null } }),
+      { ok: true, unlockRoutes: [] },
+    );
+  });
+
+  it("refuses a route the state did not offer (the POST's 400)", () => {
+    const state = buildModelMenuState(
+      input({
+        mode: "subset",
+        subsetRoutes: [ROUTE_A],
+        catalog: {
+          entries: [{ provider: "prov-a", model: "alpha", label: "Alpha" }],
+          unavailable: false,
+        },
+      }),
+    );
+    const plan = planModelMenuWrite({
+      state,
+      mode: "subset",
+      patch: { worker: ROUTE_B },
+    });
+    assert.equal(plan.ok, false);
+    if (plan.ok) return;
+    assert.match(plan.error, /not allowed/);
+    assert.equal(modelMenuError(400, plan.error).status, 400);
   });
 });
 

@@ -15,6 +15,7 @@ import type { DshHost } from "./core/dsh-host.js";
 import type { RebuildReport } from "./core/durability.js";
 import { createModelChoiceAccessor } from "./core/model-choice.js";
 import {
+  runModelChoiceAction,
   syncAllModeIfActive,
   type ModelChoiceActionDeps,
 } from "./core/model-choice-action.js";
@@ -40,7 +41,7 @@ import {
   buildModelMenuState,
   modelMenuWriteRefusal,
   parseModelMenuPatch,
-  routeSelectableError,
+  planModelMenuWrite,
   type ModelMenuCatalog,
   type ModelMenuRole,
   type ModelMenuState,
@@ -48,7 +49,6 @@ import {
 import {
   mergeSummonModelDefaults,
   normalizeSummonModelDefaults,
-  SUMMON_MODEL_CLASSES,
   type SummonModelDefaults,
 } from "./core/session-model-defaults.js";
 import {
@@ -3114,15 +3114,46 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
         if (refusal !== undefined) {
           return modelMenuError(refusal.status, refusal.message);
         }
-        for (const cls of SUMMON_MODEL_CLASSES) {
-          const route = parsed.patch[cls];
-          if (route === undefined || route === null) continue;
-          const problem = routeSelectableError(route, before.policy.allowed);
-          if (problem !== undefined) return modelMenuError(400, problem);
-        }
+        // Every catalog route is selectable: the menu is the human's unlock
+        // surface. The plan validates the pick against the options this
+        // answer actually offered (all live routes, or the allowed fallback
+        // when the catalog was unreadable) and names the routes to unlock.
+        const plan = planModelMenuWrite({
+          state: before,
+          mode: modelChoice.mode(),
+          patch: parsed.patch,
+        });
+        if (!plan.ok) return modelMenuError(400, plan.error);
         const next = mergeSummonModelDefaults(current, parsed.patch);
         if (typeof markers.writeSessionModelDefaults !== "function") {
           return modelMenuError(503, "no durable store is available for the selection");
+        }
+        // A pick outside the current unlocked set is an unlock request. On
+        // failure the defaults are NOT stored: the whole menu write is refused
+        // so the session never pins a route the profile still rejects.
+        if (plan.unlockRoutes.length > 0) {
+          let unlock: Awaited<ReturnType<typeof runModelChoiceAction>>;
+          try {
+            unlock = await runModelChoiceAction(
+              "unlock",
+              "human",
+              modelChoiceActionDeps,
+              { routes: plan.unlockRoutes },
+            );
+          } catch (error) {
+            logWarning(
+              `the model-menu unlock failed for ${sessionId}: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
+            return modelMenuError(503, "could not unlock the chosen route");
+          }
+          if (!unlock.ok) {
+            return modelMenuError(
+              503,
+              unlock.failure ?? unlock.text,
+            );
+          }
         }
         try {
           await markers.writeSessionModelDefaults(sessionId, next);

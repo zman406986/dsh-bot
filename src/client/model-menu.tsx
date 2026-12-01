@@ -266,6 +266,20 @@ export function parseModelMenuPayload(
 }
 
 /**
+ * Whether the menu board has anything to pick. Options are the unlock surface:
+ * a readable catalog can offer routes while the profile is locked, and a stale
+ * host may still report `enabled:false`. The routes, not that legacy flag,
+ * decide whether the controls are usable.
+ */
+export function modelMenuControlsEnabled(
+  snapshot: Pick<ModelMenuSnapshot, "columnKinds" | "columns">,
+): boolean {
+  return snapshot.columnKinds.some(
+    (kind) => (snapshot.columns[kind]?.options.length ?? 0) > 0,
+  );
+}
+
+/**
  * The host's role field, or - for an older host that predates it - the role
  * implied by the columns it sent. An unknown role string is malformed.
  */
@@ -805,6 +819,11 @@ export function createComposerModelMenu(
     const buttonLabel = t("model.menu.button");
     const menuTitle = t("model.menu.title");
     const busy = pending !== null;
+    // The routes are the unlock surface. The host's `enabled` flag is only a
+    // legacy hint: a readable catalog can offer routes under a locked profile,
+    // and a stale host may still say false. Enable exactly when there is a
+    // route to pick; only a genuinely empty board shows the disabled hint.
+    const controlsEnabled = modelMenuControlsEnabled(snapshot);
 
     const toggle = (): void => {
       if (open) {
@@ -822,7 +841,7 @@ export function createComposerModelMenu(
     };
 
     const pick = (kind: ModelColumnKind, route: ModelRoute | null): void => {
-      if (pending !== null || !snapshot.enabled) return;
+      if (pending !== null || !controlsEnabled) return;
       // A pick must win over the open-time refresh: otherwise a slow GET
       // answered before the POST could put the old selection back.
       refreshRef.current?.abort();
@@ -925,7 +944,7 @@ export function createComposerModelMenu(
                   title={view.title}
                   icon={view.icon}
                   column={view.column}
-                  enabled={snapshot.enabled}
+                  enabled={controlsEnabled}
                   pending={pending}
                   loading={refreshing}
                   t={t}
@@ -951,7 +970,7 @@ export function createComposerModelMenu(
                   {t("model.menu.saved")}
                 </span>
               ) : null}
-              {snapshot.enabled ? null : (
+              {controlsEnabled ? null : (
                 <span className={`${MODEL_MENU_CLASS}__hint`}>
                   {t("model.menu.disabled")}
                 </span>

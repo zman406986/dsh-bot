@@ -14,10 +14,14 @@
  *       worker:     { ... },
  *     } }
  *
- * "Options" are the routes an explicit summon selection may actually use
- * under the plugin's live model-choice policy AND the live catalog. A route
- * outside that set is refused by the write validator too, so the menu never
- * offers a choice the spawn path (or the tool gate) would reject.
+ * "Options" are EVERY route on the live catalog, whether or not the current
+ * model-choice mode allows it: the menu is the human's unlock surface, so a
+ * pick outside the unlocked set stores the per-session default AND unlocks
+ * that route through the shared model-choice action. `policy.allowed` stays
+ * the currently unlocked set (for display), and each option carries
+ * `unlocked` so a client can distinguish them without re-deriving policy.
+ * When the catalog is unreadable the options fall back to `policy.allowed`,
+ * exactly the old behavior, and the policy note says so.
  *
  * `columns` is a PARTIAL record: it carries only the summon classes the
  * acting session may control. A root dispatcher (the human's own chat) owns
@@ -42,6 +46,8 @@ import {
 /** One selectable route; `label` is a display name when the catalog has one. */
 export interface ModelMenuOption extends ModelRoute {
   readonly label?: string;
+  /** True when `policy.allowed` already carries this route. */
+  readonly unlocked?: boolean;
 }
 
 /** What the catalog half of the builder needs. */
@@ -136,6 +142,21 @@ function optionKey(route: ModelRoute): string {
   return `${route.provider}\u0000${route.model}`;
 }
 
+/** Deduplicate canonical routes, preserving first-seen order. */
+function uniqueRoutes(routes: readonly ModelRoute[]): ModelRoute[] {
+  const out: ModelRoute[] = [];
+  const seen = new Set<string>();
+  for (const route of routes) {
+    const usable = usableModelRoute(route);
+    if (usable === undefined) continue;
+    const key = optionKey(usable);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(usable);
+  }
+  return out;
+}
+
 /**
  * Allowed routes for THIS session, live. `locked` allows no explicit route;
  * `all` allows every live catalog route; `subset` allows exactly its rows,
@@ -186,9 +207,43 @@ function optionsOf(
   return allowed.map((route) => {
     const label = labels.get(optionKey(route));
     return label === undefined
-      ? { provider: route.provider, model: route.model }
-      : { provider: route.provider, model: route.model, label };
+      ? { provider: route.provider, model: route.model, unlocked: true }
+      : { provider: route.provider, model: route.model, label, unlocked: true };
   });
+}
+
+/**
+ * The options the menu shows. A readable catalog offers every route it lists
+ * (the menu itself unlocks a pick); an unreadable one falls back to the
+ * routes the stored policy already names, exactly the old behavior.
+ */
+export function modelMenuOptionsFor(input: {
+  readonly mode: ModelChoiceMode;
+  readonly allowed: readonly ModelRoute[];
+  readonly catalog: ModelMenuCatalog;
+}): ModelMenuOption[] {
+  if (input.catalog.unavailable) return optionsOf(input.allowed, input.catalog);
+  const allowedKeys = new Set(input.allowed.map(optionKey));
+  const out: ModelMenuOption[] = [];
+  const seen = new Set<string>();
+  for (const entry of input.catalog.entries) {
+    const route = usableModelRoute(entry);
+    if (route === undefined) continue;
+    const key = optionKey(route);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const label =
+      typeof entry.label === "string" && entry.label.trim() !== ""
+        ? entry.label.trim()
+        : undefined;
+    out.push({
+      provider: route.provider,
+      model: route.model,
+      ...(label === undefined ? {} : { label }),
+      unlocked: input.mode === "all" || allowedKeys.has(key),
+    });
+  }
+  return out;
 }
 
 function policyNote(input: BuildModelMenuInput): string | undefined {
@@ -198,10 +253,18 @@ function policyNote(input: BuildModelMenuInput): string | undefined {
     lines.push(
       "The live model catalog could not be read, so the selectable routes are limited to what the stored policy already names.",
     );
-  }
-  if (input.mode === "locked") {
+    if (input.mode === "locked") {
+      lines.push(
+        "The model-choice lock is on: no explicit spawn model is accepted, so no route can be selected here.",
+      );
+    }
+  } else if (input.mode === "locked") {
     lines.push(
-      "The model-choice lock is on: no explicit spawn model is accepted, so no route can be selected here.",
+      "The model-choice lock is on; choosing a route here unlocks it.",
+    );
+  } else if (input.mode === "subset") {
+    lines.push(
+      "Choosing a route outside the current unlocked set unlocks it.",
     );
   }
   for (const note of input.notes ?? []) {
@@ -213,9 +276,20 @@ function policyNote(input: BuildModelMenuInput): string | undefined {
 
 export function buildModelMenuState(input: BuildModelMenuInput): ModelMenuState {
   const allowed = allowedRoutesForMenu(input);
-  const options = optionsOf(allowed, input.catalog);
+  const options = modelMenuOptionsFor({
+    mode: input.mode,
+    allowed,
+    catalog: input.catalog,
+  });
+  // A readable catalog makes the menu usable even under the lock: the menu IS
+  // the unlock path. Without a catalog the old gating stays, because there is
+  // nothing to unlock a pick from. Eligibility is a separate field; the HTTP
+  // layer uses it to decide whether the session may open the menu at all.
+  const enabled = input.catalog.unavailable
+    ? input.mode !== "locked"
+    : true;
   const policy: ModelMenuPolicyView = {
-    enabled: input.mode !== "locked",
+    enabled,
     allowed,
     live: input.live,
     ...(policyNote(input) === undefined ? {} : { note: policyNote(input) as string }),
@@ -235,6 +309,81 @@ export function buildModelMenuState(input: BuildModelMenuInput): ModelMenuState 
     role: input.role,
     policy,
     columns,
+  };
+}
+
+/**
+ * The routes a menu write may pick: the state's own options. With a readable
+ * catalog that is every live route (the menu unlocks the pick); with an
+ * unreadable catalog it is the allowed set the options fell back to.
+ */
+export function modelMenuSelectableRoutes(state: ModelMenuState): ModelRoute[] {
+  for (const cls of SUMMON_MODEL_CLASSES) {
+    const column = state.columns[cls];
+    if (column !== undefined) {
+      return column.options.map((option) => ({
+        provider: option.provider,
+        model: option.model,
+      }));
+    }
+  }
+  return [];
+}
+
+/**
+ * The routes an unlock must add for a menu pick. `all` needs no write;
+ * `locked` unlocks exactly the chosen routes (there is no prior allowlist to
+ * preserve); `subset` unions the current allowlist with the chosen routes so
+ * the shared action's explicit-list write never drops an already-unlocked
+ * route. Empty means "the pick is already allowed; store the default only".
+ */
+export function menuUnlockRoutes(input: {
+  readonly mode: ModelChoiceMode;
+  readonly allowed: readonly ModelRoute[];
+  readonly chosen: readonly ModelRoute[];
+}): ModelRoute[] {
+  if (input.mode === "all") return [];
+  const allowedKeys = new Set(input.allowed.map(optionKey));
+  const chosenUnique = uniqueRoutes(input.chosen);
+  const fresh = chosenUnique.filter(
+    (route) => !allowedKeys.has(optionKey(route)),
+  );
+  if (fresh.length === 0) return [];
+  if (input.mode === "locked") return fresh;
+  return uniqueRoutes([...input.allowed, ...fresh]);
+}
+
+/** One menu write's decision: either a refusal or the routes to unlock. */
+export type ModelMenuWritePlan =
+  | { readonly ok: true; readonly unlockRoutes: readonly ModelRoute[] }
+  | { readonly ok: false; readonly error: string };
+
+/**
+ * Validate a parsed patch against the routes the menu offered and compute the
+ * unlock list. Pure: the transport runs this before touching the action or
+ * the per-session store. The team-leader refusal stays a separate gate.
+ */
+export function planModelMenuWrite(input: {
+  readonly state: ModelMenuState;
+  readonly mode: ModelChoiceMode;
+  readonly patch: SummonModelDefaultsPatch;
+}): ModelMenuWritePlan {
+  const selectable = modelMenuSelectableRoutes(input.state);
+  const chosen: ModelRoute[] = [];
+  for (const cls of SUMMON_MODEL_CLASSES) {
+    const route = input.patch[cls];
+    if (route === undefined || route === null) continue;
+    const problem = routeSelectableError(route, selectable);
+    if (problem !== undefined) return { ok: false, error: problem };
+    chosen.push(route);
+  }
+  return {
+    ok: true,
+    unlockRoutes: menuUnlockRoutes({
+      mode: input.mode,
+      allowed: input.state.policy.allowed,
+      chosen,
+    }),
   };
 }
 

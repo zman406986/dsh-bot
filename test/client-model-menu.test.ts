@@ -9,7 +9,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { parseModelMenuPayload } from "../src/client/model-menu.js";
+import {
+  modelMenuControlsEnabled,
+  parseModelMenuPayload,
+} from "../src/client/model-menu.js";
 
 const WORKER_COLUMN = { default: null, selected: null, options: [] };
 const DISPATCHER_COLUMN = {
@@ -75,5 +78,60 @@ describe("client model menu payload — role-scoped columns", () => {
       parseModelMenuPayload(payload({ worker: WORKER_COLUMN }), "session-2"),
       null,
     );
+  });
+});
+
+const UNLOCK_OPTIONS = [
+  { provider: "prov-a", model: "alpha", label: "Alpha", unlocked: true },
+  { provider: "prov-b", model: "beta", unlocked: false },
+];
+
+function unlockPayload(options: readonly unknown[], enabled: boolean): unknown {
+  return {
+    ok: true,
+    sessionId: "session-1",
+    eligible: true,
+    role: "dispatcher",
+    policy: { enabled, allowed: [], note: "The menu is the unlock path." },
+    columns: {
+      dispatcher: { default: null, selected: null, options },
+      worker: { default: null, selected: null, options },
+    },
+  };
+}
+
+describe("client model menu controls — the menu is the unlock path", () => {
+  it("reads every locked option and enables the board when any column has routes", () => {
+    const parsed = parseModelMenuPayload(
+      unlockPayload(UNLOCK_OPTIONS, true),
+      "session-1",
+    );
+    assert.ok(parsed?.snapshot);
+    assert.equal(parsed.snapshot.enabled, true);
+    assert.deepEqual(parsed.snapshot.columns.dispatcher?.options, [
+      { provider: "prov-a", model: "alpha", label: "Alpha" },
+      { provider: "prov-b", model: "beta" },
+    ]);
+    assert.deepEqual(parsed.snapshot.columns.worker?.options, [
+      { provider: "prov-a", model: "alpha", label: "Alpha" },
+      { provider: "prov-b", model: "beta" },
+    ]);
+    assert.equal(modelMenuControlsEnabled(parsed.snapshot), true);
+  });
+
+  it("still enables a pickable board when a stale host says enabled:false", () => {
+    const parsed = parseModelMenuPayload(
+      unlockPayload(UNLOCK_OPTIONS, false),
+      "session-1",
+    );
+    assert.ok(parsed?.snapshot);
+    assert.equal(parsed.snapshot.enabled, false);
+    assert.equal(modelMenuControlsEnabled(parsed.snapshot), true);
+  });
+
+  it("keeps the board disabled exactly when there are zero options", () => {
+    const parsed = parseModelMenuPayload(unlockPayload([], true), "session-1");
+    assert.ok(parsed?.snapshot);
+    assert.equal(modelMenuControlsEnabled(parsed.snapshot), false);
   });
 });
