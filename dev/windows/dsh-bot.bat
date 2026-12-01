@@ -36,7 +36,7 @@ if not exist "%DSH%" (
 )
 rem One shared version for every launcher: dev\dsh-baseline.txt. The literal
 rem fallback only covers a launcher kept beside an incomplete checkout.
-set "DSH_BASELINE=0.2.2-rc.1"
+set "DSH_BASELINE=0.2.3-alpha.3"
 if exist "%REPO%\dev\dsh-baseline.txt" for /f "usebackq delims=" %%V in ("%REPO%\dev\dsh-baseline.txt") do set "DSH_BASELINE=%%V"
 set "ROUTE=multitask"
 set "EXTRA="

@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { FakeDshHost } from "../src/core/fake-host.js";
-import { createMultitask } from "../src/core/multitask.js";
+import { createMultitask, DORMANT_WAKE_IN_FLIGHT_TTL_MS } from "../src/core/multitask.js";
 import { toPeerNotice, type PeerEnvelope } from "../src/core/peer-types.js";
 import { wrapParentCorrection } from "../src/core/steer-queue.js";
 import { createWakeBus, type WakeEvent } from "../src/core/wake-bus.js";
@@ -236,4 +236,48 @@ test("a re-presented result keeps its body out of a later wake", async () => {
     retry.includes('deliver_result(todo_id="todo-dedupe")'),
     "the stub still says how to deliver it",
   );
+});
+
+test("a dormant child revives once per death, not once per notice", async () => {
+  let now = 0;
+  const host = new FakeDshHost();
+  const core = createMultitask(host, {
+    now: () => now,
+    findDurableWorker: (workerId) =>
+      workerId === "worker-a" || workerId === "worker-b"
+        ? { parentSessionId: SESSION }
+        : undefined,
+  });
+  const dormantWakes = (workerId: string) =>
+    host.dormantWakeCalls.filter((c) => c.workerId === workerId).length;
+
+  const first = await core.steerWorker("worker-a", "first correction");
+  assert.ok(first.ok, "the first steer to a dormant child wakes it");
+  assert.equal(dormantWakes("worker-a"), 1, "exactly one dormant wake was sent");
+
+  // While the revive is in flight, further steers are refused, not re-woken.
+  const second = await core.steerWorker("worker-a", "second correction");
+  const third = await core.steerWorker("worker-a", "third correction");
+  assert.ok(!second.ok);
+  if (!second.ok) assert.equal(second.reason, "already-reviving");
+  assert.ok(!third.ok);
+  if (!third.ok) assert.equal(third.reason, "already-reviving");
+  assert.equal(dormantWakes("worker-a"), 1);
+
+  // A different child is not suppressed by worker-a's in-flight mark.
+  const other = await core.steerWorker("worker-b", "other child correction");
+  assert.ok(other.ok, "a different dormant child gets its own wake");
+  assert.equal(dormantWakes("worker-b"), 1);
+
+  // The host reports worker-a active again: a genuine later death revives it.
+  core.reclaimWorker("worker-a", SESSION);
+  const revived = await core.steerWorker("worker-a", "after revival");
+  assert.ok(revived.ok, "a revived child can be woken again after dying");
+  assert.equal(dormantWakes("worker-a"), 2);
+
+  // TTL expiry: a wake that never reported activation cannot lock the child out.
+  now += DORMANT_WAKE_IN_FLIGHT_TTL_MS;
+  const expired = await core.steerWorker("worker-b", "after ttl");
+  assert.ok(expired.ok, "the in-flight mark expires and the child wakes again");
+  assert.equal(dormantWakes("worker-b"), 2);
 });

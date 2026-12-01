@@ -1,5 +1,8 @@
 import { buildWorkerSystemPrompt } from "./prompt.js";
-import { buildWorkerToolFilter } from "./tool-barrier.js";
+import {
+  WORKER_DENIED_TOOL_CANDIDATES,
+  buildWorkerToolFilter,
+} from "./tool-barrier.js";
 import type { WorkerAgentDef } from "./agent-def.js";
 
 /**
@@ -14,9 +17,11 @@ import type { WorkerAgentDef } from "./agent-def.js";
  * - the contract registers as a scoped `deployment:persona-prefix` section,
  *   shadowing the deployment persona for that agent only and recomputed every
  *   turn, so compaction cannot drop it;
- * - the barrier restricts the scope's inherited global tools. The deny list is
- *   the candidate set intersected with live global names, because
- *   `tools.restrict()` throws on a name it does not know.
+ * - the barrier restricts the scope's inherited global tools. On legacy hosts
+ *   the deny list is the candidate set intersected with live global names,
+ *   because `tools.restrict()` throws on a name it does not know. 0.2.3
+ *   accepts unoffered names, and a PTC root hides its bindings from the
+ *   registry listing, so that host receives the full candidate list instead.
  *
  * Both registrations are effects on the child's scope: the agent's disposal
  * lifts them, so nothing has to be tracked here.
@@ -40,7 +45,13 @@ export interface WorkerCompositionContext {
     getSectionOrder(name: string): number;
   };
   tools?: {
-    schemas(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
+    /**
+     * 0.2.3 tool registries expose the scoped list through getAll();
+     * earlier hosts exposed schemas(). The barrier reads whichever
+     * scoped listing the host offers and fails closed if neither exists.
+     */
+    getAll?(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
+    schemas?(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
     restrict(filter: {
       readonly allow?: readonly string[];
       readonly deny?: readonly string[];
@@ -54,11 +65,21 @@ export interface WorkerCompositionContext {
   };
 }
 
+/** One scope's tool listing on the API the host actually exposes. */
+function scopedToolList(
+  tools: NonNullable<WorkerCompositionContext["tools"]>,
+  scope?: unknown,
+): ReadonlyArray<{ readonly name: string }> | undefined {
+  if (typeof tools.getAll === "function") return tools.getAll(scope);
+  if (typeof tools.schemas === "function") return tools.schemas(scope);
+  return undefined;
+}
+
 /**
  * Live tool names visible to one scope (empty when unavailable).
  *
- * The scope argument is load-bearing: `tools.schemas()` with no scope answers
- * for the CONTEXT-GLOBAL layer only, which on 0.2.1 is two bookkeeping tools,
+ * The scope argument is load-bearing: an unscoped listing answers for the
+ * CONTEXT-GLOBAL layer only, which on 0.2.1 is two bookkeeping tools,
  * while a preset's model-facing tools live on the agent plane. Passing the
  * child agent reads the surface it actually inherits. Restriction names are
  * validated against that same set, so an unscoped read would deny nothing.
@@ -72,7 +93,8 @@ export function globalToolNames(
   scope?: unknown,
 ): ReadonlySet<string> {
   try {
-    return new Set((ctx.tools?.schemas(scope) ?? []).map((schema) => schema.name));
+    const listed = ctx.tools === undefined ? undefined : scopedToolList(ctx.tools, scope);
+    return new Set((listed ?? []).map((schema) => schema.name));
   } catch {
     return new Set();
   }
@@ -84,7 +106,7 @@ type ScopedToolsRead =
 
 /**
  * Strict read of the scoped tool set. Unlike {@link globalToolNames}, an
- * absent surface, a throwing `schemas()`, or an empty answer is reported as a
+ * absent surface, a throwing scoped listing, or an empty answer is reported as a
  * failure instead of silently becoming "nothing to deny".
  */
 function readScopedToolNames(
@@ -93,12 +115,13 @@ function readScopedToolNames(
 ): ScopedToolsRead {
   const tools = ctx.tools;
   if (tools === undefined) return { ok: false, reason: "unavailable" };
-  let schemas: ReadonlyArray<{ readonly name: string }>;
+  let schemas: ReadonlyArray<{ readonly name: string }> | undefined;
   try {
-    schemas = tools.schemas(scope);
+    schemas = scopedToolList(tools, scope);
   } catch {
     return { ok: false, reason: "threw" };
   }
+  if (schemas === undefined) return { ok: false, reason: "unavailable" };
   if (!Array.isArray(schemas) || schemas.length === 0) {
     return { ok: false, reason: "empty" };
   }
@@ -119,7 +142,7 @@ function unreadableSurfaceError(
 ): Error {
   if (reason === "threw") {
     return new Error(
-      "worker composition: tools.schemas() failed; refusing to spawn a worker without the tool barrier",
+      "worker composition: the scoped tool listing failed; refusing to spawn a worker without the tool barrier",
     );
   }
   if (reason === "unavailable") {
@@ -138,13 +161,13 @@ function unreadableSurfaceError(
  * Returns the number of registrations made.
  *
  * FAIL-CLOSED (second-round audit): the old code intersected the deny
- * candidates with `schemas()`, and a throwing/empty read produced an EMPTY
+ * candidates with the scoped listing, and a throwing/empty read produced an EMPTY
  * deny list — `restrict` was then skipped and the worker kept the dispatcher
  * surface. Now an unreadable surface, an empty surface on a context that CAN
  * restrict, or a deny list that would deny nothing throws, so the spawn fails
  * instead of shipping an unrestricted worker.
  *
- * Stub-host carve-out: a context that exposes `schemas()` but NO `restrict()`
+ * Stub-host carve-out: a context that exposes a scoped listing but NO `restrict()`
  * cannot enforce a barrier at all (the live dsh host always has one). Those
  * minimal test stubs keep the historical "nothing to apply" behavior rather
  * than failing a host that has no restriction capability to apply; the real
@@ -172,28 +195,44 @@ export function applyWorkerComposition(
   if (tools === undefined) {
     throw unreadableSurfaceError("unavailable");
   }
-  const read = readScopedToolNames(ctx, scope);
-  if (!read.ok) {
-    if (read.reason === "empty" && typeof tools.restrict !== "function") {
-      // No restriction capability to apply on this context (a minimal stub).
-      // Nothing is silently half-applied: there is no barrier seam at all.
-    } else {
-      throw unreadableSurfaceError(read.reason);
-    }
-  } else {
-    const deny = def.resolveToolFilter(read.names).deny;
-    if (deny.length === 0) {
-      throw new Error(
-        "worker composition: no denied verb is present on the scoped tool surface; refusing to spawn without a tool barrier",
-      );
-    }
+  // 0.2.3 tool registries list only a PTC root's entry, never its bindings,
+  // so the scoped listing cannot prove which denied verbs exist. That host
+  // accepts unoffered names in restrict(), which is the barrier we need:
+  // hand it every candidate instead of an intersection.
+  const modernRegistry =
+    typeof tools.getAll === "function" && typeof tools.schemas !== "function";
+  if (modernRegistry) {
     if (typeof tools.restrict !== "function") {
       throw new Error(
         "worker composition: tools.restrict() is unavailable; refusing to spawn a worker without the tool barrier",
       );
     }
-    tools.restrict({ deny });
+    tools.restrict({ deny: WORKER_DENIED_TOOL_CANDIDATES });
     applied += 1;
+  } else {
+    const read = readScopedToolNames(ctx, scope);
+    if (!read.ok) {
+      if (read.reason === "empty" && typeof tools.restrict !== "function") {
+        // No restriction capability to apply on this context (a minimal stub).
+        // Nothing is silently half-applied: there is no barrier seam at all.
+      } else {
+        throw unreadableSurfaceError(read.reason);
+      }
+    } else {
+      const deny = def.resolveToolFilter(read.names).deny;
+      if (deny.length === 0) {
+        throw new Error(
+          "worker composition: no denied verb is present on the scoped tool surface; refusing to spawn without a tool barrier",
+        );
+      }
+      if (typeof tools.restrict !== "function") {
+        throw new Error(
+          "worker composition: tools.restrict() is unavailable; refusing to spawn a worker without the tool barrier",
+        );
+      }
+      tools.restrict({ deny });
+      applied += 1;
+    }
   }
   // Worker-local tools land on the child's scope only, so the dispatcher's
   // surface never lists them (ticket 122).

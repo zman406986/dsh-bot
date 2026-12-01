@@ -62,6 +62,17 @@ Moved from `AGENTS.md` §Network, 2026-09-20, unmodified:
 
 npm (not pnpm) drives typecheck, offline tests, and the build (`package.json`).
 
+## Test policy
+
+The suite starts from zero and stays small. The hard limit is **under 500 tests**, checked by the `npm test` total. The record of this decision is [ADR-0040](docs/adr/0040-tests-reset-to-zero-hard-limit.md).
+
+- **A test earns its place only when it guards a behavior the PRD names** — wake coalescing, steer last-wins, model-route gating, spawn and resume, todo reconciliation — and drives it through a public seam with a fake host, a fake wake, a fake clock, or a spy, asserting an outcome the user or the dispatcher could observe.
+- **Never mirror code structure.** No pinned field lists, "every X is volatile", exact listener/command/effect counts, "registers nothing beyond N", file-list or export-list assertions, source-text greps, or snapshots of internal wiring.
+- **Never invent gates.** A count, a pinned list, or a source grep is not a behavior; it is a test that fails while the product is fine.
+- **One or two tests per behavior, not five.** Before adding one, check whether an existing test already covers it; merge or replace instead of stacking. Near the limit, adding a test means removing or merging one.
+- **A failing test is deleted when the product behavior is correct, and fixed only when it caught a real bug.** Never change `src/` to satisfy a test.
+- Tickets, ADRs, and research notes cite test files by name. Those are records of their time, not a live index; they are not updated when tests change.
+
 ## Testing artifacts & evidence layout (operator rule, 2026-09-20)
 
 **Human explicit override (level 1 of the authority stack), operator instruction recorded 2026-09-20.** This is a **new** rule from the operator, not a move: it does not appear in the pre-decomposition `AGENTS.md`, adds no row to the moved-rule register below, and leaves the register's no-rule-lost inventory untouched.
