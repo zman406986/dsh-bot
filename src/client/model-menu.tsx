@@ -73,6 +73,15 @@ export const MODEL_MENU_DOCK_ORDER = -10;
 export const MODEL_MENU_PATH = "/dsh-bot/model-menu";
 
 /**
+ * Bounded retry delays for the dock's first eligibility read. A restored
+ * dispatcher session can be on screen before the host has resumed its agent
+ * into the live dispatcher set, so the first GET answers ineligible/404. The
+ * retries cover that startup window; a genuine ordinary/worker chat settles
+ * back to hidden once the budget is spent.
+ */
+export const MODEL_MENU_STARTUP_RETRY_MS = [300, 900, 1800] as const;
+
+/**
  * One list-slot entry's registration options (the shape the stock schedule
  * and subagent packages use: `name` + unique `id` + `order` + `locale`).
  */
@@ -389,6 +398,29 @@ function readSessionId(props: unknown): string | null {
   return null;
 }
 
+type SessionReadyHook = (
+  selector: (session: unknown) => boolean,
+) => boolean;
+
+/**
+ * The slot's standard `useSession` selector. The slot contract always supplies
+ * it; the fallback to "ready" exists for bare harnesses that render the
+ * component directly. The presence of the prop is fixed for a mount, so the
+ * conditional hook call never changes the hook order.
+ */
+function readSessionReadyHook(props: unknown): SessionReadyHook | null {
+  const record = asRecord(props);
+  if (record === null) return null;
+  const hook = record["useSession"];
+  return typeof hook === "function" ? (hook as SessionReadyHook) : null;
+}
+
+/** The client marks a fully opened session log with `openState: "open"`. */
+function sessionIsOpen(session: unknown): boolean {
+  const record = asRecord(session);
+  return record !== null && record["openState"] === "open";
+}
+
 /**
  * Fixed viewport coordinates for the menu: above the button, left-aligned to
  * it, clamped to the viewport, with the available space above the composer as
@@ -625,17 +657,34 @@ export function createComposerModelMenu(
 ): (props?: unknown) => JSX.Element | null {
   return function ComposerModelMenu(props?: unknown): JSX.Element | null {
     const sessionId = readSessionId(props);
+    const useSession = readSessionReadyHook(props);
+    // The dock mounts before a restored session's log has finished opening;
+    // that transition is the authoritative "host is ready" signal here.
+    const sessionReady = useSession === null ? true : useSession(sessionIsOpen);
     const [snapshot, setSnapshot] = useState<ModelMenuSnapshot | null>(null);
     const [open, setOpen] = useState(false);
     const [position, setPosition] = useState<MenuPosition | null>(null);
     const [pending, setPending] = useState<string | null>(null);
     const [notice, setNotice] = useState<MenuNotice>(null);
     const [refreshing, setRefreshing] = useState(false);
+    const [loadGeneration, setLoadGeneration] = useState(0);
     const seatRef = useRef<HTMLSpanElement | null>(null);
     const buttonRef = useRef<HTMLButtonElement | null>(null);
     const dialogRef = useRef<HTMLDialogElement | null>(null);
     const refreshRef = useRef<AbortController | null>(null);
     const postRef = useRef<AbortController | null>(null);
+    const loadedSessionRef = useRef<string | null>(null);
+    const readySeenRef = useRef(sessionReady);
+
+    // Revalidate once the session reaches `open`. Without this, the first GET
+    // can land while a restored dispatcher's agent is still being resumed and
+    // the component would stay hidden until the user switches sessions.
+    useEffect(() => {
+      if (readySeenRef.current === sessionReady) return undefined;
+      readySeenRef.current = sessionReady;
+      if (sessionReady) setLoadGeneration((value) => value + 1);
+      return undefined;
+    }, [sessionReady]);
 
     useEffect(() => {
       if (sessionId === null) {
@@ -646,18 +695,52 @@ export function createComposerModelMenu(
       }
       const controller = new AbortController();
       let active = true;
-      setSnapshot(null);
-      setOpen(false);
-      setNotice(null);
-      void fetchMenuState(sessionId, controller.signal).then((outcome) => {
-        if (!active || outcome.kind !== "ready") return;
-        setSnapshot(outcome.snapshot);
-      });
+      let attempt = 0;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      // A readiness revalidation must not blank a menu that is already on
+      // screen; only an actual session switch resets the dock.
+      if (loadedSessionRef.current !== sessionId) {
+        loadedSessionRef.current = sessionId;
+        setSnapshot(null);
+        setOpen(false);
+        setNotice(null);
+      }
+      const load = (): void => {
+        void fetchMenuState(sessionId, controller.signal).then((outcome) => {
+          if (!active) return;
+          if (outcome.kind === "ready") {
+            setSnapshot(outcome.snapshot);
+            return;
+          }
+          // A restored dispatcher can be selected before the host's live
+          // dispatcher set contains it. Retry the startup miss a bounded
+          // number of times (the readiness effect restarts the budget with an
+          // immediate read), and settle back to hidden for a genuine
+          // ordinary/worker chat. A transient transport failure keeps any
+          // menu already on screen.
+          if (attempt < MODEL_MENU_STARTUP_RETRY_MS.length) {
+            const delay = MODEL_MENU_STARTUP_RETRY_MS[attempt];
+            attempt += 1;
+            timer = setTimeout(() => {
+              timer = null;
+              if (active) load();
+            }, delay);
+            return;
+          }
+          if (outcome.kind === "ineligible") {
+            setSnapshot(null);
+            setOpen(false);
+            setNotice(null);
+          }
+        });
+      };
+      load();
       return () => {
         active = false;
+        if (timer !== null) clearTimeout(timer);
         controller.abort();
       };
-    }, [sessionId]);
+    }, [sessionId, loadGeneration]);
 
     useEffect(() => {
       if (!open || sessionId === null) return undefined;
