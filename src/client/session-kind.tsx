@@ -87,6 +87,21 @@
  * renders it beside the row's own status dot), so no running state is chased
  * here; on hover-capable devices the host hides the whole resting group —
  * timestamp and this mark — while the row is hovered.
+ *
+ * ## Ancestry is counted by bars (2026-12 revision)
+ *
+ * The portrait classes no longer differ by antenna, banner or mouth: the same
+ * bot head wears ONE vertical bar per ancestry layer above it — 1 bar for the
+ * user-started dispatcher (the chief of staff), 2 for a team leader another
+ * dispatcher summoned, 3 for a worker. Bar width, height and pitch are shared
+ * and the face is eyes only, so the count is the one thing that changes; the
+ * head gave up height to make the bars read on the 16 px cell and kept its old
+ * bottom edge, so the row cell still fits. The worker portrait is exported as
+ * {@link ThirdClassPortrait} but NOT composed — the declined worker seat still
+ * draws {@link WORKER_GLYPH}, and no resolver, glyph factory or sidebar mapping
+ * gained a worker branch. {@link DispatcherComposerIcon} and
+ * {@link WorkerComposerIcon} are the same drawings as size-aware standalone
+ * icons that need no stylesheet, for surfaces outside the sidebar.
  */
 
 import type { JSX } from "react";
@@ -167,20 +182,183 @@ export const SESSION_KIND_GLYPH_CSS = `
 `;
 
 /**
- * The dispatcher portrait: an original 16×16 inline-SVG bot head — antenna
- * with a tip dot, a rounded head with small side ears, two eyes and a short
- * mouth line. Authored here from scratch (ticket 146 constraints): no asset
- * file, no data URI, no copied path table, no motion table.
+ * The ancestry scale: one portrait per class, and the class is counted by the
+ * vertical bars above the head.
  *
- * `aria-hidden` is deliberate: the wrapping span carries `role="img"` and the
- * localized label, so the drawing adds no second announcement. Colours are
- * the row's inherited `currentColor` plus one host token for the eyes
- * (`SESSION_KIND_GLYPH_CSS`), never a raw literal.
+ * - **1 bar** — the user-started dispatcher (the chief of staff);
+ * - **2 bars** — a team leader that another dispatcher summoned;
+ * - **3 bars** — a worker, the deepest layer.
  *
- * Ticket 177: this is the CHIEF OF STAFF portrait — the dispatcher the human
- * started. The summoned class draws {@link TeamLeaderPortrait} instead.
+ * Everything else is shared, so the count is the one thing that has to be read:
+ * the bars are 1.2 units wide (1.2 px on the 16 px cell), 3.6 tall, with
+ * rounded caps (rx is half the width) and a 3-unit centre-to-centre pitch that
+ * leaves 1.8 units of air between neighbours. One bar sits on the cell axis,
+ * two straddle it, three spread a full pitch either side, so the group is
+ * centred and evenly spaced in every class.
+ *
+ * The head paid for the bars with height: its top edge moved from ~3.9 to 5.9,
+ * leaving 0.9 of clear air under the bar bottoms (4.4). Its bottom edge stays
+ * at 13.6 against the old 13.4–13.5, so the 16×20 sidebar cell still fits. The
+ * face is eyes only — the antenna tip dot, the banner, the posts and both
+ * mouths are gone, because anything but the bar count is noise at this size.
  */
-function DispatcherPortrait(): JSX.Element {
+const ANCESTRY_BAR_WIDTH = 1.2;
+const ANCESTRY_BAR_HEIGHT = 3.6;
+const ANCESTRY_BAR_TOP = 0.8;
+const ANCESTRY_BAR_PITCH = 3;
+const ANCESTRY_BAR_AXIS = 8;
+
+/** Head rect top; the 1.2 stroke reaches 0.6 above it. */
+const PORTRAIT_HEAD_TOP = 5.9;
+
+/** Head rect height, so the bottom lands at 13.6 — where the old heads ended. */
+const PORTRAIT_HEAD_HEIGHT = 7.7;
+
+/** The two silhouettes of the family: the rounded shell, or the square box. */
+type PortraitShell = "rounded" | "square";
+
+/**
+ * The bars above the head — the ancestry count. Offsets are symmetric around
+ * the axis, so a one-bar chief is centred on it and a three-bar worker is
+ * spread a full pitch either side, at the same width, height and caps.
+ */
+function AncestryBars(props: { readonly count: 1 | 2 | 3 }): JSX.Element {
+  const centres = Array.from(
+    { length: props.count },
+    (_, index) =>
+      ANCESTRY_BAR_AXIS + (index - (props.count - 1) / 2) * ANCESTRY_BAR_PITCH,
+  );
+  return (
+    <>
+      {centres.map((centre) => (
+        <rect
+          key={centre}
+          x={centre - ANCESTRY_BAR_WIDTH / 2}
+          y={ANCESTRY_BAR_TOP}
+          width={ANCESTRY_BAR_WIDTH}
+          height={ANCESTRY_BAR_HEIGHT}
+          rx={ANCESTRY_BAR_WIDTH / 2}
+          fill="currentColor"
+        />
+      ))}
+    </>
+  );
+}
+
+/**
+ * The shared portrait geometry: bars, ears (rounded shell only), head, eyes.
+ *
+ * Every shape that needs paint carries an explicit `fill="currentColor"`. The
+ * eyes also carry the stylesheet class, whose fill rule (the host token
+ * `--dsw-alias-label-primary`, `SESSION_KIND_GLYPH_CSS`) wins over a
+ * presentation attribute — so a sidebar portrait follows the theme, while the
+ * same geometry drawn where the stylesheet never loads still paints in
+ * `currentColor` instead of the SVG default of black.
+ *
+ * `animated` is what the sidebar portraits set and the composer icons do not:
+ * the eye class also names the blink keyframe, and a menu entry should sit
+ * still.
+ */
+function PortraitShapes(props: {
+  readonly bars: 1 | 2 | 3;
+  readonly shell: PortraitShell;
+  readonly animated: boolean;
+}): JSX.Element {
+  const rounded = props.shell === "rounded";
+  const eyeClass = props.animated
+    ? "multitask-dispatcher-kind-glyph__eye"
+    : undefined;
+  return (
+    <>
+      <AncestryBars count={props.bars} />
+      {rounded ? (
+        <>
+          {/* Side ears: only the shell of the chief of staff wears them. */}
+          <rect
+            x=".8"
+            y="8.4"
+            width="1.1"
+            height="2.4"
+            rx=".55"
+            fill="currentColor"
+          />
+          <rect
+            x="14.1"
+            y="8.4"
+            width="1.1"
+            height="2.4"
+            rx=".55"
+            fill="currentColor"
+          />
+        </>
+      ) : null}
+      {/* Head: a rounded shell or a square box, with a whisper of fill. */}
+      <rect
+        x={rounded ? 1.9 : 1.6}
+        y={PORTRAIT_HEAD_TOP}
+        width={rounded ? 12.2 : 12.8}
+        height={PORTRAIT_HEAD_HEIGHT}
+        rx={rounded ? 2.6 : 1.5}
+        fill="currentColor"
+        fillOpacity=".1"
+        stroke="currentColor"
+        strokeWidth="1.2"
+      />
+      {rounded ? (
+        <>
+          {/* Eyes: round, and the only animated parts (the blink). */}
+          <circle
+            className={eyeClass}
+            cx="5.8"
+            cy="9.3"
+            r="1.05"
+            fill="currentColor"
+          />
+          <circle
+            className={eyeClass}
+            cx="10.2"
+            cy="9.3"
+            r="1.05"
+            fill="currentColor"
+          />
+        </>
+      ) : (
+        <>
+          {/* Eyes: square, same blink class on the sidebar portrait. */}
+          <rect
+            className={eyeClass}
+            x="4.55"
+            y="8.35"
+            width="2.2"
+            height="2.1"
+            rx=".35"
+            fill="currentColor"
+          />
+          <rect
+            className={eyeClass}
+            x="9.25"
+            y="8.35"
+            width="2.2"
+            height="2.1"
+            rx=".35"
+            fill="currentColor"
+          />
+        </>
+      )}
+    </>
+  );
+}
+
+/**
+ * The 16×16 frame the sidebar cell draws: the shared geometry inside the
+ * portrait motion class (the bob) and `aria-hidden` — the wrapping span carries
+ * `role="img"` and the localized label, so the drawing adds no second
+ * announcement.
+ */
+function PortraitFrame(props: {
+  readonly bars: 1 | 2 | 3;
+  readonly shell: PortraitShell;
+}): JSX.Element {
   return (
     <svg
       className="multitask-dispatcher-kind-glyph__bot"
@@ -190,160 +368,95 @@ function DispatcherPortrait(): JSX.Element {
       aria-hidden="true"
       focusable="false"
     >
-      {/* Antenna: a short stem and a tip dot. */}
-      <line
-        x1="8"
-        y1="1.4"
-        x2="8"
-        y2="3.6"
-        stroke="currentColor"
-        strokeWidth="1.1"
-        strokeLinecap="round"
-      />
-      <circle cx="8" cy="1.3" r=".9" fill="currentColor" />
-      {/* Head: a rounded shell with a whisper of fill so it reads as a face. */}
-      <rect
-        x="1.9"
-        y="3.8"
-        width="12.2"
-        height="9.6"
-        rx="3.2"
-        fill="currentColor"
-        fillOpacity=".1"
-        stroke="currentColor"
-        strokeWidth="1.2"
-      />
-      {/* Side ears. */}
-      <rect
-        x=".8"
-        y="7.1"
-        width="1.1"
-        height="2.6"
-        rx=".55"
-        fill="currentColor"
-      />
-      <rect
-        x="14.1"
-        y="7.1"
-        width="1.1"
-        height="2.6"
-        rx=".55"
-        fill="currentColor"
-      />
-      {/* Eyes: the only animated parts (the blink). */}
-      <circle
-        className="multitask-dispatcher-kind-glyph__eye"
-        cx="5.8"
-        cy="8.1"
-        r="1.05"
-      />
-      <circle
-        className="multitask-dispatcher-kind-glyph__eye"
-        cx="10.2"
-        cy="8.1"
-        r="1.05"
-      />
-      {/* Mouth: one short, calm line. */}
-      <line
-        x1="6.3"
-        y1="11"
-        x2="9.7"
-        y2="11"
-        stroke="currentColor"
-        strokeWidth="1.1"
-        strokeLinecap="round"
-      />
+      <PortraitShapes bars={props.bars} shell={props.shell} animated />
     </svg>
   );
 }
 
 /**
- * Ticket 177: the TEAM LEADER portrait — a dispatcher another dispatcher
- * summoned. Same 16×16 grid, same two motion classes (so the stylesheet, the
- * keyframe count and the reduced-motion override are unchanged), deliberately
- * different geometry so the two classes are distinguishable at 16px:
+ * The CHIEF OF STAFF portrait (ticket 177): the dispatcher the human started,
+ * so it wears ONE bar. It keeps the rounded shell, the small side ears and the
+ * round eyes from ticket 146, and loses the antenna it used to raise — the bar
+ * replaces the stem and its tip dot, and the mouth is gone with it. Authored
+ * here from scratch as always: no asset file, no data URI, no copied path
+ * table, `currentColor` plus the one host token the stylesheet names, never a
+ * raw literal.
  *
- * - a flat bar on two short posts instead of a single antenna stem and dot —
- *   it reads as a team banner, not one bot's antenna;
- * - square-cornered head with no side ears, so the silhouette is a box against
- *   the chief of staff's rounded shell;
- * - square eyes instead of round ones;
- * - a two-tick mouth instead of one calm line.
- *
- * Authored here from scratch like the other portrait: no asset file, no data
- * URI, `currentColor` plus the one host token the stylesheet already names.
+ * The summoned class draws {@link TeamLeaderPortrait} instead; the worker layer
+ * draws {@link ThirdClassPortrait}.
+ */
+function DispatcherPortrait(): JSX.Element {
+  return <PortraitFrame bars={1} shell="rounded" />;
+}
+
+/**
+ * The TEAM LEADER portrait (ticket 177): a dispatcher that another dispatcher
+ * summoned, so it wears TWO bars. Square-cornered head, no side ears, square
+ * eyes — the box silhouette against the rounded shell of the chief of staff.
+ * The banner on two posts and the two-tick mouth of ticket 146 are gone: the
+ * two bars carry the inherited rank, and they are full height now, not stubs.
  */
 function TeamLeaderPortrait(): JSX.Element {
+  return <PortraitFrame bars={2} shell="square" />;
+}
+
+/**
+ * The WORKER-class portrait: the same head as the team leader (square shell,
+ * square eyes) under THREE bars — the deepest ancestry layer, a summon two
+ * steps below the human who started the run. Same 16×16 grid, same motion
+ * classes and the same `currentColor` policy as its two relatives.
+ *
+ * Exported as an asset only. No seat composes it: the worker marker is still
+ * declined (module header, ticket 123), `resolveSessionKind` still resolves a
+ * worker from its origin, `createDispatcherClassGlyph` still draws only the two
+ * dispatcher classes, and the sidebar cell still prints {@link WORKER_GLYPH}
+ * for a worker. Wiring this in is a licence decision, not a redraw.
+ */
+export function ThirdClassPortrait(): JSX.Element {
+  return <PortraitFrame bars={3} shell="square" />;
+}
+
+/**
+ * The size-aware frame for surfaces that do not load the sidebar stylesheet —
+ * a composer menu, say. Same geometry, no motion classes (so it looks the same
+ * wherever it is drawn), and every shape carries its own fill, so it paints in
+ * the surrounding `currentColor` with no stylesheet at all.
+ *
+ * `size` is both width and height; the 16×16 viewBox scales with it.
+ */
+function ComposerPortrait(props: {
+  // `| undefined` is explicit for `exactOptionalPropertyTypes`: the exported
+  // icons forward their own optional `size` straight through.
+  readonly size?: number | undefined;
+  readonly bars: 1 | 2 | 3;
+  readonly shell: PortraitShell;
+}): JSX.Element {
+  const size = props.size ?? 16;
   return (
     <svg
-      className="multitask-dispatcher-kind-glyph__bot"
-      width="16"
-      height="16"
+      width={size}
+      height={size}
       viewBox="0 0 16 16"
       aria-hidden="true"
       focusable="false"
     >
-      {/* Flat banner bar, held up by two short posts (not an antenna). */}
-      <rect
-        x="3.4"
-        y=".8"
-        width="9.2"
-        height="1.7"
-        rx=".85"
-        fill="currentColor"
-      />
-      <rect x="4.9" y="2.4" width="1.2" height="1.7" fill="currentColor" />
-      <rect x="9.9" y="2.4" width="1.2" height="1.7" fill="currentColor" />
-      {/* Blockier head: square corners, no side ears. */}
-      <rect
-        x="1.6"
-        y="4"
-        width="12.8"
-        height="9.5"
-        rx="1.5"
-        fill="currentColor"
-        fillOpacity=".1"
-        stroke="currentColor"
-        strokeWidth="1.2"
-      />
-      {/* Eyes: square, and the only animated parts (same blink class). */}
-      <rect
-        className="multitask-dispatcher-kind-glyph__eye"
-        x="4.55"
-        y="7"
-        width="2.2"
-        height="2.2"
-        rx=".35"
-      />
-      <rect
-        className="multitask-dispatcher-kind-glyph__eye"
-        x="9.25"
-        y="7"
-        width="2.2"
-        height="2.2"
-        rx=".35"
-      />
-      {/* Mouth: two ticks — a briefing, not a remark. */}
-      <line
-        x1="5.9"
-        y1="11.3"
-        x2="7.2"
-        y2="11.3"
-        stroke="currentColor"
-        strokeWidth="1.1"
-        strokeLinecap="round"
-      />
-      <line
-        x1="8.7"
-        y1="11.3"
-        x2="10"
-        y2="11.3"
-        stroke="currentColor"
-        strokeWidth="1.1"
-        strokeLinecap="round"
-      />
+      <PortraitShapes bars={props.bars} shell={props.shell} animated={false} />
     </svg>
   );
+}
+
+/** The 1-bar chief-of-staff portrait as a standalone, size-aware icon. */
+export function DispatcherComposerIcon(props: {
+  readonly size?: number;
+}): JSX.Element {
+  return <ComposerPortrait size={props.size} bars={1} shell="rounded" />;
+}
+
+/** The 3-bar worker-class portrait as a standalone, size-aware icon. */
+export function WorkerComposerIcon(props: {
+  readonly size?: number;
+}): JSX.Element {
+  return <ComposerPortrait size={props.size} bars={3} shell="square" />;
 }
 
 /**

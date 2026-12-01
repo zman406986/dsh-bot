@@ -39,6 +39,13 @@ import type { ModelRoute } from "./types.js";
  * Who changed the state; recorded so the change is auditable. `system` is
  * for boot/reconciliation repairs, never for an agent or human action.
  */
+/**
+ * The name the removed human slash command used (ADR-0038). Kept as a
+ * constant so tests and the audit trail can name the surface that no longer
+ * exists; nothing registers it any more.
+ */
+export const MODEL_CHOICE_COMMAND = "model-choice";
+
 export type ModelChoiceUpdatedBy = "dispatcher" | "human" | "system";
 
 /** The three durable modes. */

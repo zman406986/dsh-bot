@@ -13,6 +13,10 @@ import {
   type ModelChoiceRowStore,
   type ModelChoiceState,
 } from "../core/model-choice.js";
+import {
+  parseSummonModelDefaultsRow,
+  type SummonModelDefaults,
+} from "../core/session-model-defaults.js";
 
 /**
  * Structural view of `ctx.storageDomain` (dsh-storage-domain).
@@ -92,6 +96,21 @@ export const WORKER_SESSION_TABLE_NAME = "worker_sessions";
  * erase history.
  */
 export const MODEL_CHOICE_TABLE_NAME = "model_choice";
+/**
+ * ADR-0038: the human's per-session summon-model defaults — one row per
+ * session the human configured from the model menu, keyed by session id, with
+ * optional `dispatcher` / `worker` routes. Same domain, new table, added
+ * WITHOUT a `DOMAIN_VERSION` bump (the same reason as every table above: a
+ * stored version that differs from the declared one refuses to open). An
+ * older store opens with this table empty, which reads as "no override".
+ *
+ * Rows persist after the session ends: a restored session keeps the human's
+ * choice, and a cleared override is written as an empty row rather than
+ * dropped only for the audit value of the write. There is no delete path
+ * exposed by the menu; `null` removes both fields at once when that is what
+ * the human asked for.
+ */
+export const SESSION_MODEL_DEFAULTS_TABLE_NAME = "session_model_defaults";
 /**
  * Ticket 113: the domain gained the `inbox_jobs` table, so the spec bumps
  * from 1 to 2. Existing `worker_markers` rows keep their shape (the new
@@ -533,6 +552,10 @@ const modelChoiceValueSchema = {
   parse: parseModelChoice,
 };
 
+const sessionModelDefaultsValueSchema = {
+  parse: parseSummonModelDefaultsRow,
+};
+
 /** Domain spec handed to `storageDomain.open`. */
 export function markerDomainSpec(): unknown {
   return {
@@ -582,6 +605,9 @@ export function markerDomainSpec(): unknown {
       },
       [MODEL_CHOICE_TABLE_NAME]: {
         valueSchema: modelChoiceValueSchema,
+      },
+      [SESSION_MODEL_DEFAULTS_TABLE_NAME]: {
+        valueSchema: sessionModelDefaultsValueSchema,
       },
     },
   };
@@ -861,6 +887,18 @@ export function createStorageDomainDurability(
     );
   }
 
+  function ensureSessionModelDefaultsTable(): Promise<
+    KvTableLike<SummonModelDefaults>
+  > {
+    // ADR-0038: same localized cast as every table above.
+    return ensureDomain().then(
+      (domain) =>
+        domain.table(
+          SESSION_MODEL_DEFAULTS_TABLE_NAME,
+        ) as unknown as KvTableLike<SummonModelDefaults>,
+    );
+  }
+
   function ensureModelChoiceTable(): Promise<KvTableLike<ModelChoiceState>> {
     // Same localized cast as the inbox table; this table is new with the
     // model-choice unlock and carries exactly one row.
@@ -1084,6 +1122,27 @@ export function createStorageDomainDurability(
           out.push(session);
         }
         return out;
+      });
+    },
+
+    // ADR-0038: per-session summon-model defaults, same domain. Keyed by
+    // session id; an empty value clears the override in place.
+    async readSessionModelDefaults(
+      sessionId: string,
+    ): Promise<SummonModelDefaults | undefined> {
+      return trackOperation(async () => {
+        const table = await ensureSessionModelDefaultsTable();
+        return table.get(sessionId);
+      });
+    },
+
+    async writeSessionModelDefaults(
+      sessionId: string,
+      defaults: SummonModelDefaults,
+    ): Promise<void> {
+      return trackOperation(async () => {
+        const table = await ensureSessionModelDefaultsTable();
+        await table.put(sessionId, defaults);
       });
     },
 

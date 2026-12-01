@@ -160,12 +160,14 @@ function unreadableSurfaceError(
  * `scope` must be the child agent itself, for the reason on `globalToolNames`.
  * Returns the number of registrations made.
  *
- * FAIL-CLOSED (second-round audit): the old code intersected the deny
- * candidates with the scoped listing, and a throwing/empty read produced an EMPTY
- * deny list — `restrict` was then skipped and the worker kept the dispatcher
- * surface. Now an unreadable surface, an empty surface on a context that CAN
- * restrict, or a deny list that would deny nothing throws, so the spawn fails
- * instead of shipping an unrestricted worker.
+ * FAIL-CLOSED (second-round audit, re-ported to the 0.2.3 root registry): on
+ * the legacy listing API the old code intersected the deny candidates with the
+ * scoped read, so a throwing/empty read produced an EMPTY deny list,
+ * `restrict` was skipped, and the worker kept the dispatcher surface. That
+ * legacy path still throws instead. The 0.2.3 registry makes an intersection
+ * unsound — a PTC root lists only `run_code`, never its bindings — so the
+ * modern path hands `restrict` every candidate (0.2.3 accepts unoffered deny
+ * names) and never ships an unrestricted worker.
  *
  * Stub-host carve-out: a context that exposes a scoped listing but NO `restrict()`
  * cannot enforce a barrier at all (the live dsh host always has one). Those

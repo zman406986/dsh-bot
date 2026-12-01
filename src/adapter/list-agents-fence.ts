@@ -24,7 +24,7 @@
  * host package nor its tool runtime.
  */
 
-import { toToolParametersSchema } from "../core/tools.js";
+import { readScopedToolList, toToolParametersSchema } from "../core/tools.js";
 import type { SubagentListEntryLike } from "./cordis-dsh-host.js";
 
 /** The stock global tool's name; the shadow must match it exactly. */
@@ -65,11 +65,13 @@ export type ListAgentsProjectedEntry =
 
 /**
  * The scoped surface this helper registers on. Structural `ToolsLike`: the
- * helper only reads `schemas(scope)` (to prove the stock name is visible) and
- * calls `register(def)`.
+ * helper only reads one scope's listing (0.2.3 `getAll(scope)`, older
+ * `schemas(scope)`) to prove the stock name is visible, and calls
+ * `register(def)`.
  */
 export interface ListAgentsFenceToolSurface {
-  schemas(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
+  getAll?(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
+  schemas?(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
   register(definition: unknown): () => void;
 }
 
@@ -192,9 +194,10 @@ export function registerListAgentsFence(
   // A surface you cannot read is not proof the stock tool is visible.
   let stockVisible = false;
   try {
-    stockVisible = tools
-      .schemas(options.scope)
-      .some((schema) => schema.name === LIST_AGENTS_TOOL_NAME);
+    const listed = readScopedToolList(tools, options.scope);
+    stockVisible =
+      listed !== undefined &&
+      listed.some((schema) => schema.name === LIST_AGENTS_TOOL_NAME);
   } catch {
     return null;
   }

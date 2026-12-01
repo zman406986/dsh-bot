@@ -18,20 +18,28 @@ export {
   type ModelCatalogListing,
   type ModelCatalogRoute,
 } from "./model-catalog.js";
+export { MODEL_CHOICE_COMMAND } from "../core/model-choice.js";
 export {
-  MODEL_CHOICE_COMMAND,
-  MODEL_CHOICE_DESCRIPTION,
-  MODEL_CHOICE_INPUT_HINT,
-  createModelChoiceCommand,
-  registerModelChoiceCommand,
-  type RegisterModelChoiceCommandOptions,
-} from "./model-choice-command.js";
-export {
+  readSettingsPolicy,
   readSettingsUpdateService,
   SUBAGENT_MODEL_SELECTION_SETTINGS_NAMESPACE,
+  subagentRuntimeReadsPolicyLive,
   writeSubagentModelSelectionSettings,
   type SettingsUpdateServiceLike,
 } from "./model-choice-settings.js";
+export {
+  createModelMenuHandler,
+  installModelMenuRoute,
+  isSameOriginRequest,
+  MODEL_MENU_MAX_BODY_BYTES,
+  MODEL_MENU_ROUTE_PATH,
+  modelMenuError,
+  registerModelMenuRoute,
+  type ModelMenuHttpAnswer,
+  type ModelMenuHttpHandlers,
+  type ModelMenuHostContextLike,
+  type ModelMenuWebServerLike,
+} from "./model-menu-http.js";
 export {
   registerDispatcherTools,
   resolveExecSessionId,

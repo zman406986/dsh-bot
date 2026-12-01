@@ -1,4 +1,5 @@
 import type { ModelRoute, WorkerRecord, WorkerStatus } from "./types.js";
+import type { SummonModelDefaults } from "./session-model-defaults.js";
 import type { TodoExternalOrigin } from "./todo-reconciler.js";
 
 /**
@@ -328,6 +329,27 @@ export interface DurabilityPort {
   listWorkerSessions?():
     | readonly DurableWorkerSession[]
     | Promise<readonly DurableWorkerSession[]>;
+  /**
+   * ADR-0038: the human's per-session summon-model defaults (which route a
+   * summon from this session uses when it names none). Keyed by session id;
+   * one row per session carries both classes. Absence means "no override" —
+   * the config/effective host behavior applies.
+   *
+   * Optional so stores and test doubles written before the menu keep
+   * compiling; a store that omits it keeps today's inheritance behavior and
+   * the menu can still be read (defaults only, no stored selection).
+   */
+  readSessionModelDefaults?(
+    sessionId: string,
+  ):
+    | SummonModelDefaults
+    | undefined
+    | Promise<SummonModelDefaults | undefined>;
+  /** ADR-0038: upsert one session's overrides (an empty object clears it). */
+  writeSessionModelDefaults?(
+    sessionId: string,
+    defaults: SummonModelDefaults,
+  ): void | Promise<void>;
 }
 
 /**
@@ -428,6 +450,8 @@ export interface InMemoryDurability
   readonly dispatcherMarks: Map<string, DurableDispatcherMark>;
   /** Ticket 142: worker wake identity rows, keyed by worker id. */
   readonly workerSessions: Map<string, DurableWorkerSession>;
+  /** ADR-0038: per-session summon-model defaults, keyed by session id. */
+  readonly sessionModelDefaults: Map<string, SummonModelDefaults>;
 }
 
 export function createInMemoryDurability(): InMemoryDurability {
@@ -439,11 +463,14 @@ export function createInMemoryDurability(): InMemoryDurability {
   const dispatcherMarks = new Map<string, DurableDispatcherMark>();
   // Ticket 142: worker wake identity, same store, its own table.
   const workerSessions = new Map<string, DurableWorkerSession>();
+  // ADR-0038: the human's per-session summon-model overrides, same store.
+  const sessionModelDefaults = new Map<string, SummonModelDefaults>();
   return {
     markers,
     boundaries,
     dispatcherMarks,
     workerSessions,
+    sessionModelDefaults,
     writeWorkerMarker(marker: DurableWorkerMarker): void {
       markers.set(marker.workerId, { ...marker });
     },
@@ -497,6 +524,18 @@ export function createInMemoryDurability(): InMemoryDurability {
     },
     listWorkerSessions(): readonly DurableWorkerSession[] {
       return [...workerSessions.values()];
+    },
+    // ADR-0038: the per-session summon-model defaults, in the same in-memory
+    // shape the storage domain store keeps.
+    readSessionModelDefaults(sessionId: string): SummonModelDefaults | undefined {
+      const row = sessionModelDefaults.get(sessionId);
+      return row === undefined ? undefined : { ...row };
+    },
+    writeSessionModelDefaults(
+      sessionId: string,
+      defaults: SummonModelDefaults,
+    ): void {
+      sessionModelDefaults.set(sessionId, { ...defaults });
     },
   };
 }

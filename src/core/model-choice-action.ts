@@ -447,7 +447,7 @@ export function formatModelChoiceStatus(view: ModelChoiceStatusView): string {
     if (inherited.missing.length > 0) {
       const label = routeLabel(view.inheritedRoute);
       lines.push(
-        `Inherited route "${label}" is no longer available. Unlock a listed route and start a new chat to use it.`,
+        `Inherited route "${label}" is no longer available. Unlock a listed route; it applies to the next summon.`,
       );
     }
   }
@@ -458,7 +458,7 @@ export function formatModelChoiceStatus(view: ModelChoiceStatusView): string {
 }
 
 const UNAVAILABLE_CATALOG_TEXT =
-  "The model catalog is unavailable on this host, so no routes can be listed. Nothing was guessed and no model was invented. Next step: check that the active profile has at least one model provider mounted (or start a new chat if the host was still starting), then run list again.";
+  "The model catalog is unavailable on this host, so no routes can be listed. Nothing was guessed and no model was invented. Next step: check that the active profile has at least one model provider mounted (or retry after the host finishes starting), then run list again.";
 
 /**
  * List copy: EVERY route, `[unlocked]`/`[locked]` marks, the inherited
@@ -1147,14 +1147,14 @@ async function deriveAllRoutesForWrite(
     return {
       ok: false,
       detail: "Reading the active profile's model catalog failed: " + errorText(error) + ".",
-      nextStep: "Fix the profile's model providers (or start a new chat if the host was still starting), then run unlock again.",
+      nextStep: "Fix the profile's model providers (or retry after the host finishes starting), then run unlock again.",
     };
   }
   if (catalog.kind === "unavailable") {
     return {
       ok: false,
       detail: "The active profile's model catalog could not be read, so no allowed routes could be derived.",
-      nextStep: "Fix the profile's model providers (or start a new chat if the host was still starting), then run unlock again.",
+      nextStep: "Fix the profile's model providers (or retry after the host finishes starting), then run unlock again.",
     };
   }
   const checked = normalizeModelChoiceRoutes(catalog.routes);
@@ -1297,9 +1297,9 @@ async function unlockAll(
     unlocked: true,
     text:
       `Model choice is UNLOCKED in ALL mode (profile-wide, durable). Wrote profile settings entry "subagent-model-selection-settings": enabled, with all ${routes.length} readable route(s) on the active profile as the allowed list${duplicateNote}.${partialNote}\n` +
-      "This changes the profile-wide settings for NEW top-level sessions: DSH samples the allowlist when a top-level session is created, not when an existing one runs.\n" +
-      "The current session's own frozen DSH allowlist may stay narrow: this chat and every already-created dispatcher keep the policy they were created with, and that is expected, not a failure.\n" +
-      "To use a newly unlocked route now, start a fresh dispatcher with spawn_dispatcher, or open a new chat and activate the dispatcher there. Run list to see the routes; run lock to relock.",
+      "This takes effect immediately: the host reads the allowlist live on every delegation, so the new routes apply to the next summon in this chat, in a restored chat, and in a child dispatcher that is already running.\n" +
+      "Delegations already started keep the route they began with.\n" +
+      "Run list to see the routes; run lock to relock.",
   };
 }
 
@@ -1373,7 +1373,7 @@ async function revalidateChosenRoutes(
       return {
         ok: false,
         detail: "The route \"" + routeLabel(route) + "\" cannot be verified: the live catalog could not read provider \"" + route.provider.trim() + "\"'s model list.",
-        nextStep: "Repair that provider (or start a new chat if the host was still starting), run list again, then retry the unlock.",
+        nextStep: "Repair that provider (or retry after the host finishes starting), run list again, then retry the unlock.",
       };
     }
     dropped.push(route);
@@ -1482,7 +1482,7 @@ async function unlockSubset(
         `The route "${routeLabel(
           route,
         )}" cannot be verified: the live catalog could not read provider "${route.provider.trim()}"'s model list. Nothing was written.`,
-        "Repair that provider (or start a new chat if the host was still starting), run list again, then retry the unlock.",
+        "Repair that provider (or retry after the host finishes starting), run list again, then retry the unlock.",
       );
     }
     const example = liveRoutes[0];
@@ -1562,9 +1562,9 @@ async function unlockSubset(
         written,
       )}.${changedNote}\n` +
       "The durable subset keeps every chosen route even if a route later disappears from the live catalog; run list to see the missing ones.\n" +
-      "This changes the profile-wide settings for NEW top-level sessions: DSH samples the allowlist when a top-level session is created, not when an existing one runs.\n" +
-      "The current session's own frozen DSH allowlist may stay narrow: this chat and every already-created dispatcher keep the policy they were created with, and that is expected, not a failure.\n" +
-      "To use a newly unlocked route now, start a fresh dispatcher with spawn_dispatcher, or open a new chat and activate the dispatcher there. Run list to see the routes; run lock to relock.",
+      "This takes effect immediately: the host reads the allowlist live on every delegation, so the new routes apply to the next summon in this chat, in a restored chat, and in a child dispatcher that is already running.\n" +
+      "Delegations already started keep the route they began with.\n" +
+      "Run list to see the routes; run lock to relock.",
   };
 }
 
@@ -1614,7 +1614,7 @@ async function lock(
       action: "lock",
       unlocked: false,
       text:
-        "Model choice is LOCKED. This is profile-wide durable state: one row every dispatcher session reads, and a restart reads it again. The all-model list stays available, but selection is blocked: explicit provider/model/reasoning_effort (workers) and model/worker_model (spawn_dispatcher) are refused. The DSH settings entry is NOT cleared, so it stays enabled for a future unlock; new top-level sessions may still receive that allowlist, yet delegated explicit selection stays blocked by this lock. Sessions that already froze an allowlist keep it. Next step: run list to see the routes; run unlock to reverse this.",
+        "Model choice is LOCKED. This is profile-wide durable state: one row every dispatcher session reads, and a restart reads it again. The all-model list stays available, but selection is blocked: explicit provider/model/reasoning_effort (workers) and model/worker_model (spawn_dispatcher) are refused. The DSH settings entry is NOT cleared, so it stays enabled for a future unlock, and the host reads it live, but this lock refuses every delegated explicit selection until it is reversed. Next step: run list to see the routes; run unlock to reverse this.",
     };
   });
 }
