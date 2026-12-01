@@ -76,6 +76,15 @@ export const MODEL_MENU_PATH = "/dsh-bot/model-menu";
 
 
 
+
+
+
+export const MODEL_MENU_STARTUP_RETRY_MS = [300, 900, 1800] as const;
+
+
+
+
+
 export interface ComposerModelMenuRegistrationOptions {
   readonly name: string;
   readonly id: string;
@@ -389,6 +398,29 @@ function readSessionId(props: unknown): string | null {
   return null;
 }
 
+type SessionReadyHook = (
+  selector: (session: unknown) => boolean,
+) => boolean;
+
+
+
+
+
+
+
+function readSessionReadyHook(props: unknown): SessionReadyHook | null {
+  const record = asRecord(props);
+  if (record === null) return null;
+  const hook = record["useSession"];
+  return typeof hook === "function" ? (hook as SessionReadyHook) : null;
+}
+
+
+function sessionIsOpen(session: unknown): boolean {
+  const record = asRecord(session);
+  return record !== null && record["openState"] === "open";
+}
+
 
 
 
@@ -625,17 +657,34 @@ export function createComposerModelMenu(
 ): (props?: unknown) => JSX.Element | null {
   return function ComposerModelMenu(props?: unknown): JSX.Element | null {
     const sessionId = readSessionId(props);
+    const useSession = readSessionReadyHook(props);
+    
+    
+    const sessionReady = useSession === null ? true : useSession(sessionIsOpen);
     const [snapshot, setSnapshot] = useState<ModelMenuSnapshot | null>(null);
     const [open, setOpen] = useState(false);
     const [position, setPosition] = useState<MenuPosition | null>(null);
     const [pending, setPending] = useState<string | null>(null);
     const [notice, setNotice] = useState<MenuNotice>(null);
     const [refreshing, setRefreshing] = useState(false);
+    const [loadGeneration, setLoadGeneration] = useState(0);
     const seatRef = useRef<HTMLSpanElement | null>(null);
     const buttonRef = useRef<HTMLButtonElement | null>(null);
     const dialogRef = useRef<HTMLDialogElement | null>(null);
     const refreshRef = useRef<AbortController | null>(null);
     const postRef = useRef<AbortController | null>(null);
+    const loadedSessionRef = useRef<string | null>(null);
+    const readySeenRef = useRef(sessionReady);
+
+    
+    
+    
+    useEffect(() => {
+      if (readySeenRef.current === sessionReady) return undefined;
+      readySeenRef.current = sessionReady;
+      if (sessionReady) setLoadGeneration((value) => value + 1);
+      return undefined;
+    }, [sessionReady]);
 
     useEffect(() => {
       if (sessionId === null) {
@@ -646,18 +695,52 @@ export function createComposerModelMenu(
       }
       const controller = new AbortController();
       let active = true;
-      setSnapshot(null);
-      setOpen(false);
-      setNotice(null);
-      void fetchMenuState(sessionId, controller.signal).then((outcome) => {
-        if (!active || outcome.kind !== "ready") return;
-        setSnapshot(outcome.snapshot);
-      });
+      let attempt = 0;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      
+      
+      if (loadedSessionRef.current !== sessionId) {
+        loadedSessionRef.current = sessionId;
+        setSnapshot(null);
+        setOpen(false);
+        setNotice(null);
+      }
+      const load = (): void => {
+        void fetchMenuState(sessionId, controller.signal).then((outcome) => {
+          if (!active) return;
+          if (outcome.kind === "ready") {
+            setSnapshot(outcome.snapshot);
+            return;
+          }
+          
+          
+          
+          
+          
+          
+          if (attempt < MODEL_MENU_STARTUP_RETRY_MS.length) {
+            const delay = MODEL_MENU_STARTUP_RETRY_MS[attempt];
+            attempt += 1;
+            timer = setTimeout(() => {
+              timer = null;
+              if (active) load();
+            }, delay);
+            return;
+          }
+          if (outcome.kind === "ineligible") {
+            setSnapshot(null);
+            setOpen(false);
+            setNotice(null);
+          }
+        });
+      };
+      load();
       return () => {
         active = false;
+        if (timer !== null) clearTimeout(timer);
         controller.abort();
       };
-    }, [sessionId]);
+    }, [sessionId, loadGeneration]);
 
     useEffect(() => {
       if (!open || sessionId === null) return undefined;
