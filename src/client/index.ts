@@ -135,6 +135,7 @@ import {
   createDispatcherClassGlyph,
   dispatcherGlyphRegistration,
 } from "./session-kind.js";
+import { createSessionKindHydrator } from "./session-kind-hydration.js";
 import {
   createComposerModelMenu,
   composerModelMenuRegistration,
@@ -329,13 +330,32 @@ export function applyClientModule(
   
   
   
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  const sessionKindHydration = createSessionKindHydrator({
+    resolveSessions: () =>
+      resolveShellService<ClientSessionsLike>(ctx, "sessions"),
+  });
+  ctx.effect(
+    () => () => sessionKindHydration.dispose(),
+    "multitask-dispatcher: session-kind projection hydration",
+  );
   ctx.slots.inject(
     dispatcherGlyphRegistration().name,
     () => {
       const t = ctx.locale.bind(LOCALE_NAMESPACE);
       return ctx.slots.register(
         dispatcherGlyphRegistration(),
-        createDispatcherClassGlyph(t),
+        createDispatcherClassGlyph(t, {
+          hydrateSessionKind: sessionKindHydration.ensure,
+        }),
       );
     },
   );

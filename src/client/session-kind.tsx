@@ -109,7 +109,7 @@
 
 
 
-import type { JSX } from "react";
+import { useEffect, type JSX } from "react";
 import { LOCALE_NAMESPACE, type TranslateFn } from "./overlay.js";
 
 
@@ -600,6 +600,16 @@ export interface SessionKindGlyphProps {
   readonly useSessions?: UseSessionsLike;
 }
 
+
+
+
+
+
+
+export interface SessionKindGlyphFactoryOptions {
+  readonly hydrateSessionKind?: (sessionId: string) => void;
+}
+
 type MarkedKind = Exclude<SessionKind, "normal">;
 
 
@@ -671,10 +681,21 @@ function KindGlyphBody(props: {
   readonly useSessions: UseSessionsLike;
   readonly resolve: (facts: SessionKindFactsLike | undefined) => SessionKind;
   readonly accepts: (resolved: SessionKind) => boolean;
+  
+  readonly hydrate?: ((sessionId: string) => void) | undefined;
 }): JSX.Element | null {
   const resolved = props.useSessions((state) =>
     props.resolve(state?.byId?.[props.sessionId]),
   );
+  
+  
+  
+  
+  
+  
+  useEffect(() => {
+    props.hydrate?.(props.sessionId);
+  }, [props.hydrate, props.sessionId]);
   if (!props.accepts(resolved)) return null;
   return <SessionKindMark kind={resolved as MarkedKind} t={props.t} />;
 }
@@ -697,9 +718,10 @@ function KindGlyphBody(props: {
 export function createSessionKindGlyph(
   kind: MarkedKind,
   t: TranslateFn,
+  options?: SessionKindGlyphFactoryOptions,
 ): (props: SessionKindGlyphProps) => JSX.Element | null {
   const accepts = (resolved: SessionKind): boolean => resolved === kind;
-  return createKindGlyph(t, resolveSessionKind, accepts);
+  return createKindGlyph(t, resolveSessionKind, accepts, options);
 }
 
 
@@ -714,8 +736,9 @@ export function createSessionKindGlyph(
 
 export function createDispatcherClassGlyph(
   t: TranslateFn,
+  options?: SessionKindGlyphFactoryOptions,
 ): (props: SessionKindGlyphProps) => JSX.Element | null {
-  return createKindGlyph(t, resolveSessionKind, isDispatcherKind);
+  return createKindGlyph(t, resolveSessionKind, isDispatcherKind, options);
 }
 
 
@@ -723,6 +746,7 @@ function createKindGlyph(
   t: TranslateFn,
   resolve: (facts: SessionKindFactsLike | undefined) => SessionKind,
   accepts: (resolved: SessionKind) => boolean,
+  options?: SessionKindGlyphFactoryOptions,
 ): (props: SessionKindGlyphProps) => JSX.Element | null {
   return function SessionKindGlyph(
     props: SessionKindGlyphProps,
@@ -742,6 +766,7 @@ function createKindGlyph(
         useSessions={useSessions}
         resolve={resolve}
         accepts={accepts}
+        hydrate={options?.hydrateSessionKind}
       />
     );
   };

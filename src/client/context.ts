@@ -262,6 +262,13 @@ export interface ClientSessionSummaryLike {
   readonly displayTitle?: string;
   readonly title?: string;
   readonly origin?: string;
+  
+
+
+
+
+
+  readonly projectionValues?: Readonly<Record<string, unknown>>;
 }
 
 
@@ -276,6 +283,14 @@ export interface ClientSessionSummaryLike {
 export interface ClientSessionsFeedSnapshotLike {
   readonly ids?: readonly string[];
   readonly byId?: Readonly<Record<string, ClientSessionSummaryLike>>;
+  
+
+
+
+
+  readonly projectionsBySession?: Readonly<
+    Record<string, { readonly state?: string } | undefined>
+  >;
 }
 
 
@@ -336,6 +351,12 @@ export interface ClientSessionsLike {
     options: { readonly source: string },
   ): ClientSessionReferenceLike;
   binding?(id: string): ClientSessionBindingLike | undefined;
+  
+
+
+
+
+  refreshProjections?(sessionId: string): Promise<void>;
 }
 
 
