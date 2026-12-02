@@ -109,7 +109,7 @@
  * still meets both ears.
  */
 
-import type { JSX } from "react";
+import { useEffect, type JSX } from "react";
 import { LOCALE_NAMESPACE, type TranslateFn } from "./overlay.js";
 
 /**
@@ -600,6 +600,16 @@ export interface SessionKindGlyphProps {
   readonly useSessions?: UseSessionsLike;
 }
 
+/**
+ * Factory-level wiring for a glyph seat (not renderer props). The composed
+ * sidebar cell supplies `hydrateSessionKind` so a restored row whose list
+ * summary lacks the `sessionKind` projection asks for the durable read on its
+ * first mount instead of waiting for a click to open the session.
+ */
+export interface SessionKindGlyphFactoryOptions {
+  readonly hydrateSessionKind?: (sessionId: string) => void;
+}
+
 type MarkedKind = Exclude<SessionKind, "normal">;
 
 /**
@@ -671,10 +681,21 @@ function KindGlyphBody(props: {
   readonly useSessions: UseSessionsLike;
   readonly resolve: (facts: SessionKindFactsLike | undefined) => SessionKind;
   readonly accepts: (resolved: SessionKind) => boolean;
+  /** Startup backfill for a restored row's missing projection (optional). */
+  readonly hydrate?: ((sessionId: string) => void) | undefined;
 }): JSX.Element | null {
   const resolved = props.useSessions((state) =>
     props.resolve(state?.byId?.[props.sessionId]),
   );
+  // The seat mounts for every listed row, including restored rows whose list
+  // summary has no `sessionKind` hint yet. Ask the hydrator once per row; it
+  // reads the durable projection without opening the session. A resolved read
+  // updates the client projection store, and the selector above re-renders.
+  // `normal` rows stay null here and in every render — the glyph is never
+  // synthesized from an absent/malformed projection.
+  useEffect(() => {
+    props.hydrate?.(props.sessionId);
+  }, [props.hydrate, props.sessionId]);
   if (!props.accepts(resolved)) return null;
   return <SessionKindMark kind={resolved as MarkedKind} t={props.t} />;
 }
@@ -697,9 +718,10 @@ function KindGlyphBody(props: {
 export function createSessionKindGlyph(
   kind: MarkedKind,
   t: TranslateFn,
+  options?: SessionKindGlyphFactoryOptions,
 ): (props: SessionKindGlyphProps) => JSX.Element | null {
   const accepts = (resolved: SessionKind): boolean => resolved === kind;
-  return createKindGlyph(t, resolveSessionKind, accepts);
+  return createKindGlyph(t, resolveSessionKind, accepts, options);
 }
 
 /**
@@ -714,8 +736,9 @@ export function createSessionKindGlyph(
  */
 export function createDispatcherClassGlyph(
   t: TranslateFn,
+  options?: SessionKindGlyphFactoryOptions,
 ): (props: SessionKindGlyphProps) => JSX.Element | null {
-  return createKindGlyph(t, resolveSessionKind, isDispatcherKind);
+  return createKindGlyph(t, resolveSessionKind, isDispatcherKind, options);
 }
 
 /** The shared factory body (composed by the sidebar cell only). */
@@ -723,6 +746,7 @@ function createKindGlyph(
   t: TranslateFn,
   resolve: (facts: SessionKindFactsLike | undefined) => SessionKind,
   accepts: (resolved: SessionKind) => boolean,
+  options?: SessionKindGlyphFactoryOptions,
 ): (props: SessionKindGlyphProps) => JSX.Element | null {
   return function SessionKindGlyph(
     props: SessionKindGlyphProps,
@@ -742,6 +766,7 @@ function createKindGlyph(
         useSessions={useSessions}
         resolve={resolve}
         accepts={accepts}
+        hydrate={options?.hydrateSessionKind}
       />
     );
   };

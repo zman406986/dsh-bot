@@ -135,6 +135,7 @@ import {
   createDispatcherClassGlyph,
   dispatcherGlyphRegistration,
 } from "./session-kind.js";
+import { createSessionKindHydrator } from "./session-kind-hydration.js";
 import {
   createComposerModelMenu,
   composerModelMenuRegistration,
@@ -329,13 +330,32 @@ export function applyClientModule(
   // portrait for the class the row actually is (chief of staff vs team
   // leader). Still one registration — a second entry for the second icon
   // would spend ADR-0024's single licensed seat on a decoration.
+  //
+  // Startup hydration (restart bug): a restored row's list summary comes from
+  // the host's summary projection cache, which may not carry `sessionKind`
+  // yet; without it the row rendered glyph-free until a click attached the
+  // session. The hydrator asks for the stock non-open read
+  // `sessions.refreshProjections(id)` on the cell's first mount, bounded and
+  // cached per session id. It resolves the sessions face lazily through
+  // `resolveShellService` (never a module-inject requirement), so a client
+  // without ui-session keeps the glyph exactly as before.
+  const sessionKindHydration = createSessionKindHydrator({
+    resolveSessions: () =>
+      resolveShellService<ClientSessionsLike>(ctx, "sessions"),
+  });
+  ctx.effect(
+    () => () => sessionKindHydration.dispose(),
+    "multitask-dispatcher: session-kind projection hydration",
+  );
   ctx.slots.inject(
     dispatcherGlyphRegistration().name,
     () => {
       const t = ctx.locale.bind(LOCALE_NAMESPACE);
       return ctx.slots.register(
         dispatcherGlyphRegistration(),
-        createDispatcherClassGlyph(t),
+        createDispatcherClassGlyph(t, {
+          hydrateSessionKind: sessionKindHydration.ensure,
+        }),
       );
     },
   );

@@ -262,6 +262,13 @@ export interface ClientSessionSummaryLike {
   readonly displayTitle?: string;
   readonly title?: string;
   readonly origin?: string;
+  /**
+   * Projection values attached to this list row (`SessionSummary`,
+   * `dsh-api-session-controller` `service.d.ts`). A restored row may carry only
+   * the host's summary hints, so the `sessionKind` key can be absent until an
+   * explicit projection read (`ClientSessionsLike.refreshProjections`).
+   */
+  readonly projectionValues?: Readonly<Record<string, unknown>>;
 }
 
 /**
@@ -276,6 +283,14 @@ export interface ClientSessionSummaryLike {
 export interface ClientSessionsFeedSnapshotLike {
   readonly ids?: readonly string[];
   readonly byId?: Readonly<Record<string, ClientSessionSummaryLike>>;
+  /**
+   * Per-session projection store snapshots (`SessionListState.projectionsBySession`).
+   * `state` lets an explicit read tell a rejected/empty read from a durable
+   * "no kind"; the hydrator retries `error`/`migration-required` only.
+   */
+  readonly projectionsBySession?: Readonly<
+    Record<string, { readonly state?: string } | undefined>
+  >;
 }
 
 /**
@@ -336,6 +351,12 @@ export interface ClientSessionsLike {
     options: { readonly source: string },
   ): ClientSessionReferenceLike;
   binding?(id: string): ClientSessionBindingLike | undefined;
+  /**
+   * Read one session's durable projections WITHOUT opening its conversation
+   * (`ISessions.refreshProjections`, client `service.d.ts:126-130`). Used by
+   * {@link createSessionKindHydrator} to backfill restored sidebar rows.
+   */
+  refreshProjections?(sessionId: string): Promise<void>;
 }
 
 /**
