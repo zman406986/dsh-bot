@@ -19,7 +19,7 @@ v0.2.0 is not fully compatible with DSH Agent teamwork. Do not enable both dsh-b
 ## What you need
 
 - Node.js 22.15 or newer. This is the `engines` floor in `package.json`; the e2e harness needs 22.15 for `zstdDecompressSync`. The fresh-install path was verified with Node 24 and npm 11.
-- A local dsh install that can load plugins. It must be exactly dsh 0.2.2-rc.1: the plugin pins its dsh peer dependency to that version, and dsh enforces exact peer matches, so other 0.2.x versions will not do.
+- A local dsh install that can load plugins. The declared compatibility range is dsh `>=0.2.3-alpha.3 <0.4.0` (the plugin's peer-dependency range): 0.3.x is supported, and 0.4+ is intentionally outside the declared range. Inside the declared range a newer build is attempted even when its exact version was not tested; a missing optional API produces a warning and degrades that feature instead of disabling the plugin or refusing the version. Earlier 0.2.x versions will not do.
 - npm, for building this repo.
 - pnpm, on PATH. `dsh plugin add` forwards to pnpm, and dsh does not bundle it; without pnpm the add fails (exit 127).
 - The cordis framework is a peer dependency. `npm install` fetches it.

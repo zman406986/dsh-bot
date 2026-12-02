@@ -647,6 +647,7 @@ export function createDispatcherTools(
 
 
 
+
   async function resolveModelArg(
     value: string | undefined,
     option: "model" | "worker_model",
@@ -660,9 +661,13 @@ export function createDispatcherTools(
     if (trimmed === "") return {};
     const resolve = deps.resolveModel;
     if (resolve === undefined) {
-      throw new Error(
-        "a model option was provided but no model resolver is wired (host wiring bug)",
-      );
+      return {
+        fallback: {
+          option,
+          requested: sanitizeModelOptionValue(trimmed),
+          reason: "catalog-unavailable",
+        },
+      };
     }
     let result: ModelOptionResolution | undefined;
     try {
@@ -1279,10 +1284,10 @@ export function createDispatcherTools(
       } else if (explicitChoice) {
         try {
           await deps.modelChoiceReady?.();
-        } catch {
+        } catch (error) {
           
           
-          throw new Error(SPAWN_MODEL_CHOICE_READ_ERROR);
+          throw new Error(SPAWN_MODEL_CHOICE_READ_ERROR, { cause: error });
         }
         
         
