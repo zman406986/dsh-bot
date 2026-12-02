@@ -82,6 +82,7 @@ import {
   type InboxJobState,
   type InboxQueueEntry,
   type AdapterContext,
+  type AgentLike,
   type CordisDshHost,
   type DispatcherSpawnOptions,
   type SessionProjectionChildLike,
@@ -228,7 +229,8 @@ export const Config = z.object({
 export const name = "multitask-dispatcher";
 /**
  * Host services the adapter wires (ticket 09):
- * - subagents: spawn / interrupt / sendMessage / listChildren
+ * - subagents: spawn / interrupt / sendMessage / listDescendants /
+ *   rootOf / capacityOf
  * - agents: live Agent registry (wake via followup)
  * - storageDomain: durable worker markers (ADR-0006)
  * - tools: global tool names for the worker deny-list intersection (T10)
@@ -2188,31 +2190,54 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       }
       // Same-name `list_agents` fence: the host's stock tool is a GLOBAL
       // registration, and an own-layer tool on THIS agent's scope shadows it
-      // (the disposer restores it, so nothing global is replaced). The wrapper
-      // keeps stock name/description/parameters/schema/render and clamps the
-      // `descendants` scope to the caller's DIRECT children — the legacy
-      // parented-dispatcher shape is the only tree where stock would hand a
-      // dispatcher its summoner's grandchildren (ADR-0032 top-level team
-      // leaders have no catalog entry under their summoner).
+      // (the disposer restores it, so nothing global is replaced). Stock 0.2.3
+      // takes NO parameters and returns `{ running, limit, agents }` with
+      // `{ name, status, description? }` rows. The wrapper is a pass-through
+      // for a top-level team leader (ADR-0032: `rootOf(caller) === caller`);
+      // for the legacy parented-dispatcher shape it keeps only the caller's
+      // DIRECT children, so the summoner root and sibling branches never leak.
       //
       // The gate inside refuses when this surface does not show stock
-      // `list_agents` or when the host has no listing seams; stub hosts and
-      // pre-seam deployments then keep the stock tool untouched. Registration
+      // `list_agents` or when the host lacks the root/listing seams; stub hosts
+      // and pre-seam deployments then keep the stock tool untouched. Missing
+      // `capacityOf` is display-only and degrades to the documented unknown
+      // capacity with a warning instead of disabling the fence. Registration
       // goes through the SAME capturing view, so its disposer is part of the
-      // rollback set; the returned disposer is that same function, kept once.
-      const hostListChildren = ctx.subagents.listChildren;
+      // rollback set; the returned disposer is that same function.
+      const hostRootOf = ctx.subagents.rootOf;
+      const hostCapacityOf = ctx.subagents.capacityOf;
       const hostListDescendants = ctx.subagents.listDescendants;
       const listAgentsDispose = registerListAgentsFence({
         tools: registrationSurface,
         scope: agent,
         sessionId,
+        agent,
         agents: ctx.agents,
-        ...(hostListChildren === undefined
+        ...(hostRootOf === undefined
           ? {}
-          : { listChildren: hostListChildren.bind(ctx.subagents) }),
+          : {
+              rootOf: (caller: unknown) => {
+                const root = hostRootOf.call(
+                  ctx.subagents,
+                  caller as AgentLike,
+                );
+                // The live Agent carries `id`; the structural AgentLike view
+                // exposes it on `session`. Stock rows address the live id.
+                const id =
+                  (root as { readonly id?: unknown }).id ?? root.session.id;
+                return typeof id === "string" ? { id } : undefined;
+              },
+            }),
+        ...(hostCapacityOf === undefined
+          ? {}
+          : {
+              capacityOf: (caller: unknown) =>
+                hostCapacityOf.call(ctx.subagents, caller as AgentLike),
+            }),
         ...(hostListDescendants === undefined
           ? {}
           : { listDescendants: hostListDescendants.bind(ctx.subagents) }),
+        logWarning,
       });
       if (
         listAgentsDispose !== null &&

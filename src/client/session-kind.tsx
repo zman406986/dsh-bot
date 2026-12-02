@@ -42,7 +42,7 @@
  *   marker (`dsh-client-ui-workspace/lib/types/client/contract/slots.d.ts:148-161`,
  *   `dsh-client-ui-workspace/lib/client.js:2634`). It is drawn for `!row.blank`
  *   inside `span.rowResting` and is NOT replaced by any status dot, so it
- *   renders beside the leading status dot. Installed 0.2.2-rc.1 precedent:
+ *   renders beside the leading status dot. 0.2.2-rc.1 precedent:
  *   `dsh-experimental-client-ui-forge` registers `forge-panel.row` there at
  *   order 10 (`dsh-experimental-client-ui-forge/lib/client.js:11745-11751`), so
  *   this module's entry belongs at a HIGHER order and never shadows it.

@@ -21,6 +21,11 @@ import {
   ACTIVATION_NOTICE_SUMMARY,
   DISPATCHER_START_SUCCESS,
 } from "./activation-command.js";
+import {
+  AGENT_TEAMWORK_CONFLICT_NOTICE,
+  AGENT_TEAMWORK_CONFLICT_SUMMARY,
+  readDispatcherTeamworkState,
+} from "./teamwork-guard.js";
 import type { DispatcherOrigin, PolicyLanguage } from "../core/policy/prompts.js";
 
 /**
@@ -693,6 +698,44 @@ function tryActivationNotice(agent: AgentLike): void {
     idPrefix: "multitask-activation-notice",
     requiredUserEpoch: null,
   });
+}
+
+/**
+ * 0.3.0 P0 coexistence guard: a dispatcher activated while Agent teamwork is
+ * on gets a model-visible warning before the first turn can use the broken
+ * combination. This is a WARN, not a refusal: the same `bindActivation` path
+ * serves every dispatcher session (user-started, resumed, and summoned). A
+ * summoned dispatcher is a genuinely NEW TOP-LEVEL session (ADR-0032), created
+ * before this hook runs, so refusing its activation would strand a live session
+ * with no refusal channel in the spawn contract; refusing only user-started
+ * chats would make the same root state behave differently by entry point. The
+ * notice is appended before the activation confirmation, so it is the first
+ * thing the dispatcher and the user see.
+ *
+ * A genuinely unreadable state is logged; the caller does not claim a check it
+ * could not perform. (An absent Agent teamwork service/unit is `off`, not
+ * unreadable: the feature cannot be on without its projection.)
+ */
+function tryTeamworkConflictNotice(agent: AgentLike, ctx: AdapterContext): void {
+  const state = readDispatcherTeamworkState(ctx, agent);
+  if (state === "on") {
+    enqueueNotice(agent, {
+      text: AGENT_TEAMWORK_CONFLICT_NOTICE,
+      summary: AGENT_TEAMWORK_CONFLICT_SUMMARY,
+      idPrefix: "multitask-teamwork-conflict",
+      requiredUserEpoch: null,
+    });
+    return;
+  }
+  if (state === "unknown") {
+    try {
+      console.warn(
+        "[multitask-dispatcher] could not read this dispatcher's Agent teamwork state; the coexistence guard could not run",
+      );
+    } catch {
+      // A broken console must not break activation.
+    }
+  }
 }
 
 /**
@@ -1502,6 +1545,7 @@ export function bindDispatcherLifecycle(
     // SAME confirmation also lands as a visible surface notice. This is the
     // binding path: every refusal returns above, and a worker session never
     // reaches this function at all.
+    tryTeamworkConflictNotice(agent, ctx);
     tryActivationNotice(agent);
     onActivated?.(sessionId);
   }

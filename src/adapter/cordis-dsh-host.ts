@@ -362,14 +362,19 @@ export interface ToolsLike {
  * `list_agents` fence reads are declared: the wrapper filters, projects and
  * renders; it never re-derives catalog state of its own.
  *
- * A descendant row carries `parentId` and `depth`; a diagnostic row carries
- * `kind: "diagnostic"` and a `reason`. `mode` is `"continuable"` for a child
- * this plugin may keep messaging; stock `list_agents` drops every other mode.
- * Optional throughout so stub seams (and hosts with no listing support) need
- * only what they actually answer.
+ * A descendant row carries `parentId`, `depth`, and its stock `path` when the
+ * child and every ancestor below the requested root have a name; a diagnostic
+ * row carries `kind: "diagnostic"` and a `reason`. `mode` is `"continuable"`
+ * for a child this plugin may keep messaging; stock `list_agents` drops every
+ * other mode. Optional throughout so stub seams (and hosts with no listing
+ * support) need only what they actually answer.
  */
 export interface SubagentListEntryLike {
   readonly id: string;
+  /** Sibling-unique catalog name; absent on historical entries. */
+  readonly name?: string;
+  /** Slash-separated path from the requested root, when the whole path is named. */
+  readonly path?: string;
   readonly label?: string;
   readonly mode?: string;
   readonly kind?: "diagnostic";
@@ -447,12 +452,12 @@ export interface AdapterContext {
     ): Promise<unknown>;
     /**
      * Direct children of one session, in the host's catalog order
-     * (`listChildren(parentSessionId, signal?)`). This is the SAME seam the
-     * stock `list_agents` tool calls; the dispatcher's same-name wrapper reads
-     * it rather than inventing a second catalog.
+     * (`listChildren(parentSessionId, signal?)`). Kept for callers that want
+     * only direct children; the stock `list_agents` contract is rooted, so the
+     * same-name fence reads {@link AdapterContext.subagents.listDescendants}
+     * instead of inventing a second catalog.
      *
-     * Optional so stub contexts stay minimal: on a host without it the wrapper
-     * is not registered at all and the stock tool stays exactly as shipped.
+     * Optional so stub contexts stay minimal.
      */
     listChildren?(
       parentSessionId: string,
@@ -460,16 +465,36 @@ export interface AdapterContext {
     ): Promise<readonly SubagentListEntryLike[]>;
     /**
      * The whole tree below one session, each row carrying its catalog
-     * `parentId` and edge `depth` (`listDescendants(rootSessionId, signal?)`).
-     * The wrapper clamps this to the caller's direct children; the host keeps
-     * the full-tree read for every other consumer.
+     * `parentId`, edge `depth`, and stock `path` where the host can name it
+     * (`listDescendants(rootSessionId, signal?)`). The `list_agents` fence
+     * passes a top-level caller's tree through unchanged and, for the legacy
+     * parented dispatcher shape, keeps only the caller's direct children.
      *
-     * Optional for the same reason as {@link AdapterContext.subagents.listChildren}.
+     * Optional so stub contexts stay minimal: without it the fence is not
+     * registered and the stock tool stays exactly as shipped.
      */
     listDescendants?(
       rootSessionId: string,
       signal?: AbortSignal,
     ): Promise<readonly SubagentListEntryLike[]>;
+    /**
+     * The host's authoritative tree-root resolver (`ctx.subagents.rootOf`,
+     * `dsh-subagent/lib/index.js:1735`). It throws for an unpublished agent,
+     * so a Team-state fallback treats a throw as "use durable lineage", not as
+     * a hard error. Optional so stub contexts stay minimal.
+     */
+    rootOf?(caller: AgentLike): AgentLike;
+    /**
+     * The caller's shared capacity (`ctx.subagents.capacityOf(caller)`):
+     * `{ running, limit }`, the same object the stock tool spreads into its
+     * result. Optional for the same reason as the listing seams; the fence
+     * still registers without it and reports the documented unknown-capacity
+     * sentinel (`0/0`) with a warning, because capacity is display-only.
+     */
+    capacityOf?(caller: AgentLike): {
+      readonly running: number;
+      readonly limit: number;
+    };
   };
   agents: {
     get(id: unknown): AgentLike | undefined;

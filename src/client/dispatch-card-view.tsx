@@ -9,7 +9,8 @@
  * 1. one sentence — `Started "Rewrite auth docs"` or
  *    `Couldn't start "Rewrite auth docs" — that stream key is already in use`;
  * 2. no facts (a card has nothing worth a second line);
- * 3. a nested Details area with the full worker id, stream key and call id.
+ * 3. a nested Details area with the worker's native name (or full Session id
+ *    on a historical record), stream key and call id.
  *
  * The `ungated` gate value is NEVER shown: there is no review gate any more,
  * so a row repeating `ungated` was noise. The value stays on `data-gating`
@@ -36,15 +37,20 @@ export const DISPATCH_CARD_KEYS = {
 } as const;
 
 /**
- * The card's visible subject: the title, else the worker's short ref. The
- * call id is deliberately absent — it belongs to details only.
+ * The card's visible subject: the title (the spawn's human label), else the
+ * stock native name, else the worker's short ref. A Session id is only a
+ * last-resort fallback; the call id is deliberately absent — it belongs to
+ * details only.
  */
 function cardSubject(card: WorkerDispatchCard): string | null {
   if (card.title !== null && card.title.trim().length > 0) {
     return card.title.trim();
   }
   if (card.outcome.kind === "spawned") {
-    return shortRef(card.outcome.workerId, "worker");
+    if (card.outcome.name !== undefined) return card.outcome.name;
+    if (card.outcome.workerId !== undefined) {
+      return shortRef(card.outcome.workerId, "worker");
+    }
   }
   return null;
 }
@@ -88,7 +94,9 @@ export function DispatchCardView(props: {
   const details: Array<readonly [string, string | null]> = [
     [
       TOOLVIEW_DETAIL_KEYS.worker,
-      card.outcome.kind === "spawned" ? card.outcome.workerId : null,
+      card.outcome.kind === "spawned"
+        ? card.outcome.name ?? card.outcome.workerId ?? null
+        : null,
     ],
     [TOOLVIEW_DETAIL_KEYS.stream, card.streamKey],
     [TOOLVIEW_DETAIL_KEYS.call, card.toolCallId],

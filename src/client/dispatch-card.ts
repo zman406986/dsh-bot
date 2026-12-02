@@ -13,7 +13,11 @@
  * frozen mapping must not move; `subagent` is the stock host tool that
  * replaced it and whose args/result have different field names. The card is
  * a PROJECTION over both — the stock tool keeps its own host-rendered row,
- * and no custom toolview is registered for it.
+ * and no custom toolview is registered for it. `subagent_fork` is deliberately
+ * NOT projected: a dispatcher surface withholds it (a fork would inherit the
+ * dispatcher context `src/core/tools.ts` must keep out of a blank worker), and
+ * this card is the dispatcher's worker-spawn surface, not a generic subagent
+ * receipt.
  *
  * This module used to live beside the access-ask card family in
  * `approval-cards.ts`. Ticket 174 / ADR-0033 removed that family with the
@@ -34,7 +38,7 @@ export type WorkerDispatchGating =
 
 /**
  * The frozen worker-dispatch card shape (design §3.2): `outcome` carries the
- * spawned worker id or the refusal reason.
+ * spawned worker's identity or the refusal reason.
  *
  * Ticket 174 / ADR-0033: `gating` keeps its frozen three-value vocabulary and
  * every record now projects `"ungated"`. The review-posture gate that produced
@@ -58,7 +62,22 @@ export interface WorkerDispatchCard {
    */
   readonly model?: string | null;
   readonly outcome:
-    | { readonly kind: "spawned"; readonly workerId: string }
+    | {
+        readonly kind: "spawned";
+        /**
+         * The worker's Session id, when the record carries one: historical
+         * `spawn_worker` cards and pre-0.2.2 stock results. Absent on a
+         * current stock card, whose result names the child instead.
+         */
+        readonly workerId?: string;
+        /**
+         * The stock 0.2.3 native name (the delegation result's `name`): the
+         * sibling-unique, model-facing address `list_agents` shows and
+         * `send_message`/`interrupt_agent` accept. Absent on historical
+         * records. Display only — routing keeps the Session id.
+         */
+        readonly name?: string;
+      }
     | { readonly kind: "refused"; readonly reason: string };
   readonly gating: WorkerDispatchGating;
 }
@@ -90,29 +109,41 @@ function asString(value: unknown): string | null {
 }
 
 /**
- * The worker id in a stock `subagent` result: `{kind:"activation",
- * subagentId}` (the audited shape) or the bare `{subagentId}`. A different
- * `kind` carrying the field is not a success shape.
+ * The identity in a stock `subagent` result. 0.2.2-alpha.3 replaced the
+ * `subagentId` field with the child's native `name` (the upgrade guide:
+ * "Read `name` instead of `subagentId` from delegation tool results");
+ * recorded transcripts may still carry the older id. Both are read, name
+ * first; the bare field without `kind` stays accepted for historical
+ * fixtures. A different `kind` carrying either field is not a success
+ * shape. Never invents one: no identity → no card.
  */
-function stockWorkerId(result: Record<string, unknown>): string | null {
+function stockSpawnIdentity(
+  result: Record<string, unknown>,
+): { readonly name?: string; readonly workerId?: string } | null {
+  if (result.kind !== undefined && result.kind !== "activation") return null;
+  const name = asString(result.name);
   const workerId = asString(result.subagentId);
-  if (workerId === null) return null;
-  if (result.kind === undefined) return workerId;
-  return result.kind === "activation" ? workerId : null;
+  if (name === null && workerId === null) return null;
+  return {
+    ...(name !== null ? { name } : {}),
+    ...(workerId !== null ? { workerId } : {}),
+  };
 }
 
 /**
  * Project a stock `subagent` record. The card's title is the call's
- * `description` (the host label), its task text is `prompt`, and the worker id
- * is the activation id. There is no stock refusal/outcome vocabulary: a result
- * that does not parse projects no card, never a broken one.
+ * `description` (the host label), its task text is `prompt`, and the spawned
+ * identity is the native name the stock 0.2.3 result returns (Session id only
+ * for a historical pre-name result). There is no stock refusal/outcome
+ * vocabulary: a result that does not parse projects no card, never a broken
+ * one.
  */
 function projectSubagentCard(
   record: SpawnToolCallRecord,
   result: Record<string, unknown>,
 ): WorkerDispatchCard | null {
-  const workerId = stockWorkerId(result);
-  if (workerId === null) return null; // unparseable result: no card
+  const identity = stockSpawnIdentity(result);
+  if (identity === null) return null; // unparseable result: no card
   const args = asRecord(record.args);
   return {
     cardKind: "worker-dispatch",
@@ -121,7 +152,7 @@ function projectSubagentCard(
     title: asString(args?.description),
     task: asString(args?.prompt),
     model: asString(args?.model),
-    outcome: { kind: "spawned", workerId },
+    outcome: { kind: "spawned", ...identity },
     gating: "ungated",
   };
 }
