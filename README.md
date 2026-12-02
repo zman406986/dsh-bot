@@ -10,11 +10,11 @@ The dispatcher has three tools of its own: `deliver_result`, `message_agent`, an
 
 Workers are leaves. They never talk to you. A worker returns a final answer, which arrives in dsh's completion notice, and can send the dispatcher an interim note with `send_message`. When a worker needs access it does not have, it says so in its final answer and stops; there is no ask channel.
 
-Status: version 0.2.0. It is not published to npm. Install it from a checkout.
+Status: version 0.2.1. It is not published to npm. Install it from a checkout.
 
 ## Compatibility
 
-v0.2.0 is not fully compatible with DSH Agent teamwork. Do not enable both dsh-bot and Agent teamwork in the same dispatcher/tree at the moment. v0.3.0 will ship compatibility.
+v0.2.1 targets dsh `>=0.2.3-alpha.3 <0.4.0` and adds a model-visible conflict warning when a dispatcher activates in a tree where DSH Agent teamwork is on. It does not make Agent teamwork compatible: dsh-bot workers are still denied the Agent teamwork tools, so a shared team-task board cannot be listed or claimed by them. Do not enable Agent teamwork and dsh-bot in the same dispatcher tree. Full Agent teamwork integration is reserved for dsh-bot 0.3.0.
 
 ## What you need
 
@@ -57,7 +57,7 @@ The add hardlinks the checkout into the profile (`pnpm file:`). After you rebuil
 npm test
 ```
 
-This runs the offline suite. It needs no network and no model; every test drives the shipped code through a public seam with a fake host, a fake clock, or a spy. The suite is deliberately small — see AGENTS.md "Test policy" for what earns a test and the hard limit on the total.
+This runs the offline suite. It needs no network and no model; every test drives the shipped code through a public seam with a fake host, a fake clock, or a spy. The suite is deliberately small.
 
 The offline suite is the default lane. A second harness, `npm run e2e`, drives a real local dsh process against a scripted model. It needs a dsh install, so it is optional.
 
@@ -114,16 +114,7 @@ Every field is a setting on the plugin's card on dsh's Plugins page. A saved cha
 | `src/` | Plugin source: the policy core, the dsh adapter, worker prompts, and the browser module. |
 | `test/` | Offline tests. |
 | `dev/` | The scripted model and the end-to-end harness. |
-| `docs/` | Decisions, research notes, and notes on what the UI shows. |
-| `Issue-tracker/` | Tickets, sorted by status. |
 | `scripts/` | The browser bundle build. |
-| `tools/` | Documentation checks and index generators. |
-
-## Docs
-
-- `docs/adr/README.md` — the decision index.
-- `docs/surfaces.md` — what the plugin adds to dsh's screen, and what it does not.
-- `docs/agents-rulebook.md` — working rules for this repo.
 
 ## Licence
 

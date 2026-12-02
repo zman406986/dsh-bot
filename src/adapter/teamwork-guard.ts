@@ -1,5 +1,5 @@
 /**
- * 0.3.0 P0: the activation-time Agent teamwork coexistence guard.
+ * 0.2.1 P0: the activation-time Agent teamwork coexistence guard.
  *
  * Agent teamwork is a root-Session selection inherited by the whole tree
  * (`@deepseek-ai/dsh-agent-team` `TeamService.isEnabled`, 0.2.3-alpha.3).
@@ -53,7 +53,7 @@ export const AGENT_TEAMWORK_CONFLICT_NOTICE =
   "dispatcher today: dsh-bot workers are denied the Agent teamwork tools, so " +
   "task-board items cannot be listed or claimed by them. Turn one off: " +
   "disable Agent teamwork for this chat, or run Agent teamwork in a plain " +
-  "chat. dsh-bot 0.3.0 adds this warning; it does not make the team-task board usable by its workers.";
+  "chat. dsh-bot 0.2.1 adds this warning; it does not make the team-task board usable by its workers. Full Agent teamwork integration is reserved for dsh-bot 0.3.0.";
 
 /** The documented public read of the service, structurally. */
 interface AgentTeamworkServiceLike {

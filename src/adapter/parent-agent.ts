@@ -701,7 +701,7 @@ function tryActivationNotice(agent: AgentLike): void {
 }
 
 /**
- * 0.3.0 P0 coexistence guard: a dispatcher activated while Agent teamwork is
+ * 0.2.1 P0 coexistence guard: a dispatcher activated while Agent teamwork is
  * on gets a model-visible warning before the first turn can use the broken
  * combination. This is a WARN, not a refusal: the same `bindActivation` path
  * serves every dispatcher session (user-started, resumed, and summoned). A

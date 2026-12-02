@@ -1,5 +1,5 @@
 /**
- * The 0.3.0 P0 Agent teamwork coexistence guard (adapter read side).
+ * The 0.2.1 P0 Agent teamwork coexistence guard (adapter read side).
  *
  * Activation-time wiring is typechecked in `parent-agent.ts`; these pins cover
  * the decision function: service first, then the root Session projection, and
@@ -166,12 +166,22 @@ describe("teamwork guard — the root Session Team selection", () => {
   });
 });
 
-describe("teamwork guard — the conflict notice is accurate for 0.3.0", () => {
+describe("teamwork guard — the conflict notice is accurate for 0.2.1", () => {
   it("names the conflict and does not claim the team-task board works", () => {
     const copy = `${AGENT_TEAMWORK_CONFLICT_NOTICE} ${AGENT_TEAMWORK_CONFLICT_SUMMARY}`;
     assert.ok(copy.includes("Agent teamwork"));
     assert.ok(copy.includes("cannot both be enabled"));
     assert.ok(copy.includes("turn one off"));
     assert.ok(copy.includes("does not make the team-task board usable"));
+    assert.match(
+      AGENT_TEAMWORK_CONFLICT_NOTICE,
+      /dsh-bot 0\.2\.1 adds this warning/,
+      "the notice names the version that ships the warning",
+    );
+    assert.match(
+      AGENT_TEAMWORK_CONFLICT_NOTICE,
+      /Full Agent teamwork integration is reserved for dsh-bot 0\.3\.0/,
+      "the notice reserves full integration for 0.3.0",
+    );
   });
 });
