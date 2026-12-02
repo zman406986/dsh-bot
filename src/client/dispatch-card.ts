@@ -21,6 +21,10 @@
 
 
 
+
+
+
+
 import { SPAWN_WORKER_TOOL } from "../core/policy/prompts.js";
 
 
@@ -58,7 +62,22 @@ export interface WorkerDispatchCard {
 
   readonly model?: string | null;
   readonly outcome:
-    | { readonly kind: "spawned"; readonly workerId: string }
+    | {
+        readonly kind: "spawned";
+        
+
+
+
+
+        readonly workerId?: string;
+        
+
+
+
+
+
+        readonly name?: string;
+      }
     | { readonly kind: "refused"; readonly reason: string };
   readonly gating: WorkerDispatchGating;
 }
@@ -94,12 +113,24 @@ function asString(value: unknown): string | null {
 
 
 
-function stockWorkerId(result: Record<string, unknown>): string | null {
+
+
+
+
+function stockSpawnIdentity(
+  result: Record<string, unknown>,
+): { readonly name?: string; readonly workerId?: string } | null {
+  if (result.kind !== undefined && result.kind !== "activation") return null;
+  const name = asString(result.name);
   const workerId = asString(result.subagentId);
-  if (workerId === null) return null;
-  if (result.kind === undefined) return workerId;
-  return result.kind === "activation" ? workerId : null;
+  if (name === null && workerId === null) return null;
+  return {
+    ...(name !== null ? { name } : {}),
+    ...(workerId !== null ? { workerId } : {}),
+  };
 }
+
+
 
 
 
@@ -111,8 +142,8 @@ function projectSubagentCard(
   record: SpawnToolCallRecord,
   result: Record<string, unknown>,
 ): WorkerDispatchCard | null {
-  const workerId = stockWorkerId(result);
-  if (workerId === null) return null; 
+  const identity = stockSpawnIdentity(result);
+  if (identity === null) return null; 
   const args = asRecord(record.args);
   return {
     cardKind: "worker-dispatch",
@@ -121,7 +152,7 @@ function projectSubagentCard(
     title: asString(args?.description),
     task: asString(args?.prompt),
     model: asString(args?.model),
-    outcome: { kind: "spawned", workerId },
+    outcome: { kind: "spawned", ...identity },
     gating: "ungated",
   };
 }

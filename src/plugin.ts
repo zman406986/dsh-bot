@@ -82,6 +82,7 @@ import {
   type InboxJobState,
   type InboxQueueEntry,
   type AdapterContext,
+  type AgentLike,
   type CordisDshHost,
   type DispatcherSpawnOptions,
   type SessionProjectionChildLike,
@@ -226,6 +227,7 @@ export const Config = z.object({
 });
 
 export const name = "multitask-dispatcher";
+
 
 
 
@@ -2200,19 +2202,42 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       
       
-      const hostListChildren = ctx.subagents.listChildren;
+      
+      
+      const hostRootOf = ctx.subagents.rootOf;
+      const hostCapacityOf = ctx.subagents.capacityOf;
       const hostListDescendants = ctx.subagents.listDescendants;
       const listAgentsDispose = registerListAgentsFence({
         tools: registrationSurface,
         scope: agent,
         sessionId,
+        agent,
         agents: ctx.agents,
-        ...(hostListChildren === undefined
+        ...(hostRootOf === undefined
           ? {}
-          : { listChildren: hostListChildren.bind(ctx.subagents) }),
+          : {
+              rootOf: (caller: unknown) => {
+                const root = hostRootOf.call(
+                  ctx.subagents,
+                  caller as AgentLike,
+                );
+                
+                
+                const id =
+                  (root as { readonly id?: unknown }).id ?? root.session.id;
+                return typeof id === "string" ? { id } : undefined;
+              },
+            }),
+        ...(hostCapacityOf === undefined
+          ? {}
+          : {
+              capacityOf: (caller: unknown) =>
+                hostCapacityOf.call(ctx.subagents, caller as AgentLike),
+            }),
         ...(hostListDescendants === undefined
           ? {}
           : { listDescendants: hostListDescendants.bind(ctx.subagents) }),
+        logWarning,
       });
       if (
         listAgentsDispose !== null &&

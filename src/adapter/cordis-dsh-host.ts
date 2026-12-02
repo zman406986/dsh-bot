@@ -368,8 +368,13 @@ export interface ToolsLike {
 
 
 
+
 export interface SubagentListEntryLike {
   readonly id: string;
+  
+  readonly name?: string;
+  
+  readonly path?: string;
   readonly label?: string;
   readonly mode?: string;
   readonly kind?: "diagnostic";
@@ -466,10 +471,30 @@ export interface AdapterContext {
 
 
 
+
+
     listDescendants?(
       rootSessionId: string,
       signal?: AbortSignal,
     ): Promise<readonly SubagentListEntryLike[]>;
+    
+
+
+
+
+
+    rootOf?(caller: AgentLike): AgentLike;
+    
+
+
+
+
+
+
+    capacityOf?(caller: AgentLike): {
+      readonly running: number;
+      readonly limit: number;
+    };
   };
   agents: {
     get(id: unknown): AgentLike | undefined;

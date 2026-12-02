@@ -24,6 +24,15 @@
 
 
 
+
+
+
+
+
+
+
+
+
 import { readScopedToolList, toToolParametersSchema } from "../core/tools.js";
 import type { SubagentListEntryLike } from "./cordis-dsh-host.js";
 
@@ -36,32 +45,29 @@ export const LIST_AGENTS_TOOL_NAME = "list_agents";
 
 
 export const LIST_AGENTS_DESCRIPTION =
-  "List subagents you started, with their ids, labels, and status. running means it is working; inactive means it is not currently working. You will be notified when a subagent finishes; there is no need to keep checking its status. Use send_message to continue the conversation.";
+  "List your entire subagent tree: the root agent and all reachable continuable descendants, including yourself. Shared capacity reports running/limit; do not spawn more agents when capacity is limited. Rows carry names, descriptions, and status. A descendant's name is its path from the root, such as reviewer/checker. You can message any other agent in the subagent tree. running means it is working; inactive means no turn is executing; it does not indicate task completion, success, or failure. corrupt, unsupported, or unavailable means this row's own descendants could not be read; the row itself is still a member you can message. While you remain active, you will be notified when a direct child finishes; there is no need to keep checking its status. Use send_message to continue the conversation.";
 
 
-export const LIST_AGENTS_SCOPE_DESCRIPTION =
-  "children (default) lists direct children, which accept send_message in any status. descendants lists the whole tree below you with each entry's parent session id and depth; entries deeper than 1 accept only interrupt_agent.";
+export const LIST_AGENTS_ROOT_NAME = "lead";
+export const LIST_AGENTS_ROOT_DESCRIPTION = "root agent";
+
+const LIST_AGENTS_STATUSES = [
+  "running",
+  "inactive",
+  "corrupt",
+  "unsupported",
+  "unavailable",
+] as const;
 
 
-export const LIST_AGENTS_EMPTY_TEXT = "(no subagents)";
+export type ListAgentsStatus = (typeof LIST_AGENTS_STATUSES)[number];
 
 
-export type ListAgentsProjectedEntry =
-  | {
-      readonly kind: "child";
-      readonly id: string;
-      readonly label: string | undefined;
-      readonly status: "running" | "inactive";
-      readonly parent?: string;
-      readonly depth?: number;
-    }
-  | {
-      readonly kind: "diagnostic";
-      readonly id: string;
-      readonly reason: string | undefined;
-      readonly parent?: string;
-      readonly depth?: number;
-    };
+export interface ListAgentsProjectedEntry {
+  readonly name: string;
+  readonly status: ListAgentsStatus;
+  readonly description?: string;
+}
 
 
 
@@ -80,6 +86,31 @@ export interface ListAgentsFenceAgentStatus {
   readonly status?: string;
 }
 
+
+export interface ListAgentsFenceRoot {
+  readonly id: string;
+}
+
+
+export interface ListAgentsFenceCapacity {
+  readonly running: number;
+  readonly limit: number;
+}
+
+
+
+
+
+
+
+export const LIST_AGENTS_UNKNOWN_CAPACITY: ListAgentsFenceCapacity = {
+  running: 0,
+  limit: 0,
+};
+
+
+const CAPACITY_SEAM = "ctx.subagents.capacityOf";
+
 export interface ListAgentsFenceOptions {
   
   readonly tools: ListAgentsFenceToolSurface;
@@ -88,14 +119,19 @@ export interface ListAgentsFenceOptions {
   
   readonly sessionId: string;
   
+  readonly agent?: unknown;
+  
   readonly agents: {
     get(id: unknown): ListAgentsFenceAgentStatus | undefined;
   };
   
-  readonly listChildren?: (
-    parentSessionId: string,
-    signal?: AbortSignal,
-  ) => Promise<readonly SubagentListEntryLike[]>;
+  readonly rootOf?: (caller: unknown) => ListAgentsFenceRoot | undefined;
+  
+  readonly capacityOf?: (
+    caller: unknown,
+  ) => ListAgentsFenceCapacity | undefined;
+  
+  readonly logWarning?: (message: string, error?: unknown) => void;
   
   readonly listDescendants?: (
     rootSessionId: string,
@@ -104,66 +140,39 @@ export interface ListAgentsFenceOptions {
 }
 
 
+
+
+
+
+
 function stockOutputSchema(): Record<string, unknown> {
   return {
-    type: "array",
-    items: {
-      oneOf: [
-        {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      running: { type: "integer" },
+      limit: { type: "integer" },
+      agents: {
+        type: "array",
+        items: {
           type: "object",
           additionalProperties: false,
           properties: {
-            kind: { type: "string", enum: ["child"] },
-            id: { type: "string" },
-            label: { type: "string" },
-            status: { type: "string", enum: ["running", "inactive"] },
-            parent: { type: "string" },
-            depth: { type: "number" },
+            name: { type: "string" },
+            status: { type: "string", enum: [...LIST_AGENTS_STATUSES] },
+            description: { type: "string" },
           },
-          required: ["kind", "id", "label", "status"],
+          required: ["name", "status"],
         },
-        {
-          type: "object",
-          additionalProperties: false,
-          properties: {
-            kind: { type: "string", enum: ["diagnostic"] },
-            id: { type: "string" },
-            reason: {
-              type: "string",
-              enum: ["corrupt", "unsupported", "unavailable"],
-            },
-            parent: { type: "string" },
-            depth: { type: "number" },
-          },
-          required: ["kind", "id", "reason"],
-        },
-      ],
+      },
     },
+    required: ["running", "limit", "agents"],
   };
 }
 
 
 function stockParameters(): unknown {
-  return toToolParametersSchema({
-    type: "object",
-    properties: {
-      scope: {
-        type: "string",
-        enum: ["children", "descendants"],
-        description: LIST_AGENTS_SCOPE_DESCRIPTION,
-      },
-    },
-  });
-}
-
-
-function renderScopeOf(args: unknown): "children" | "descendants" {
-  if (args !== null && typeof args === "object") {
-    if ((args as { readonly scope?: unknown }).scope === "descendants") {
-      return "descendants";
-    }
-  }
-  return "children";
+  return toToolParametersSchema({ type: "object", properties: {} });
 }
 
 
@@ -171,6 +180,55 @@ function execSignalOf(exec: unknown): AbortSignal | undefined {
   if (exec === null || typeof exec !== "object") return undefined;
   return (exec as { readonly signal?: AbortSignal }).signal;
 }
+
+
+function execAgentOf(exec: unknown): unknown {
+  if (exec === null || typeof exec !== "object") return undefined;
+  return (exec as { readonly agent?: unknown }).agent;
+}
+
+
+function statusOf(
+  agents: ListAgentsFenceOptions["agents"],
+  id: string,
+): "running" | "inactive" {
+  return agents.get(id)?.status === "running" ? "running" : "inactive";
+}
+
+
+function diagnosticStatus(reason: string | undefined): ListAgentsStatus {
+  if (
+    reason === "corrupt" ||
+    reason === "unsupported" ||
+    reason === "unavailable"
+  ) {
+    return reason;
+  }
+  return "unavailable";
+}
+
+
+
+
+
+
+function project(
+  agents: ListAgentsFenceOptions["agents"],
+  entry: SubagentListEntryLike,
+): ListAgentsProjectedEntry | undefined {
+  const name = entry.path ?? entry.id;
+  if (entry.kind === "diagnostic") {
+    return { name, status: diagnosticStatus(entry.reason) };
+  }
+  if (entry.mode !== "continuable") return undefined;
+  return {
+    name,
+    status: statusOf(agents, entry.id),
+    ...(entry.label === undefined ? {} : { description: entry.label }),
+  };
+}
+
+
 
 
 
@@ -188,7 +246,9 @@ export function registerListAgentsFence(
   options: ListAgentsFenceOptions,
 ): (() => void) | null {
   const { tools, agents, sessionId } = options;
-  const listChildren = options.listChildren;
+  const agent = options.agent;
+  const rootOf = options.rootOf;
+  const capacityOf = options.capacityOf;
   const listDescendants = options.listDescendants;
 
   
@@ -203,106 +263,109 @@ export function registerListAgentsFence(
   }
   if (!stockVisible) return null;
   
-  if (typeof listChildren !== "function") return null;
+  if (agent === undefined) return null;
+  if (typeof rootOf !== "function") return null;
   if (typeof listDescendants !== "function") return null;
 
   
-  const statusOf = (id: string): "running" | "inactive" =>
-    agents.get(id)?.status === "running" ? "running" : "inactive";
-
   
-  const positionOf = (
-    entry: SubagentListEntryLike,
-  ): { parent?: string; depth?: number } => ({
-    ...(entry.parentId === undefined ? {} : { parent: entry.parentId }),
-    ...(entry.depth === undefined ? {} : { depth: entry.depth }),
-  });
-
-  
-
-
-
-
-  const project = (
-    entry: SubagentListEntryLike,
-    position?: SubagentListEntryLike,
-  ): ListAgentsProjectedEntry | undefined => {
-    const at = position === undefined ? {} : positionOf(position);
-    if (entry.kind === "diagnostic") {
-      return {
-        kind: "diagnostic",
-        id: entry.id,
-        reason: entry.reason,
-        ...at,
-      };
-    }
-    if (entry.mode !== "continuable") return undefined;
-    return {
-      kind: "child",
-      id: entry.id,
-      label: entry.label,
-      status: statusOf(entry.id),
-      ...at,
-    };
+  let warnedCapacity = false;
+  const warnUnknownCapacity = (reason: string, error?: unknown): void => {
+    if (warnedCapacity) return;
+    warnedCapacity = true;
+    const fallback = LIST_AGENTS_UNKNOWN_CAPACITY;
+    options.logWarning?.(
+      `list_agents fence: ${CAPACITY_SEAM} ${reason}; ` +
+        `reporting unknown capacity (running=${fallback.running}, ` +
+        `limit=${fallback.limit})`,
+      error,
+    );
   };
+  if (typeof capacityOf !== "function") {
+    warnUnknownCapacity("is unavailable on this host");
+  }
 
   return tools.register({
     name: LIST_AGENTS_TOOL_NAME,
     description: LIST_AGENTS_DESCRIPTION,
     parameters: stockParameters(),
+    isConcurrencySafe: () => true,
     output: {
       schema: stockOutputSchema(),
-      render(args: unknown, value: unknown): Array<{ type: string; text: string }> {
-        const scope = renderScopeOf(args);
-        const entries: readonly ListAgentsProjectedEntry[] = Array.isArray(value)
-          ? (value as readonly ListAgentsProjectedEntry[])
-          : [];
-        if (entries.length === 0) {
-          return [{ type: "text", text: LIST_AGENTS_EMPTY_TEXT }];
-        }
-        const lines = entries.map((entry) => {
-          const at =
-            scope === "descendants"
-              ? ` parent=${String(entry.parent)} depth=${String(entry.depth)}`
-              : "";
-          return entry.kind === "child"
-            ? `${entry.id} [${entry.status}]${at} — ${entry.label}`
-            : `${entry.id} [diagnostic: ${entry.reason}]${at}`;
-        });
+      render(_args: unknown, value: unknown): Array<{ type: string; text: string }> {
+        const result = value as {
+          readonly running: number;
+          readonly limit: number;
+          readonly agents: readonly ListAgentsProjectedEntry[];
+        };
+        const lines = [
+          `Subagent capacity: running=${result.running}, limit=${result.limit}`,
+          ...result.agents.map(
+            (entry) =>
+              `${entry.name} [${entry.status}]${
+                entry.description === undefined
+                  ? ""
+                  : ` — ${entry.description}`
+              }`,
+          ),
+        ];
         return [{ type: "text", text: lines.join("\n") }];
       },
     },
-    async execute(args: unknown, exec?: unknown): Promise<unknown> {
-      const record =
-        args !== null && typeof args === "object"
-          ? (args as { readonly scope?: unknown })
-          : {};
-      const scope = record.scope ?? "children";
-      if (scope !== "children" && scope !== "descendants") {
+    async execute(_args: unknown, exec?: unknown): Promise<unknown> {
+      const caller = execAgentOf(exec) ?? agent;
+      const root = rootOf(caller);
+      if (root === undefined) {
         throw new Error(
-          `list_agents received unsupported scope ${JSON.stringify(scope)}; expected "children" or "descendants"`,
+          "list_agents could not resolve the caller's subagent tree root",
         );
       }
-      const signal = execSignalOf(exec);
-      if (scope === "children") {
-        const entries = await listChildren(sessionId, signal);
-        return entries
-          .map((entry) => project(entry))
-          .filter(
-            (entry): entry is ListAgentsProjectedEntry => entry !== undefined,
-          );
+      const entries = await listDescendants(root.id, execSignalOf(exec));
+      
+      
+      
+      
+      const callerIsRoot = root.id === sessionId;
+      const visible =
+        callerIsRoot
+          ? entries
+          : entries.filter((entry) => entry.parentId === sessionId);
+      let capacity: ListAgentsFenceCapacity | undefined;
+      if (typeof capacityOf === "function") {
+        try {
+          capacity = capacityOf(caller);
+        } catch (error) {
+          warnUnknownCapacity("failed", error);
+        }
       }
-      const entries = await listDescendants(sessionId, signal);
-      return entries
+      if (capacity === undefined) {
+        capacity = LIST_AGENTS_UNKNOWN_CAPACITY;
         
         
-        .filter(
-          (entry) => entry.parentId === sessionId && entry.depth === 1,
-        )
-        .map((entry) => project(entry, entry))
-        .filter(
-          (entry): entry is ListAgentsProjectedEntry => entry !== undefined,
-        );
+        
+        warnUnknownCapacity("returned no value");
+      }
+      return {
+        running: capacity.running,
+        limit: capacity.limit,
+        agents: [
+          ...(callerIsRoot
+            ? [
+                {
+                  name: LIST_AGENTS_ROOT_NAME,
+                  status: statusOf(agents, root.id),
+                  description: LIST_AGENTS_ROOT_DESCRIPTION,
+                },
+              ]
+            : []),
+          ...visible
+            .map((entry) => project(agents, entry))
+            .filter(
+              (entry): entry is ListAgentsProjectedEntry =>
+                entry !== undefined,
+            ),
+        ],
+      };
     },
   });
 }
