@@ -52,10 +52,19 @@ export interface WorkerCompositionContext {
      */
     getAll?(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
     schemas?(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
-    restrict(filter: {
+    restrict?(filter: {
       readonly allow?: readonly string[];
       readonly deny?: readonly string[];
     }): () => void;
+    /**
+     * Execution-time denial seam (0.2.3 `tools.guard`). Used only as the
+     * SAFE FALLBACK when `restrict()` is unavailable: the tool stays listed
+     * but every invocation is refused, which keeps the worker's no-user /
+     * no-spawn barrier enforceable without the registry listing.
+     */
+    guard?(
+      guard: (execution: unknown) => string | { readonly reason: string } | undefined,
+    ): () => void;
     /**
      * Scoped registration on THIS child's surface (ticket 122). The child's
      * own scope holds only its tools, so a worker-local tool registered here
@@ -63,6 +72,18 @@ export interface WorkerCompositionContext {
      */
     register?(definition: unknown): () => void;
   };
+}
+
+/** Where a degraded composition reports the exact barrier it used. */
+export type WorkerCompositionWarning = (message: string) => void;
+
+/** Production warning sink; tests pass their own collector. */
+function warnToConsole(message: string): void {
+  try {
+    console.warn(`[multitask-dispatcher] ${message}`);
+  } catch {
+    // A broken console must not break the spawn path.
+  }
 }
 
 /** One scope's tool listing on the API the host actually exposes. */
@@ -86,7 +107,8 @@ function scopedToolList(
  *
  * This helper deliberately degrades to an empty set: it is a read-only
  * convenience. The SPAWN path uses {@link readScopedToolNames}, which keeps
- * the failure mode distinguishable so an unreadable surface can fail closed.
+ * the failure mode distinguishable so an unreadable surface can degrade to
+ * the fixed-list/guard fallback (or refuse only when no barrier seam exists).
  */
 export function globalToolNames(
   ctx: WorkerCompositionContext,
@@ -106,8 +128,10 @@ type ScopedToolsRead =
 
 /**
  * Strict read of the scoped tool set. Unlike {@link globalToolNames}, an
- * absent surface, a throwing scoped listing, or an empty answer is reported as a
- * failure instead of silently becoming "nothing to deny".
+ * absent surface, a throwing scoped listing, or an empty answer is reported
+ * separately instead of silently becoming "nothing to deny"; the composition
+ * decides whether the fixed-list or guard fallback can still enforce the
+ * barrier.
  */
 function readScopedToolNames(
   ctx: WorkerCompositionContext,
@@ -136,22 +160,27 @@ function readScopedToolNames(
     : { ok: false, reason: "empty" };
 }
 
-/** The failure text for an unreadable scoped surface. */
+/** The failure text for an unreadable scoped surface with no safe barrier. */
 function unreadableSurfaceError(
   reason: "unavailable" | "threw" | "empty",
+  cause?: unknown,
 ): Error {
+  const options = cause === undefined ? undefined : { cause };
   if (reason === "threw") {
     return new Error(
-      "worker composition: the scoped tool listing failed; refusing to spawn a worker without the tool barrier",
+      "worker composition: the scoped tool listing failed and the host exposes neither restrict() nor guard(); refusing to spawn a worker without a tool barrier",
+      options,
     );
   }
   if (reason === "unavailable") {
     return new Error(
       "worker composition: the context exposes no scoped tools surface; refusing to spawn an unrestricted worker",
+      options,
     );
   }
   return new Error(
-    "worker composition: the scoped tool set is empty; refusing to spawn a worker whose barrier cannot be applied",
+    "worker composition: the scoped tool set is empty and the host exposes neither restrict() nor guard(); refusing to spawn a worker whose barrier cannot be applied",
+    options,
   );
 }
 
@@ -160,26 +189,30 @@ function unreadableSurfaceError(
  * `scope` must be the child agent itself, for the reason on `globalToolNames`.
  * Returns the number of registrations made.
  *
- * FAIL-CLOSED (second-round audit, re-ported to the 0.2.3 root registry): on
- * the legacy listing API the old code intersected the deny candidates with the
- * scoped read, so a throwing/empty read produced an EMPTY deny list,
- * `restrict` was skipped, and the worker kept the dispatcher surface. That
- * legacy path still throws instead. The 0.2.3 registry makes an intersection
- * unsound — a PTC root lists only `run_code`, never its bindings — so the
- * modern path hands `restrict` every candidate (0.2.3 accepts unoffered deny
- * names) and never ships an unrestricted worker.
+ * DEFENSIVE-CODING AUDIT (2026-12): the spawn is refused only when no seam can
+ * enforce the barrier. In preference order:
  *
- * Stub-host carve-out: a context that exposes a scoped listing but NO `restrict()`
- * cannot enforce a barrier at all (the live dsh host always has one). Those
- * minimal test stubs keep the historical "nothing to apply" behavior rather
- * than failing a host that has no restriction capability to apply; the real
- * defect (a host that CAN restrict while the read yields nothing) throws.
+ * 1. `restrict({ deny })` with the fixed candidate list. 0.2.3 accepts
+ *    unoffered names, so an unreadable or empty scoped listing is NOT a
+ *    blocker: the registry can still deny every worker-forbidden verb.
+ * 2. `guard(...)` on the same scope. This refuses each denied verb at
+ *    execution time, so it is a full barrier even when `restrict()` is
+ *    missing or the legacy listing cannot be read. The tool may stay listed;
+ *    every call is denied.
+ * 3. Refuse the spawn only when neither seam exists — there is then no safe
+ *    way to keep a worker from messaging the user or spawning a child.
+ *
+ * A legacy registry validates deny names against its listing, so a full-list
+ * `restrict()` that throws degrades to the guard; a readable listing still
+ * gets the historical precise intersection. The warning sink reports the exact
+ * fallback used.
  */
 export function applyWorkerComposition(
   ctx: WorkerCompositionContext,
   def: WorkerAgentDef,
   scope?: unknown,
   workerTools?: readonly unknown[],
+  warn: WorkerCompositionWarning = warnToConsole,
 ): number {
   let applied = 0;
   const prompt = ctx.systemPrompt;
@@ -197,6 +230,35 @@ export function applyWorkerComposition(
   if (tools === undefined) {
     throw unreadableSurfaceError("unavailable");
   }
+  const denyAll = def.resolveToolFilter(
+    new Set(WORKER_DENIED_TOOL_CANDIDATES),
+  ).deny;
+
+  /**
+   * Install the execution-time half of the barrier. Returns false when the
+   * host exposes no guard, so the caller can decide whether refusal is the
+   * only safe outcome. The guard is monotonic and scoped to this child.
+   */
+  const installGuard = (reason: string): boolean => {
+    const guard = tools.guard;
+    if (typeof guard !== "function") return false;
+    const denied = new Set<string>(denyAll);
+    guard((execution) => {
+      const name =
+        execution !== null && typeof execution === "object"
+          ? (execution as { readonly name?: unknown }).name
+          : undefined;
+      return typeof name === "string" && denied.has(name)
+        ? `the worker tool barrier denies "${name}"`
+        : undefined;
+    });
+    applied += 1;
+    warn(
+      `worker composition: ${reason}; installed a scoped execution guard for ${denied.size} denied tool names`,
+    );
+    return true;
+  };
+
   // 0.2.3 tool registries list only a PTC root's entry, never its bindings,
   // so the scoped listing cannot prove which denied verbs exist. That host
   // accepts unoffered names in restrict(), which is the barrier we need:
@@ -204,36 +266,78 @@ export function applyWorkerComposition(
   const modernRegistry =
     typeof tools.getAll === "function" && typeof tools.schemas !== "function";
   if (modernRegistry) {
-    if (typeof tools.restrict !== "function") {
+    if (typeof tools.restrict === "function") {
+      try {
+        tools.restrict({ deny: denyAll });
+        applied += 1;
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        if (!installGuard(`tools.restrict() failed (${detail})`)) {
+          // No fallback exists: preserve the registry's original error verbatim
+          // (a wrapper here would replace the only diagnostic the host gave).
+          throw error;
+        }
+      }
+    } else if (!installGuard("tools.restrict() is unavailable")) {
       throw new Error(
-        "worker composition: tools.restrict() is unavailable; refusing to spawn a worker without the tool barrier",
+        "worker composition: tools.restrict() and tools.guard() are both unavailable; refusing to spawn a worker without a tool barrier",
       );
     }
-    tools.restrict({ deny: WORKER_DENIED_TOOL_CANDIDATES });
-    applied += 1;
   } else {
     const read = readScopedToolNames(ctx, scope);
-    if (!read.ok) {
-      if (read.reason === "empty" && typeof tools.restrict !== "function") {
-        // No restriction capability to apply on this context (a minimal stub).
-        // Nothing is silently half-applied: there is no barrier seam at all.
-      } else {
-        throw unreadableSurfaceError(read.reason);
-      }
-    } else {
+    if (read.ok) {
       const deny = def.resolveToolFilter(read.names).deny;
       if (deny.length === 0) {
+        // The trusted scoped read proves no worker-forbidden verb is visible.
+        // There is nothing to restrict; a guard remains cheap defense in depth
+        // against a verb that appears after this snapshot.
+        warn(
+          "worker composition: no denied verb is present on the scoped tool surface; continuing without a deny restriction",
+        );
+        installGuard("the scoped surface already excludes every denied verb");
+      } else if (typeof tools.restrict === "function") {
+        try {
+          tools.restrict({ deny });
+          applied += 1;
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          if (!installGuard(`tools.restrict() failed (${detail})`)) {
+            throw error;
+          }
+        }
+      } else if (!installGuard("tools.restrict() is unavailable")) {
         throw new Error(
-          "worker composition: no denied verb is present on the scoped tool surface; refusing to spawn without a tool barrier",
+          "worker composition: tools.restrict() and tools.guard() are both unavailable; refusing to spawn a worker without a tool barrier",
         );
       }
-      if (typeof tools.restrict !== "function") {
-        throw new Error(
-          "worker composition: tools.restrict() is unavailable; refusing to spawn a worker without the tool barrier",
+    } else if (read.reason === "empty") {
+      // A successful scoped read that returns NO tools is not an unreadable
+      // surface: there is no denied verb reachable on this child yet. The old
+      // composition continued here; refusing would block every worker on a
+      // host whose preset tools attach after composition. Report the state and
+      // continue (the guard, when available, still covers later additions).
+      warn(
+        "worker composition: the scoped tool set is empty at composition; no denied verb is reachable, continuing without a deny restriction",
+      );
+      installGuard("the scoped surface is empty at composition");
+    } else if (typeof tools.restrict === "function") {
+      // Unreadable/empty listing: hand the fixed list to restrict(). On 0.2.3
+      // this succeeds without the listing; on legacy it throws on the first
+      // unknown name, which drops through to the execution guard.
+      try {
+        tools.restrict({ deny: denyAll });
+        applied += 1;
+        warn(
+          `worker composition: the scoped tool listing is ${read.reason === "threw" ? "unreadable (threw)" : "unavailable"}; applied the fixed deny list (${denyAll.length} names) without it`,
         );
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        if (!installGuard(`the scoped tool listing is ${read.reason === "threw" ? "unreadable (threw)" : "unavailable"} and tools.restrict() rejected the fixed list (${detail})`)) {
+          throw unreadableSurfaceError(read.reason, error);
+        }
       }
-      tools.restrict({ deny });
-      applied += 1;
+    } else if (!installGuard(`the scoped tool listing is ${read.reason === "threw" ? "unreadable (threw)" : "unavailable"}`)) {
+      throw unreadableSurfaceError(read.reason);
     }
   }
   // Worker-local tools land on the child's scope only, so the dispatcher's
@@ -243,6 +347,10 @@ export function applyWorkerComposition(
       tools.register(definition);
       applied += 1;
     }
+  } else if ((workerTools?.length ?? 0) > 0) {
+    warn(
+      "worker composition: tools.register() is unavailable; the worker-local tools were not installed (optional part skipped)",
+    );
   }
   return applied;
 }

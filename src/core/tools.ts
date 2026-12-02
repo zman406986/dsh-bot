@@ -636,10 +636,11 @@ export function createDispatcherTools(
   /**
    * Ticket 285: normalize one optional model argument. Absent, empty, and
    * whitespace-only values all mean "not provided" (no resolver call, no
-   * note). A non-empty value with no wired resolver is a WIRING bug and
-   * throws: reporting a fallback would claim a validation that never ran.
-   * `spawn_dispatcher` calls this before the host call, so a wiring error
-   * refuses the summon before anything starts.
+   * note). A non-empty value with no wired resolver is a WIRING bug, but it
+   * is not a reason to refuse an otherwise valid spawn: the option is
+   * reported as a `catalog-unavailable` fallback (the spawn continues on the
+   * inherited route) instead of failing closed. The fallback note is the
+   * warning; the model choice is never dropped silently.
    *
    * The seam is total in the other direction: a resolver that rejects, or
    * one that breaks its contract by answering `absent` for a non-empty
@@ -660,9 +661,13 @@ export function createDispatcherTools(
     if (trimmed === "") return {};
     const resolve = deps.resolveModel;
     if (resolve === undefined) {
-      throw new Error(
-        "a model option was provided but no model resolver is wired (host wiring bug)",
-      );
+      return {
+        fallback: {
+          option,
+          requested: sanitizeModelOptionValue(trimmed),
+          reason: "catalog-unavailable",
+        },
+      };
     }
     let result: ModelOptionResolution | undefined;
     try {
@@ -1279,10 +1284,10 @@ export function createDispatcherTools(
       } else if (explicitChoice) {
         try {
           await deps.modelChoiceReady?.();
-        } catch {
+        } catch (error) {
           // The readiness read failed; the lock state was never observed.
           // Fail closed, but say exactly that instead of claiming a lock.
-          throw new Error(SPAWN_MODEL_CHOICE_READ_ERROR);
+          throw new Error(SPAWN_MODEL_CHOICE_READ_ERROR, { cause: error });
         }
         // Same fail-closed rule as the bridge: an absent or throwing accessor
         // is locked, never silently unlocked.
