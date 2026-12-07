@@ -10,11 +10,11 @@ The dispatcher adds `deliver_result`, `message_agent`, `model_choice`, and `spaw
 
 Workers are leaves. They never talk to you. A worker returns a final answer, which arrives in dsh's completion notice, and can send the dispatcher an interim note with `send_message`. When a worker needs access it does not have, it says so in its final answer and stops; there is no ask channel.
 
-Status: version 0.2.1. It is not published to npm. Install it from a checkout.
+Status: version 0.2.2. It is not published to npm. Install it from a checkout.
 
 ## Compatibility
 
-v0.2.1 targets dsh `>=0.2.3-alpha.3 <0.4.0` and adds a model-visible conflict warning when a dispatcher activates in a tree where DSH Agent teamwork is on. It does not make Agent teamwork compatible: dsh-bot workers are still denied the Agent teamwork tools, so a shared team-task board cannot be listed or claimed by them. Do not enable Agent teamwork and dsh-bot in the same dispatcher tree. Full Agent teamwork integration is reserved for dsh-bot 0.3.0.
+v0.2.2 targets dsh `>=0.2.3-alpha.3 <0.4.0` and adds a model-visible conflict warning when a dispatcher activates in a tree where DSH Agent teamwork is on. It does not make Agent teamwork compatible: dsh-bot workers are still denied the Agent teamwork tools, so a shared team-task board cannot be listed or claimed by them. Do not enable Agent teamwork and dsh-bot in the same dispatcher tree. Full Agent teamwork integration is reserved for dsh-bot 0.3.0.
 
 ## What you need
 
