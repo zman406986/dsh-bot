@@ -60,6 +60,11 @@
 
 
 
+
+
+
+
+
 import { createElement } from "react";
 import type { JSX } from "react";
 import type {
@@ -74,8 +79,6 @@ import {
 } from "./overlay.js";
 import {
   bindCommandTransport,
-  tryPrefillSteer,
-  type SteerPrefillOutcome,
 } from "./actions.js";
 import { createRosterStore, type RosterStore } from "./roster-store.js";
 import { createToolviewComponent } from "./toolview-panel.js";
@@ -91,6 +94,11 @@ import {
   type SettingsCardStore,
 } from "./settings-card-store.js";
 import { createPluginSettingsCard } from "./settings-card.js";
+import {
+  createModelCatalogFeed,
+  type ModelCatalogFeed,
+  type ModelCatalogRemoteLike,
+} from "./model-catalog-feed.js";
 import { createRosterPanel } from "./panel.js";
 import {
   shellSeatHostsPanel,
@@ -127,6 +135,11 @@ import {
   createDispatcherClassGlyph,
   dispatcherGlyphRegistration,
 } from "./session-kind.js";
+import { createSessionKindHydrator } from "./session-kind-hydration.js";
+import {
+  createComposerModelMenu,
+  composerModelMenuRegistration,
+} from "./model-menu.js";
 
 
 
@@ -203,6 +216,7 @@ export function applyClientModule(
   store: RosterStore,
   card: SettingsCardStore = createSettingsCardStore(),
   onboarding: OnboardingStore = createOnboardingStore(),
+  catalog: ModelCatalogFeed = createModelCatalogFeed(() => catalogRemoteOf(ctx)),
 ): ClientModuleComposition {
   
   
@@ -275,11 +289,18 @@ export function applyClientModule(
   
   
   
+  
+  
+  
+  ctx.effect(
+    () => () => catalog.dispose(),
+    "multitask-dispatcher: settings card model catalog",
+  );
   ctx.slots.inject(PLUGINS_ROW_CONFIG_SLOT, () => {
     const t = ctx.locale.bind(LOCALE_NAMESPACE);
     return ctx.slots.register(
       settingsCardRegistration(),
-      createPluginSettingsCard(t, card),
+      createPluginSettingsCard(t, card, catalog),
     );
   });
 
@@ -309,13 +330,50 @@ export function applyClientModule(
   
   
   
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  const sessionKindHydration = createSessionKindHydrator({
+    resolveSessions: () =>
+      resolveShellService<ClientSessionsLike>(ctx, "sessions"),
+  });
+  ctx.effect(
+    () => () => sessionKindHydration.dispose(),
+    "multitask-dispatcher: session-kind projection hydration",
+  );
   ctx.slots.inject(
     dispatcherGlyphRegistration().name,
     () => {
       const t = ctx.locale.bind(LOCALE_NAMESPACE);
       return ctx.slots.register(
         dispatcherGlyphRegistration(),
-        createDispatcherClassGlyph(t),
+        createDispatcherClassGlyph(t, {
+          hydrateSessionKind: sessionKindHydration.ensure,
+        }),
+      );
+    },
+  );
+
+  
+  
+  
+  
+  
+  
+  
+  ctx.slots.inject(
+    composerModelMenuRegistration().name,
+    () => {
+      const t = ctx.locale.bind(LOCALE_NAMESPACE);
+      return ctx.slots.register(
+        composerModelMenuRegistration(),
+        createComposerModelMenu(t),
       );
     },
   );
@@ -419,6 +477,21 @@ export interface ShellMirrorFeedWiring {
 
 
 
+
+
+
+
+
+
+
+function catalogRemoteOf(ctx: ClientContext): ModelCatalogRemoteLike | undefined {
+  const session = resolveShellService<ClientRemoteLike["session"]>(ctx, "remote.session");
+  if (session !== undefined && session !== null && typeof session.modelCatalog === "function") {
+    return { session };
+  }
+  const remote = resolveShellService<ClientRemoteLike>(ctx, "remote");
+  return remote === undefined || remote === null ? undefined : remote;
+}
 
 export function resolveShellService<T>(
   ctx: ClientContext,
@@ -611,27 +684,9 @@ export function mountShellPage(
     },
   );
 
-  
-  
-  
-  
-  const currentSessionId = (): string | undefined => {
-    const selection = store.getBox().state.selection;
-    return selection.kind === "session" ? selection.sessionId : undefined;
-  };
-  const onRowSteer = (workerId: string): SteerPrefillOutcome =>
-    tryPrefillSteer(
-      {
-        sessions: sessionsOf,
-        conversation: conversationServiceOf,
-        currentSessionId,
-      },
-      workerId,
-    );
   const seatPanel = createRosterPanel(
     ctx.locale.bind(LOCALE_NAMESPACE),
     seat,
-    onRowSteer,
   );
 
   

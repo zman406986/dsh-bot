@@ -14,6 +14,33 @@ export {
   type ResolveModelOptionInput,
 } from "./model-option.js";
 export {
+  deriveModelCatalog,
+  type ModelCatalogListing,
+  type ModelCatalogRoute,
+} from "./model-catalog.js";
+export { MODEL_CHOICE_COMMAND } from "../core/model-choice.js";
+export {
+  readSettingsPolicy,
+  readSettingsUpdateService,
+  SUBAGENT_MODEL_SELECTION_SETTINGS_NAMESPACE,
+  subagentRuntimeReadsPolicyLive,
+  writeSubagentModelSelectionSettings,
+  type SettingsUpdateServiceLike,
+} from "./model-choice-settings.js";
+export {
+  createModelMenuHandler,
+  installModelMenuRoute,
+  isSameOriginRequest,
+  MODEL_MENU_MAX_BODY_BYTES,
+  MODEL_MENU_ROUTE_PATH,
+  modelMenuError,
+  registerModelMenuRoute,
+  type ModelMenuHttpAnswer,
+  type ModelMenuHttpHandlers,
+  type ModelMenuHostContextLike,
+  type ModelMenuWebServerLike,
+} from "./model-menu-http.js";
+export {
   registerDispatcherTools,
   resolveExecSessionId,
   toRegisterableTool,
@@ -92,6 +119,7 @@ export {
   dispatcherUserMessageSession,
   listGlobalToolNames,
   mapStopReason,
+  readLlmCatalog,
   normalizeSettleReport,
   normalizeWorkerReport,
   SPAWN_PROVIDER,
@@ -181,27 +209,6 @@ export {
   restartRestoredLine,
   restartUnknownStateLine,
 } from "./restart-notice.js";
-export {
-  createDispatcherSteerCommand,
-  DISPATCHER_STEER_COMMAND,
-  DISPATCHER_STEER_COPY_EN,
-  DISPATCHER_STEER_COPY_ZH,
-  DISPATCHER_STEER_DESCRIPTION,
-  DISPATCHER_STEER_INPUT_HINT,
-  DISPATCHER_STEER_NOT_ACTIVE,
-  DISPATCHER_STEER_NOT_DISPATCHER,
-  DISPATCHER_STEER_USAGE,
-  dispatcherSteerCopy,
-  dispatcherSteerNotRunning,
-  dispatcherSteerSuccess,
-  dispatcherSteerUnknownWorker,
-  parseSteerInput,
-  registerDispatcherSteerCommand,
-  steerRefusalCopy,
-  type DispatcherSteerCopy,
-  type ParsedSteerInput,
-  type RegisterDispatcherSteerCommandOptions,
-} from "./steer-command.js";
 export {
   PLUGIN_NAME,
   PEER_WAKE_CUE,

@@ -18,6 +18,7 @@
 
 
 
+
 import { Fragment, type JSX } from "react";
 import type { TranslateFn } from "./overlay.js";
 import { APPROVAL_CARD_CLASS, APPROVAL_CARD_CSS } from "./approval-styles.js";
@@ -39,12 +40,17 @@ export const DISPATCH_CARD_KEYS = {
 
 
 
+
+
 function cardSubject(card: WorkerDispatchCard): string | null {
   if (card.title !== null && card.title.trim().length > 0) {
     return card.title.trim();
   }
   if (card.outcome.kind === "spawned") {
-    return shortRef(card.outcome.workerId, "worker");
+    if (card.outcome.name !== undefined) return card.outcome.name;
+    if (card.outcome.workerId !== undefined) {
+      return shortRef(card.outcome.workerId, "worker");
+    }
   }
   return null;
 }
@@ -88,7 +94,9 @@ export function DispatchCardView(props: {
   const details: Array<readonly [string, string | null]> = [
     [
       TOOLVIEW_DETAIL_KEYS.worker,
-      card.outcome.kind === "spawned" ? card.outcome.workerId : null,
+      card.outcome.kind === "spawned"
+        ? card.outcome.name ?? card.outcome.workerId ?? null
+        : null,
     ],
     [TOOLVIEW_DETAIL_KEYS.stream, card.streamKey],
     [TOOLVIEW_DETAIL_KEYS.call, card.toolCallId],

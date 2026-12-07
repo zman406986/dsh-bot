@@ -47,6 +47,8 @@ import type {
   SettingsPathOpLike,
 } from "./context.js";
 import { LOCALE_NAMESPACE } from "./overlay.js";
+import { formatRoute, formatRouteList, parseRouteToken } from "../core/model-choice-routes.js";
+import { normalizeAllowedRoutes, usableModelRoute } from "../core/model-route-gate.js";
 
 
 
@@ -98,6 +100,13 @@ export const SETTINGS_CARD_OVERRIDDEN_KEY = "settings.card.overridden";
 export const SETTINGS_CARD_RESET_KEY = "settings.card.reset";
 export const SETTINGS_CARD_INVALID_KEY = "settings.card.invalid";
 
+export const SETTINGS_CARD_ROUTE_NONE_KEY = "settings.card.route.none";
+export const SETTINGS_CARD_ROUTE_PROVIDER_KEY = "settings.card.route.provider";
+export const SETTINGS_CARD_ROUTE_MODEL_KEY = "settings.card.route.model";
+export const SETTINGS_CARD_ROUTE_ADD_KEY = "settings.card.route.add";
+export const SETTINGS_CARD_ROUTE_REMOVE_KEY = "settings.card.route.remove";
+export const SETTINGS_CARD_ROUTE_EMPTY_KEY = "settings.card.route.empty";
+
 
 export type SettingsCardWrite =
   | { readonly kind: "set"; readonly field: string; readonly value: unknown }
@@ -113,11 +122,22 @@ export interface SettingsCardFieldSpec {
   
   readonly field: string;
   
-  readonly kind: "boolean" | "number" | "string";
+
+
+
+
+
+
+  readonly kind: "boolean" | "number" | "string" | "route-provider" | "route-model" | "route-list";
   
   readonly labelKey: string;
   
   readonly hintKey: string;
+  
+
+
+
+  readonly pairField?: string;
   
   format(value: unknown): string;
   
@@ -228,6 +248,76 @@ function stringFieldSpec(
 
 
 
+function routeHalfSpec(
+  field: string,
+  half: "provider" | "model",
+  labelKey: string,
+  hintKey: string,
+  pairField?: string,
+): SettingsCardFieldSpec {
+  return {
+    field,
+    kind: half === "provider" ? "route-provider" : "route-model",
+    labelKey,
+    hintKey,
+    ...(pairField === undefined ? {} : { pairField }),
+    format: formatString,
+    parse: (text) => parseString(field, text),
+  };
+}
+
+
+
+
+
+
+function formatRouteListDraft(value: unknown): string {
+  const routes = normalizeAllowedRoutes(value);
+  return routes.length === 0 ? "" : formatRouteList(routes);
+}
+
+
+
+
+
+
+
+function parseRouteListDraft(field: string, text: string): SettingsCardWrite | undefined {
+  const trimmed = text.trim();
+  if (trimmed === "") return { kind: "clear", field };
+  const routes: { provider: string; model: string }[] = [];
+  for (const token of trimmed.split(/[\s,]+/).filter((piece) => piece !== "")) {
+    const parsed = parseRouteToken(token);
+    if (parsed instanceof Error) return undefined;
+    if (routes.some((route) => route.provider === parsed.provider && route.model === parsed.model)) {
+      continue;
+    }
+    routes.push(parsed);
+  }
+  return routes.length === 0 ? undefined : { kind: "set", field, value: routes };
+}
+
+
+function routeListFieldSpec(field: string, labelKey: string, hintKey: string): SettingsCardFieldSpec {
+  return {
+    field,
+    kind: "route-list",
+    labelKey,
+    hintKey,
+    format: formatRouteListDraft,
+    parse: (text) => parseRouteListDraft(field, text),
+  };
+}
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -267,6 +357,40 @@ export const SETTINGS_CARD_FIELDS: readonly SettingsCardFieldSpec[] = [
     "settings.card.field.microcompactEnabled.label",
     "settings.card.field.microcompactEnabled.hint",
   ),
+  
+  
+  
+  routeHalfSpec(
+    "workerDefaultProvider",
+    "provider",
+    "settings.card.field.workerDefaultProvider.label",
+    "settings.card.field.workerDefaultProvider.hint",
+  ),
+  routeHalfSpec(
+    "workerDefaultModel",
+    "model",
+    "settings.card.field.workerDefaultModel.label",
+    "settings.card.field.workerDefaultModel.hint",
+    "workerDefaultProvider",
+  ),
+  routeHalfSpec(
+    "leaderDefaultProvider",
+    "provider",
+    "settings.card.field.leaderDefaultProvider.label",
+    "settings.card.field.leaderDefaultProvider.hint",
+  ),
+  routeHalfSpec(
+    "leaderDefaultModel",
+    "model",
+    "settings.card.field.leaderDefaultModel.label",
+    "settings.card.field.leaderDefaultModel.hint",
+    "leaderDefaultProvider",
+  ),
+  routeListFieldSpec(
+    "allowedRoutes",
+    "settings.card.field.allowedRoutes.label",
+    "settings.card.field.allowedRoutes.hint",
+  ),
 ];
 
 
@@ -291,9 +415,11 @@ export interface SettingsCardSnapshotInput {
 
 export interface SettingsCardFieldBox {
   readonly field: string;
-  readonly kind: "boolean" | "number" | "string";
+  readonly kind: SettingsCardFieldSpec["kind"];
   readonly labelKey: string;
   readonly hintKey: string;
+  
+  readonly pairField?: string;
   
   readonly text: string;
   
@@ -385,6 +511,7 @@ export function describeSettingsCard(
       kind: spec.kind,
       labelKey: spec.labelKey,
       hintKey: spec.hintKey,
+      ...(spec.pairField === undefined ? {} : { pairField: spec.pairField }),
       text,
       checked: typeof preview === "boolean" ? preview : null,
       overridden: carries(snapshot.user, spec.field),
@@ -558,6 +685,25 @@ function isFreshReadBack(
 }
 
 
+
+
+
+
+
+function sameWrittenValue(landed: unknown, written: unknown): boolean {
+  if (landed === written) return true;
+  if (Array.isArray(landed) && Array.isArray(written)) {
+    const allRoutes = [...landed, ...written].every((entry) => usableModelRoute(entry) !== undefined);
+    if (!allRoutes) return JSON.stringify(landed) === JSON.stringify(written);
+    return (
+      formatRouteList(normalizeAllowedRoutes(landed)) ===
+      formatRouteList(normalizeAllowedRoutes(written))
+    );
+  }
+  return false;
+}
+
+
 function writeSetMissing(
   landed: ConfigFormSnapshotLike | undefined,
   writes: readonly SettingsCardWrite[],
@@ -565,7 +711,7 @@ function writeSetMissing(
   const section = asRecord(landed?.value);
   return writes.some((write) => {
     if (write.kind === "set") {
-      return section === null ? false : section[write.field] !== write.value;
+      return section === null ? false : !sameWrittenValue(section[write.field], write.value);
     }
     return carries(landed?.user, write.field);
   });

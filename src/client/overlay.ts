@@ -202,6 +202,11 @@ export const localeDictionary: LocaleDictionary = {
     "toolview.message.sent": "Message sent to {subject}",
     "toolview.message.refused":
       "Couldn't message {subject} — {cause}. Nothing was sent.",
+    "toolview.choice.status": "Model choice status checked",
+    "toolview.choice.list": "Model routes listed",
+    "toolview.choice.unlock": "Model choice unlocked for new sessions",
+    "toolview.choice.lock": "Model choice locked",
+    "toolview.choice.refused": "Model choice action failed",
     "toolview.await.pending": "Waiting for {subject}",
     "toolview.await.done": "{subject} finished",
     "toolview.await.failed": "{subject} failed",
@@ -263,14 +268,6 @@ export const localeDictionary: LocaleDictionary = {
     
     
     
-    "roster.steer.button": "Steer",
-    "roster.steer.hint":
-      "Placed in the composer for {worker} — review and send.",
-    "roster.steer.copy-fallback":
-      "Composer not reachable here — type /dispatcher-steer {worker} followed by your instruction in this chat.",
-    
-    
-    
     
     "settings.card.title": "Multitask Dispatcher",
     "settings.card.description":
@@ -312,6 +309,32 @@ export const localeDictionary: LocaleDictionary = {
       "Microcompact old tool results",
     "settings.card.field.microcompactEnabled.hint":
       "When on, older tool output is emptied once a chat fills past a fixed share of the model window, keeping the newest few. This rewrites history, so the provider's prompt cache restarts from the oldest cleared entry.",
+    
+    
+    
+    
+    "settings.card.field.workerDefaultProvider.label": "Default worker provider",
+    "settings.card.field.workerDefaultProvider.hint":
+      "Provider of the route new workers run on when the dispatcher names none. Takes effect on the next spawn, including in chats that already exist. Leave empty to inherit the dispatcher's route.",
+    "settings.card.field.workerDefaultModel.label": "Default worker model",
+    "settings.card.field.workerDefaultModel.hint":
+      "Model of the default worker route. Both halves must be set for the default to apply.",
+    "settings.card.field.leaderDefaultProvider.label": "Default team-leader provider",
+    "settings.card.field.leaderDefaultProvider.hint":
+      "Provider of the route a newly summoned team leader runs on when the spawn names none. Leave empty to inherit the current route.",
+    "settings.card.field.leaderDefaultModel.label": "Default team-leader model",
+    "settings.card.field.leaderDefaultModel.hint":
+      "Model of the default team-leader route. Both halves must be set for the default to apply.",
+    "settings.card.field.allowedRoutes.label": "Allowed model routes",
+    "settings.card.field.allowedRoutes.hint":
+      "Routes an explicit spawn may name, as provider/model. Empty: the plugin adds no restriction (the model_choice command decides as before). Non-empty: a route off the list is refused, defaults off the list are ignored, and the list is also written to DSH's stock subagent allowlist so new chats agree. Takes effect on the next spawn.",
+    
+    "settings.card.route.none": "(none — inherit)",
+    "settings.card.route.provider": "Provider",
+    "settings.card.route.model": "Model",
+    "settings.card.route.add": "Add route",
+    "settings.card.route.remove": "Remove",
+    "settings.card.route.empty": "No routes yet. The list is empty.",
     
     
     
@@ -429,6 +452,22 @@ export const localeDictionary: LocaleDictionary = {
     "indicator.dispatcher": "Dispatcher",
     "indicator.team-leader": "Summoned dispatcher",
     "indicator.worker": "Worker",
+    
+    
+    
+    
+    
+    "model.menu.button": "Choose models",
+    "model.menu.title": "Models",
+    "model.menu.teamLeaders": "Team leaders",
+    "model.menu.subagents": "Subagents",
+    "model.menu.default": "Default",
+    "model.menu.loading": "Loading models…",
+    "model.menu.empty": "No model routes to choose.",
+    "model.menu.error": "Couldn't change the model — try again.",
+    "model.menu.saved": "Saved",
+    "model.menu.stale": "No longer offered",
+    "model.menu.disabled": "Model changes are off for this session.",
   },
   zh: {
     "roster.title": "工作者",
@@ -513,6 +552,11 @@ export const localeDictionary: LocaleDictionary = {
     "toolview.message.sent": "消息已发送给 {subject}",
     "toolview.message.refused":
       "无法给 {subject} 发消息——{cause}。没有发送任何内容。",
+    "toolview.choice.status": "已查看模型选择状态",
+    "toolview.choice.list": "已列出模型路由",
+    "toolview.choice.unlock": "已为新会话解锁模型选择",
+    "toolview.choice.lock": "已锁定模型选择",
+    "toolview.choice.refused": "模型选择操作失败",
     "toolview.await.pending": "正在等待 {subject}",
     "toolview.await.done": "{subject} 已完成",
     "toolview.await.failed": "{subject} 失败了",
@@ -558,10 +602,6 @@ export const localeDictionary: LocaleDictionary = {
     "toolview.cause.failed": "出了点问题",
     "activation.presence-hint":
       "调度器会在工作中随时汇报进度；结果完成后会直接送达本聊天。",
-    "roster.steer.button": "中途指示",
-    "roster.steer.hint": "已为 {worker} 填入输入框——请检查后发送。",
-    "roster.steer.copy-fallback":
-      "此处无法访问输入框——请在本聊天中输入 /dispatcher-steer {worker} 加上你的指示。",
     
     
     
@@ -600,6 +640,31 @@ export const localeDictionary: LocaleDictionary = {
     "settings.card.field.microcompactEnabled.label": "微压缩旧工具结果",
     "settings.card.field.microcompactEnabled.hint":
       "开启后，当会话占用超过模型窗口的固定比例时，清空较早的工具输出，只保留最新的若干条。这会改写历史，因此从最早被清空的位置起，提供方的提示缓存会重新开始。",
+    
+    
+    
+    "settings.card.field.workerDefaultProvider.label": "默认工作单元提供方",
+    "settings.card.field.workerDefaultProvider.hint":
+      "调度器未指定路由时，新工作单元所用路由的提供方。下一次派生即生效，包括已存在的会话。留空则继承调度器的路由。",
+    "settings.card.field.workerDefaultModel.label": "默认工作单元模型",
+    "settings.card.field.workerDefaultModel.hint":
+      "默认工作单元路由的模型。两半都填写后默认路由才会生效。",
+    "settings.card.field.leaderDefaultProvider.label": "默认团队负责人提供方",
+    "settings.card.field.leaderDefaultProvider.hint":
+      "召唤团队负责人而未指定路由时，其运行路由的提供方。留空则继承当前路由。",
+    "settings.card.field.leaderDefaultModel.label": "默认团队负责人模型",
+    "settings.card.field.leaderDefaultModel.hint":
+      "默认团队负责人路由的模型。两半都填写后默认路由才会生效。",
+    "settings.card.field.allowedRoutes.label": "允许的模型路由",
+    "settings.card.field.allowedRoutes.hint":
+      "显式派生可以指定的路由，格式为 提供方/模型。为空：插件不加限制（仍由 model_choice 命令决定，与之前一致）。非空：不在列表中的路由会被拒绝，不在列表中的默认路由会被忽略，并且该列表也会写入 DSH 自带的 subagent 允许列表，使新会话保持一致。下一次派生即生效。",
+    
+    "settings.card.route.none": "（无 — 继承）",
+    "settings.card.route.provider": "提供方",
+    "settings.card.route.model": "模型",
+    "settings.card.route.add": "添加路由",
+    "settings.card.route.remove": "移除",
+    "settings.card.route.empty": "暂无路由。列表为空。",
     
     
     
@@ -690,6 +755,18 @@ export const localeDictionary: LocaleDictionary = {
     "indicator.dispatcher": "调度器",
     "indicator.team-leader": "被召唤的调度器",
     "indicator.worker": "工作者",
+    
+    "model.menu.button": "选择模型",
+    "model.menu.title": "模型",
+    "model.menu.teamLeaders": "团队负责人",
+    "model.menu.subagents": "子代理",
+    "model.menu.default": "默认",
+    "model.menu.loading": "正在加载模型…",
+    "model.menu.empty": "没有可选的模型路由。",
+    "model.menu.error": "无法更改模型——请重试。",
+    "model.menu.saved": "已保存",
+    "model.menu.stale": "已不再提供",
+    "model.menu.disabled": "此会话已关闭模型更改。",
   },
 };
 

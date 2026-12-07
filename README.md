@@ -6,16 +6,20 @@ A plugin for DeepSeek Harness (`dsh`). It turns one dsh chat into a dispatcher.
 
 In dsh, one agent turn does the work, so a long job blocks the chat. This plugin adds a dispatcher: a chat agent that stays free to talk to you and hands long jobs to background workers. A worker starts blank. It sees only the prompt the dispatcher writes for it, never your chat. When a worker finishes, it wakes the dispatcher, and the dispatcher tells you the result in the chat.
 
-The dispatcher has three tools of its own: `deliver_result`, `message_agent`, and `spawn_dispatcher`. Workers, status, steering, and stopping use dsh's own tools: `subagent`, `list_agents`, `send_message`, and `interrupt_agent`.
+The dispatcher adds `deliver_result`, `message_agent`, `model_choice`, and `spawn_dispatcher`. It uses dsh's stock `subagent`, `list_agents`, `send_message`, and `interrupt_agent` tools to work with background agents.
 
 Workers are leaves. They never talk to you. A worker returns a final answer, which arrives in dsh's completion notice, and can send the dispatcher an interim note with `send_message`. When a worker needs access it does not have, it says so in its final answer and stops; there is no ask channel.
 
-Status: version 0.1.0. It is not published to npm. Install it from a checkout.
+Status: version 0.2.1. It is not published to npm. Install it from a checkout.
+
+## Compatibility
+
+v0.2.1 targets dsh `>=0.2.3-alpha.3 <0.4.0` and adds a model-visible conflict warning when a dispatcher activates in a tree where DSH Agent teamwork is on. It does not make Agent teamwork compatible: dsh-bot workers are still denied the Agent teamwork tools, so a shared team-task board cannot be listed or claimed by them. Do not enable Agent teamwork and dsh-bot in the same dispatcher tree. Full Agent teamwork integration is reserved for dsh-bot 0.3.0.
 
 ## What you need
 
 - Node.js 22.15 or newer. This is the `engines` floor in `package.json`. The fresh-install path was verified with Node 24 and npm 11.
-- A local dsh install that can load plugins. It must be exactly dsh 0.2.2-rc.1: the plugin pins its dsh peer dependency to that version, and dsh enforces exact peer matches, so other 0.2.x versions will not do.
+- A local dsh install that can load plugins. The declared compatibility range is dsh `>=0.2.3-alpha.3 <0.4.0` (the plugin's peer-dependency range): 0.3.x is supported, and 0.4+ is intentionally outside the declared range. Inside the declared range a newer build is attempted even when its exact version was not tested; a missing optional API produces a warning and degrades that feature instead of disabling the plugin or refusing the version. Earlier 0.2.x versions will not do.
 - npm, for building this repo.
 - pnpm, on PATH. `dsh plugin add` forwards to pnpm, and dsh does not bundle it; without pnpm the add fails (exit 127).
 - The cordis framework is a peer dependency. `npm install` fetches it.
@@ -53,7 +57,7 @@ The add hardlinks the checkout into the profile (`pnpm file:`). After you rebuil
 npm test
 ```
 
-This runs the offline suite. It needs no network and no model. One test, `test/stock-worker-model-default.test.ts`, resolves the installed dsh host dynamically (a `DSH_HOST_DIR` environment override, then module resolution) and skips gracefully when no host is present; the rest of the suite stays offline.
+This runs the offline suite. It needs no network and no model; tests drive shipped code through public seams with fake hosts, clocks, or spies.
 
 ## Use it
 
@@ -61,9 +65,9 @@ This runs the offline suite. It needs no network and no model. One test, `test/s
 2. Type `/dsh-bot`. That chat becomes the dispatcher.
 3. Ask for work. The dispatcher keeps answering and gives long jobs to workers.
 
-One more command:
+One more surface:
 
-- `/dispatcher-steer <worker id> <instruction>` corrects a worker that is still running.
+- The browser model menu sets, per dispatcher chat, which model a summon uses (see [Choosing models](#choosing-models)). It is served by the plugin at `/dsh-bot/model-menu` (same-origin JSON). The dispatcher corrects a running worker with its `steer_worker` tool, not a human chat command.
 
 To stop, close the chat or unload the plugin. There is no stop command.
 
@@ -81,23 +85,16 @@ The dispatcher can call `spawn_dispatcher` to summon another dispatcher.
 
 ### Choosing models
 
-The summon tool and dsh's worker spawn both take an optional model.
+Delegated work inherits the caller's route by default. There are two model controls, and neither is a slash command:
 
-- `spawn_dispatcher` takes `model` for the summoned team leader and `worker_model` for the default model of the workers that leader later spawns.
-- A worker's `model` argument on dsh's `subagent` call chooses that one worker's route where the host offers the slot. An explicit value wins; the leader's stored `worker_model` applies when the argument is omitted.
-- Write the value as provider/model-id. For example:
+- The dispatcher's `model_choice` tool (visible only to a dispatcher, never to a chat) owns the profile-wide allowlist switch: `status`, `list`, `unlock [<provider/model> ...]`, `lock`. While locked, an explicit `provider`, `model`, or `reasoning_effort` on a worker spawn, or `model` / `worker_model` on `spawn_dispatcher`, is refused; omitting them to inherit the caller's route always works. `unlock` with no routes allows every model on the profile's live catalog (a mode, not a snapshot); `unlock <route ...>` allows exactly those routes; an explicitly empty list is an error and changes nothing. `list` marks the unlocked set and the inherited route.
+- The browser model menu (`GET`/`POST /dsh-bot/model-menu`, same-origin JSON) lets the human pin, per dispatcher chat, which route a summon from that chat uses when the dispatcher names none: one row for a summoned team leader, one for a subagent/worker. The choice is durable (it survives a restart), is inherited by a summoned team leader (its workers inherit the worker half), and is cleared by posting `null`. An explicit route on the spawn call still wins; a choice the allowlist no longer permits is ignored.
 
-  ```text
-  deepseek/deepseek-reasoner
-  ```
-
-  A bare model id works when it names exactly one catalog model, or when one of its providers is the spawning session's provider; otherwise it is ambiguous and falls back.
-- Omit the argument to keep today's behavior: a leader inherits the summoning dispatcher's live route, and a worker inherits its leader's default or route.
-- An unknown or invalid value does not refuse the spawn. The spawn falls back to the inherited route, writes one `[multitask-dispatcher]` warning to the dsh process log, and adds a short note to the tool result.
+Model-choice unlocks are stored in the active dsh profile. The plugin checks the current policy on each delegation, so a permitted change can apply on the next spawn without restarting the dispatcher.
 
 ## Configuration
 
-Every field is a setting on the plugin's card on dsh's Plugins page. A saved change is not applied live. It takes effect in the next chat.
+These settings are on the plugin's card on dsh's Plugins page. The plugin reads model-route settings on each spawn; other settings may require a new chat.
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -107,6 +104,9 @@ Every field is a setting on the plugin's card on dsh's Plugins page. A saved cha
 | `inboxDir` | `""` | Inbox folder. Empty disables intake even when enabled. |
 | `inboxRescanIntervalMs` | `5000` | Fallback rescan interval. Clamped to a 1000 ms floor. |
 | `microcompactEnabled` | `false` | Clears old tool results on dispatcher sessions. Off, and not yet checked live. |
+| `workerDefaultProvider`, `workerDefaultModel` | `""` | Default worker route when none is specified. Set both fields to use it. |
+| `leaderDefaultProvider`, `leaderDefaultModel` | `""` | Default route for newly summoned team leaders. Set both fields to use it. |
+| `allowedRoutes` | `[]` | Restricts delegated work to listed `provider/model` routes. An empty list adds no restriction of its own. |
 
 ## Project layout
 

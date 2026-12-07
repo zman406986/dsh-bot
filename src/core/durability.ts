@@ -1,4 +1,5 @@
 import type { ModelRoute, WorkerRecord, WorkerStatus } from "./types.js";
+import type { SummonModelDefaults } from "./session-model-defaults.js";
 import type { TodoExternalOrigin } from "./todo-reconciler.js";
 
 
@@ -328,6 +329,27 @@ export interface DurabilityPort {
   listWorkerSessions?():
     | readonly DurableWorkerSession[]
     | Promise<readonly DurableWorkerSession[]>;
+  
+
+
+
+
+
+
+
+
+
+  readSessionModelDefaults?(
+    sessionId: string,
+  ):
+    | SummonModelDefaults
+    | undefined
+    | Promise<SummonModelDefaults | undefined>;
+  
+  writeSessionModelDefaults?(
+    sessionId: string,
+    defaults: SummonModelDefaults,
+  ): void | Promise<void>;
 }
 
 
@@ -428,6 +450,8 @@ export interface InMemoryDurability
   readonly dispatcherMarks: Map<string, DurableDispatcherMark>;
   
   readonly workerSessions: Map<string, DurableWorkerSession>;
+  
+  readonly sessionModelDefaults: Map<string, SummonModelDefaults>;
 }
 
 export function createInMemoryDurability(): InMemoryDurability {
@@ -439,11 +463,14 @@ export function createInMemoryDurability(): InMemoryDurability {
   const dispatcherMarks = new Map<string, DurableDispatcherMark>();
   
   const workerSessions = new Map<string, DurableWorkerSession>();
+  
+  const sessionModelDefaults = new Map<string, SummonModelDefaults>();
   return {
     markers,
     boundaries,
     dispatcherMarks,
     workerSessions,
+    sessionModelDefaults,
     writeWorkerMarker(marker: DurableWorkerMarker): void {
       markers.set(marker.workerId, { ...marker });
     },
@@ -497,6 +524,18 @@ export function createInMemoryDurability(): InMemoryDurability {
     },
     listWorkerSessions(): readonly DurableWorkerSession[] {
       return [...workerSessions.values()];
+    },
+    
+    
+    readSessionModelDefaults(sessionId: string): SummonModelDefaults | undefined {
+      const row = sessionModelDefaults.get(sessionId);
+      return row === undefined ? undefined : { ...row };
+    },
+    writeSessionModelDefaults(
+      sessionId: string,
+      defaults: SummonModelDefaults,
+    ): void {
+      sessionModelDefaults.set(sessionId, { ...defaults });
     },
   };
 }

@@ -79,7 +79,6 @@ export interface RePresentedNotice {
 
 
 
-
   readonly redriveAttempts?: number;
   
 
@@ -637,11 +636,7 @@ function appendRePresentedSection(
         : `${zh ? "记录" : "Transcript"}: ${zh ? "（无）" : "(none)"}`,
     );
     const attempts = item.redriveAttempts;
-    const stub = item.stub === true || (attempts !== undefined && attempts >= 2);
-    if (stub) {
-      
-      
-      
+    if (item.stub === true) {
       
       
       
@@ -653,8 +648,8 @@ function appendRePresentedSection(
       sections.push("");
       sections.push(
         zh
-          ? `报告已在更早的唤醒中展示过，此处不再重复${retry}。`
-          : `The report was already shown in an earlier wake and is not repeated here${retry}.`,
+          ? `报告已在更早的唤醒中展示过，此处不再重复${retry}。送达请调用 \`deliver_result(todo_id="${item.todoId}")\`；只有这个调用会把它标记为已送达。`
+          : `The report was already shown in an earlier wake and is not repeated here${retry}. Deliver it with \`deliver_result(todo_id="${item.todoId}")\`; only that marks it delivered.`,
       );
       continue;
     }

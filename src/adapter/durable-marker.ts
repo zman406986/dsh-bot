@@ -7,6 +7,16 @@ import type {
   DurableWorkerSession,
   DurabilityPort,
 } from "../core/durability.js";
+import {
+  modelChoiceRowKey,
+  parseModelChoiceState,
+  type ModelChoiceRowStore,
+  type ModelChoiceState,
+} from "../core/model-choice.js";
+import {
+  parseSummonModelDefaultsRow,
+  type SummonModelDefaults,
+} from "../core/session-model-defaults.js";
 
 
 
@@ -65,6 +75,45 @@ export const DISPATCHER_SESSION_TABLE_NAME = "dispatcher_sessions";
 
 
 export const WORKER_SESSION_TABLE_NAME = "worker_sessions";
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export const MODEL_CHOICE_TABLE_NAME = "model_choice";
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export const SESSION_MODEL_DEFAULTS_TABLE_NAME = "session_model_defaults";
+
+
+
 
 
 
@@ -487,6 +536,27 @@ const workerSessionValueSchema = {
 };
 
 
+
+
+
+
+
+
+
+
+function parseModelChoice(value: unknown): ModelChoiceState {
+  return parseModelChoiceState(value);
+}
+
+const modelChoiceValueSchema = {
+  parse: parseModelChoice,
+};
+
+const sessionModelDefaultsValueSchema = {
+  parse: parseSummonModelDefaultsRow,
+};
+
+
 export function markerDomainSpec(): unknown {
   return {
     name: MARKER_DOMAIN_NAME,
@@ -533,6 +603,12 @@ export function markerDomainSpec(): unknown {
       [WORKER_SESSION_TABLE_NAME]: {
         valueSchema: workerSessionValueSchema,
       },
+      [MODEL_CHOICE_TABLE_NAME]: {
+        valueSchema: modelChoiceValueSchema,
+      },
+      [SESSION_MODEL_DEFAULTS_TABLE_NAME]: {
+        valueSchema: sessionModelDefaultsValueSchema,
+      },
     },
   };
 }
@@ -553,6 +629,8 @@ export interface StorageDomainDurability
   
   readonly inbox: InboxCheckpointStore;
   
+  readonly modelChoice: ModelChoiceRowStore;
+  
   dispose(): Promise<void>;
 }
 
@@ -567,6 +645,89 @@ const DOMAIN_OPEN_RETRY_BASE_MS = 100;
 const DOMAIN_OPEN_RETRY_MAX_MS = 30_000;
 
 
+export type ActiveProfileSource = "profile-context" | "argv" | "fallback";
+
+
+export interface ActiveProfileName {
+  readonly name: string;
+  readonly source: ActiveProfileSource;
+}
+
+function profileContextName(value: unknown): string | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const name = (value as { name?: unknown }).name;
+  return typeof name === "string" && name.trim().length > 0
+    ? name.trim()
+    : undefined;
+}
+
+
+
+
+
+
+
+function profileFromArgv(args: readonly string[]): string | undefined {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === undefined) continue;
+    if (arg.startsWith("--profile=")) {
+      const candidate = arg.slice("--profile=".length).trim();
+      if (candidate.length > 0) return candidate;
+    }
+    if (arg === "--profile") {
+      const candidate = args[index + 1]?.trim();
+      if (candidate !== undefined && candidate.length > 0 && !candidate.startsWith("-")) {
+        return candidate;
+      }
+    }
+  }
+  const positional = args[0]?.trim();
+  if (
+    positional !== undefined &&
+    positional.length > 0 &&
+    !positional.startsWith("-") &&
+    positional !== "plugin"
+  ) {
+    return positional;
+  }
+  return undefined;
+}
+
+
+
+
+
+
+
+
+export function resolveActiveProfileName(
+  profileContext: unknown,
+  args: readonly string[] = process.argv.slice(2),
+): ActiveProfileName {
+  const fromContext = profileContextName(profileContext);
+  if (fromContext !== undefined) {
+    return { name: fromContext, source: "profile-context" };
+  }
+  const fromArgv = profileFromArgv(args);
+  if (fromArgv !== undefined) {
+    return { name: fromArgv, source: "argv" };
+  }
+  return { name: "unknown", source: "fallback" };
+}
+
+
+export interface StorageDomainDurabilityOptions {
+  
+
+
+
+  readonly modelChoiceProfile?: string;
+}
+
+
+
+
 
 
 
@@ -578,7 +739,12 @@ const DOMAIN_OPEN_RETRY_MAX_MS = 30_000;
 
 export function createStorageDomainDurability(
   storageDomain: StorageDomainLike,
+  options: StorageDomainDurabilityOptions = {},
 ): StorageDomainDurability {
+  const profileName = options.modelChoiceProfile?.trim();
+  const modelChoiceKey = modelChoiceRowKey(
+    profileName !== undefined && profileName.length > 0 ? profileName : "unknown",
+  );
   let domainPromise: Promise<DomainLike> | null = null;
   
 
@@ -721,6 +887,27 @@ export function createStorageDomainDurability(
     );
   }
 
+  function ensureSessionModelDefaultsTable(): Promise<
+    KvTableLike<SummonModelDefaults>
+  > {
+    
+    return ensureDomain().then(
+      (domain) =>
+        domain.table(
+          SESSION_MODEL_DEFAULTS_TABLE_NAME,
+        ) as unknown as KvTableLike<SummonModelDefaults>,
+    );
+  }
+
+  function ensureModelChoiceTable(): Promise<KvTableLike<ModelChoiceState>> {
+    
+    
+    return ensureDomain().then(
+      (domain) =>
+        domain.table(MODEL_CHOICE_TABLE_NAME) as unknown as KvTableLike<ModelChoiceState>,
+    );
+  }
+
   const inbox: InboxCheckpointStore = {
     async record(entry: InboxJobCheckpoint): Promise<void> {
       return trackOperation(async () => {
@@ -748,8 +935,29 @@ export function createStorageDomainDurability(
     },
   };
 
+  const modelChoice: ModelChoiceRowStore = {
+    key: modelChoiceKey,
+
+    async read(): Promise<ModelChoiceState | undefined> {
+      return trackOperation(async () => {
+        const table = await ensureModelChoiceTable();
+        return table.get(modelChoiceKey);
+      });
+    },
+
+    async write(state: ModelChoiceState): Promise<void> {
+      return trackOperation(async () => {
+        const table = await ensureModelChoiceTable();
+        
+        
+        await table.put(modelChoiceKey, state);
+      });
+    },
+  };
+
   return {
     inbox,
+    modelChoice,
 
     async writeWorkerMarker(marker: DurableWorkerMarker): Promise<void> {
       return trackOperation(async () => {
@@ -914,6 +1122,27 @@ export function createStorageDomainDurability(
           out.push(session);
         }
         return out;
+      });
+    },
+
+    
+    
+    async readSessionModelDefaults(
+      sessionId: string,
+    ): Promise<SummonModelDefaults | undefined> {
+      return trackOperation(async () => {
+        const table = await ensureSessionModelDefaultsTable();
+        return table.get(sessionId);
+      });
+    },
+
+    async writeSessionModelDefaults(
+      sessionId: string,
+      defaults: SummonModelDefaults,
+    ): Promise<void> {
+      return trackOperation(async () => {
+        const table = await ensureSessionModelDefaultsTable();
+        await table.put(sessionId, defaults);
       });
     },
 

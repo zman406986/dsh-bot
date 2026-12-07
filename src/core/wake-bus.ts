@@ -49,6 +49,10 @@ export interface ExternalJobNotice {
   readonly jobId: string;
   readonly promptText: string;
   readonly jobDir: string;
+  
+  readonly enqueuedAtMs?: number;
+  
+  readonly origin?: string;
 }
 
 
@@ -814,6 +818,42 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
     state.pendingOwner = "peer";
   }
 
+  
+
+
+
+
+
+
+  function replaceQueuedSettled(
+    state: SessionWakeState,
+    notice: SettledWorkerNotice,
+  ): "pending" | "ready" | null {
+    const queued = state.pending.findIndex(
+      (n) => n.workerId === notice.workerId,
+    );
+    if (queued !== -1) {
+      state.pending[queued] = notice;
+      return "pending";
+    }
+    const ready = state.ready;
+    if (ready !== null && canJoinBackground(ready.source)) {
+      const existing = ready.settledWorkers.findIndex(
+        (n) => n.workerId === notice.workerId,
+      );
+      if (existing !== -1) {
+        state.ready = {
+          ...ready,
+          settledWorkers: ready.settledWorkers.map((n, index) =>
+            index === existing ? notice : n,
+          ),
+        };
+        return "ready";
+      }
+    }
+    return null;
+  }
+
   return {
     enqueueWorkerSettled(input: EnqueueSettledInput): void {
       const state = ensure(input.parentSessionId);
@@ -823,6 +863,14 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
         title: input.title,
         resultText: input.resultText,
       };
+      
+      
+      const replaced = replaceQueuedSettled(state, notice);
+      if (replaced === "pending") return;
+      if (replaced === "ready") {
+        retryFailedDelivery(input.parentSessionId, state);
+        return;
+      }
       
       
       
@@ -900,6 +948,16 @@ export function createWakeBus(options: WakeBusOptions): WakeBus {
             state,
             state.ready?.messageOrigin,
           );
+        } else if (state.ready.source === "peer") {
+          
+          
+          
+          
+          
+          state.ready = {
+            ...state.ready,
+            peerMessages: [...(state.ready.peerMessages ?? []), notice],
+          };
         } else {
           
           state.normalPeers.push(notice);

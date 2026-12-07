@@ -21,6 +21,11 @@ import {
   ACTIVATION_NOTICE_SUMMARY,
   DISPATCHER_START_SUCCESS,
 } from "./activation-command.js";
+import {
+  AGENT_TEAMWORK_CONFLICT_NOTICE,
+  AGENT_TEAMWORK_CONFLICT_SUMMARY,
+  readDispatcherTeamworkState,
+} from "./teamwork-guard.js";
 import type { DispatcherOrigin, PolicyLanguage } from "../core/policy/prompts.js";
 
 
@@ -693,6 +698,44 @@ function tryActivationNotice(agent: AgentLike): void {
     idPrefix: "multitask-activation-notice",
     requiredUserEpoch: null,
   });
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+function tryTeamworkConflictNotice(agent: AgentLike, ctx: AdapterContext): void {
+  const state = readDispatcherTeamworkState(ctx, agent);
+  if (state === "on") {
+    enqueueNotice(agent, {
+      text: AGENT_TEAMWORK_CONFLICT_NOTICE,
+      summary: AGENT_TEAMWORK_CONFLICT_SUMMARY,
+      idPrefix: "multitask-teamwork-conflict",
+      requiredUserEpoch: null,
+    });
+    return;
+  }
+  if (state === "unknown") {
+    try {
+      console.warn(
+        "[multitask-dispatcher] could not read this dispatcher's Agent teamwork state; the coexistence guard could not run",
+      );
+    } catch {
+      
+    }
+  }
 }
 
 
@@ -1503,6 +1546,7 @@ export function bindDispatcherLifecycle(
     
     
     
+    tryTeamworkConflictNotice(agent, ctx);
     tryActivationNotice(agent);
     onActivated?.(sessionId);
   }

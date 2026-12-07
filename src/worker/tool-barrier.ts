@@ -28,6 +28,9 @@ export const WORKER_DENIED_TOOL_CANDIDATES: readonly string[] = [
   "spawn_dispatcher",
   
   
+  "model_choice",
+  
+  
   
   
   ...HOST_SPAWN_TOOL_CANDIDATES,

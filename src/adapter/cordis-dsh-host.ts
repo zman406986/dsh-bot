@@ -7,6 +7,13 @@ import type {
 import type { AgentMessageWakeOrigin } from "../core/peer-types.js";
 import { randomUUID } from "node:crypto";
 import { clampActivity, clampRecentResultExcerpt } from "../core/report-clamp.js";
+import { readScopedToolList } from "../core/tools.js";
+import {
+  inheritSummonModelDefaults,
+  isEmptySummonModelDefaults,
+  normalizeSummonModelDefaults,
+  type SummonModelDefaults,
+} from "../core/session-model-defaults.js";
 import {
   isTerminalStatus,
   type SettledEvent,
@@ -21,6 +28,13 @@ import type {
   ModelRoute,
 } from "../core/types.js";
 import type { RosterRecentResultSource } from "../core/roster-snapshot.js";
+import {
+  NO_MODEL_ROUTE_GATE,
+  resolveModelRoute,
+  usableModelRoute,
+  type ModelRouteGateSettings,
+  type ModelRouteRole,
+} from "../core/model-route-gate.js";
 import {
   normalizeWorkerErrorReport,
   normalizeWorkerReport as normalizeWorkerTextReport,
@@ -290,7 +304,15 @@ export interface ActivationSpecLike {
     readonly agentOptions?: {
       readonly provider: string;
       readonly model: string;
+      
+
+
+
+
+      readonly reasoningEffort?: string;
     };
+    
+    readonly cwd?: string;
   };
   
 
@@ -320,11 +342,15 @@ export interface JobSnapshotLike {
 
 
 
+
 export interface ToolsLike {
   
   get?(name: string, scope?: unknown): any;
   executable?(name: string, scope?: unknown): any;
-  schemas(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
+  
+  getAll?(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
+  
+  schemas?(scope?: unknown): ReadonlyArray<{ readonly name: string }>;
   
   register?(definition: unknown): () => void;
 }
@@ -342,8 +368,13 @@ export interface ToolsLike {
 
 
 
+
 export interface SubagentListEntryLike {
   readonly id: string;
+  
+  readonly name?: string;
+  
+  readonly path?: string;
   readonly label?: string;
   readonly mode?: string;
   readonly kind?: "diagnostic";
@@ -440,10 +471,30 @@ export interface AdapterContext {
 
 
 
+
+
     listDescendants?(
       rootSessionId: string,
       signal?: AbortSignal,
     ): Promise<readonly SubagentListEntryLike[]>;
+    
+
+
+
+
+
+    rootOf?(caller: AgentLike): AgentLike;
+    
+
+
+
+
+
+
+    capacityOf?(caller: AgentLike): {
+      readonly running: number;
+      readonly limit: number;
+    };
   };
   agents: {
     get(id: unknown): AgentLike | undefined;
@@ -506,12 +557,30 @@ export interface AdapterContext {
   };
   storageDomain: StorageDomainLike;
   
-  on(name: string, cb: (...args: never[]) => void): () => void;
+
+
+
+
+
+  on(
+    name: string,
+    cb: (...args: never[]) => void,
+    options?: { readonly prepend?: boolean },
+  ): () => void;
 }
 
 export interface CordisDshHostOptions {
   
   markers?: DurabilityPort;
+  
+
+
+
+
+
+
+
+  isSummonRouteAllowed?: (route: ModelRoute) => boolean;
   
   workerAgentDef?: WorkerAgentDef;
   
@@ -529,6 +598,15 @@ export interface CordisDshHostOptions {
 
 
   language?: PolicyLanguage;
+  
+
+
+
+
+
+
+
+  modelRouteGate?: () => ModelRouteGateSettings;
   
 
 
@@ -715,7 +793,41 @@ export interface CordisDshHost extends DshHost {
 
   parentAgentOf(sessionId: string): AgentLike | undefined;
   
+
+
+
+
+
+  currentRouteFor(sessionId: string): ModelRoute | undefined;
+  
+
+
+
+
+
+  sessionRouteFor(sessionId: string): ModelRoute | undefined;
+  
+
+
+
+
+
+  summonRouteDefaults(sessionId: string): Promise<SummonModelDefaults>;
+  
   workerModelDefaultFor(agent: AgentLike): Promise<ModelRoute | undefined>;
+  
+
+
+
+
+
+
+
+  spawnWorkerDirect(
+    agent: AgentLike,
+    args: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<{ kind: "activation"; subagentId: string }>;
   
 
 
@@ -1157,7 +1269,6 @@ export function normalizeWorkerReport(
 
 
 
-
 export function listGlobalToolNames(
   ctx: AdapterContext,
   scope: unknown,
@@ -1165,8 +1276,8 @@ export function listGlobalToolNames(
   const tools = ctx.tools;
   if (tools === undefined) return new Set();
   try {
-    const schemas = tools.schemas(scope);
-    return new Set(schemas.map((schema) => schema.name));
+    const listed = readScopedToolList(tools, scope);
+    return new Set((listed ?? []).map((schema) => schema.name));
   } catch {
     return new Set();
   }
@@ -1351,7 +1462,9 @@ function readAgentPresets(
 
 
 
-function readLlmCatalog(ctx: AdapterContext): ModelCatalogLike | undefined {
+export function readLlmCatalog(
+  ctx: AdapterContext,
+): ModelCatalogLike | undefined {
   if (typeof ctx.get !== "function") return undefined;
   try {
     const service = ctx.get("llm");
@@ -1803,7 +1916,44 @@ export function createCordisDshHost(
   const hostLanguage: PolicyLanguage = options?.language ?? "en";
   const resumeWakeCue = resumeWakeCueFor(hostLanguage);
   const settleWakeCue = wakeCueFor(hostLanguage);
+  
+
+
+
+
+  const modelRouteSettings = (): ModelRouteGateSettings =>
+    options?.modelRouteGate?.() ?? NO_MODEL_ROUTE_GATE;
+  
+
+
+
+
+
+
+  const resolveSpawnRoute = (
+    role: ModelRouteRole,
+    explicit: ModelRoute | undefined,
+    storedDefaults: readonly ModelRoute[] = [],
+  ): ModelRoute | undefined => {
+    const resolution = resolveModelRoute(modelRouteSettings(), role, explicit, storedDefaults);
+    if (resolution.kind === "rejected") throw new Error(resolution.message);
+    for (const notice of resolution.notices) console.warn(`[multitask-dispatcher] ${notice}`);
+    return resolution.kind === "route" ? resolution.route : undefined;
+  };
+  
+
+
+
+
+
+  const refuseDisallowedRoute = (role: ModelRouteRole, route: unknown): void => {
+    const explicit = usableModelRoute(route);
+    if (explicit === undefined) return;
+    const resolution = resolveModelRoute(modelRouteSettings(), role, explicit);
+    if (resolution.kind === "rejected") throw new Error(resolution.message);
+  };
   const markers = options?.markers;
+  const isSummonRouteAllowed = options?.isSummonRouteAllowed;
   const composeWakeText = options?.composeWakeText;
   const workerLocalTools = options?.workerLocalTools;
   const onDispatcherSpawned = options?.onDispatcherSpawned;
@@ -2427,6 +2577,7 @@ export function createCordisDshHost(
 
 
 
+
   function resumeDormantDispatcher(sessionId: string): void {
     if (resumeRequested.has(sessionId)) {
       
@@ -2446,6 +2597,26 @@ export function createCordisDshHost(
       return;
     }
     resumeRequested.add(sessionId);
+    
+    
+    
+    
+    
+    const parked = pendingWakeTurns.get(sessionId);
+    let wakeBody = parked?.text ?? null;
+    if (wakeBody === null && composeWakeText !== undefined) {
+      try {
+        wakeBody = composeWakeText(sessionId);
+      } catch {
+        wakeBody = null;
+      }
+    }
+    if (wakeBody !== null) pendingWakeTurns.delete(sessionId);
+    const reParkBody = (): void => {
+      if (wakeBody !== null) parkWakeTurn(sessionId, parked?.origin, wakeBody);
+    };
+    const resumeBody =
+      wakeBody === null ? resumeWakeCue : `${resumeWakeCue}\n\n${wakeBody}`;
     void Promise.resolve()
       .then(async () => {
         let facadeRefused = false;
@@ -2481,12 +2652,13 @@ export function createCordisDshHost(
               
               try {
                 const result = found.agent.followup(
-                  wakeUserMessage(resumeWakeCue),
+                  wakeUserMessage(resumeBody, parked?.origin),
                 );
                 
                 
                 
                 await Promise.resolve(result).catch((error: unknown) => {
+                  reParkBody();
                   try {
                     console.warn(
                       `[multitask-dispatcher] dispatcher ${sessionId} was resumed but its followup failed; ` +
@@ -2549,7 +2721,7 @@ export function createCordisDshHost(
           await ctx.subagents.sendMessage(
             sender,
             sessionId,
-            textBlocks(resumeWakeCue),
+            textBlocks(resumeBody),
             { signal: new AbortController().signal },
           );
           return;
@@ -2592,6 +2764,8 @@ export function createCordisDshHost(
       })
       .catch((error) => {
         
+        
+        reParkBody();
         resumeRequested.delete(sessionId);
         try {
           console.warn(
@@ -3075,6 +3249,51 @@ export function createCordisDshHost(
 
 
 
+
+  
+
+
+
+
+
+  async function readSummonOverrides(
+    sessionId: string,
+  ): Promise<SummonModelDefaults> {
+    const read = markers?.readSessionModelDefaults;
+    if (typeof read !== "function") return Object.freeze({});
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const stalled = new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), bookkeepingTimeoutMs);
+      });
+      const stored = await Promise.race([
+        Promise.resolve(read.call(markers, sessionId)),
+        stalled,
+      ]);
+      return normalizeSummonModelDefaults(stored);
+    } catch {
+      return Object.freeze({});
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  
+
+
+
+
+
+  function allowedSummonRoute(route: ModelRoute | undefined): ModelRoute | undefined {
+    const usable = usableRoute(route);
+    if (usable === undefined) return undefined;
+    if (typeof isSummonRouteAllowed !== "function") return usable;
+    try {
+      return isSummonRouteAllowed(usable) === true ? usable : undefined;
+    } catch {
+      return undefined;
+    }
+  }
 
   
 
@@ -3998,6 +4217,63 @@ export function createCordisDshHost(
       return parents.get(sessionId);
     },
 
+    currentRouteFor(sessionId: string): ModelRoute | undefined {
+      const parent = parents.get(sessionId);
+      if (parent === undefined) return undefined;
+      const route = liveSummonerRoute(parent);
+      if (route.provider === undefined || route.model === undefined) {
+        return undefined;
+      }
+      return { provider: route.provider, model: route.model };
+    },
+
+    sessionRouteFor(sessionId: string): ModelRoute | undefined {
+      const agent = liveAgentOf(sessionId);
+      if (agent === undefined) return undefined;
+      const route = liveSummonerRoute(agent);
+      if (route.provider === undefined || route.model === undefined) {
+        return undefined;
+      }
+      return { provider: route.provider, model: route.model };
+    },
+
+    async summonRouteDefaults(sessionId: string): Promise<SummonModelDefaults> {
+      const own = ((): ModelRoute | undefined => {
+        const agent = liveAgentOf(sessionId);
+        if (agent === undefined) return undefined;
+        const route = liveSummonerRoute(agent);
+        if (route.provider === undefined || route.model === undefined) {
+          return undefined;
+        }
+        return { provider: route.provider, model: route.model };
+      })();
+      
+      
+      
+      let worker = usableRoute(workerModelDefaults.get(sessionId));
+      if (worker === undefined && markers?.readDispatcherMark !== undefined) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const mark = await Promise.race([
+            Promise.resolve(markers.readDispatcherMark(sessionId)),
+            new Promise<undefined>((resolve) => {
+              timer = setTimeout(() => resolve(undefined), bookkeepingTimeoutMs);
+            }),
+          ]);
+          worker = usableRoute(mark?.workerModel);
+        } catch {
+          worker = undefined;
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
+        }
+      }
+      const out: { dispatcher?: ModelRoute; worker?: ModelRoute } = {};
+      if (own !== undefined) out.dispatcher = own;
+      const effectiveWorker = worker ?? own;
+      if (effectiveWorker !== undefined) out.worker = effectiveWorker;
+      return Object.freeze(out);
+    },
+
     async workerModelDefaultFor(agent: AgentLike): Promise<ModelRoute | undefined> {
       const sessionId = String(agent.session.id);
       const assertLive = (): void => {
@@ -4018,6 +4294,71 @@ export function createCordisDshHost(
       const route = usableRoute(mark?.workerModel);
       if (route !== undefined) workerModelDefaults.set(sessionId, route);
       return route === undefined ? undefined : { ...route };
+    },
+
+    
+
+
+
+
+
+
+
+
+
+
+
+
+
+    async spawnWorkerDirect(
+      agent: AgentLike,
+      args: Record<string, unknown>,
+      signal: AbortSignal,
+    ): Promise<{ kind: "activation"; subagentId: string }> {
+      const sessionId = String(agent.session.id);
+      if (parents.get(sessionId) !== agent || liveAgentOf(sessionId) !== agent) {
+        throw new Error("direct worker spawn requires the exact live dispatcher agent");
+      }
+      const prompt = typeof args["prompt"] === "string" ? args["prompt"] : "";
+      if (prompt.trim() === "") {
+        throw new Error(
+          "direct worker spawn: the subagent request carries no prompt, so nothing was spawned",
+        );
+      }
+      const explicit = usableModelRoute({ provider: args["provider"], model: args["model"] });
+      const route = resolveSpawnRoute("worker", explicit);
+      const cwd = typeof args["cwd"] === "string" ? args["cwd"] : undefined;
+      const reasoningEffort =
+        typeof args["reasoning_effort"] === "string" ? args["reasoning_effort"] : undefined;
+      const parentDelegationDepth = agent.session.header?.delegationDepth ?? 0;
+      const maxDepth = workerSpawnMaxDepth(
+        parentDelegationDepth,
+        workerAgentDef?.maxDepth ?? WORKER_MAX_DEPTH,
+      );
+      const request: ActivationSpecLike["request"] = {
+        ...(cwd === undefined ? {} : { cwd }),
+        prompt: textBlocks(prompt),
+        parent: agent,
+        ...(route === undefined
+          ? {}
+          : {
+              agentOptions: {
+                provider: route.provider,
+                model: route.model,
+                ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+              },
+            }),
+        maxDepth,
+      };
+      const description = typeof args["description"] === "string" ? args["description"] : "";
+      const activation = await ctx.subagents.startActivation({
+        provider: SPAWN_PROVIDER,
+        label: description === "" ? "worker" : description,
+        request,
+        signal,
+        delivery: "parent",
+      });
+      return { kind: "activation", subagentId: String(activation.childId) };
     },
 
     get markers(): DurabilityPort | undefined {
@@ -4432,10 +4773,29 @@ export function createCordisDshHost(
       
       
       const explicitWorker = usableRoute(opts.model);
+      
+      
+      
+      
+      const overrideWorker = allowedSummonRoute(
+        (await readSummonOverrides(opts.parentSessionId)).worker,
+      );
       const storedDefault = usableRoute(
         workerModelDefaults.get(opts.parentSessionId),
       );
-      const workerRoute = explicitWorker ?? storedDefault;
+      
+      
+      
+      
+      
+      
+      const workerRoute = resolveSpawnRoute(
+        "worker",
+        explicitWorker,
+        [overrideWorker, storedDefault].filter(
+          (route): route is ModelRoute => route !== undefined,
+        ),
+      );
       const request: ActivationSpecLike["request"] = {
         prompt: textBlocks(prompt),
         parent,
@@ -4753,17 +5113,35 @@ export function createCordisDshHost(
       
       
       
+      
+      
+      const parentOverrides = await readSummonOverrides(opts.parentSessionId);
+      const overrideLeader = allowedSummonRoute(parentOverrides.dispatcher);
       const explicitLeader = usableRoute(opts.model);
+      
+      
+      
+      
+      
+      const leaderRoute = resolveSpawnRoute(
+        "leader",
+        explicitLeader,
+        overrideLeader === undefined ? [] : [overrideLeader],
+      );
+      
+      
+      
+      refuseDisallowedRoute("worker", opts.workerModel);
       const leaderAgentOptions: AgentOptionsLike | undefined =
-        explicitLeader === undefined
+        leaderRoute === undefined
           ? agentOptions
           : agentOptions !== undefined &&
-              agentOptions.provider === explicitLeader.provider &&
-              agentOptions.model === explicitLeader.model
+              agentOptions.provider === leaderRoute.provider &&
+              agentOptions.model === leaderRoute.model
             ? agentOptions
             : {
-                provider: explicitLeader.provider,
-                model: explicitLeader.model,
+                provider: leaderRoute.provider,
+                model: leaderRoute.model,
               };
       
       
@@ -5017,6 +5395,13 @@ export function createCordisDshHost(
         
         
         
+        
+        
+        
+        
+        const inheritedDefaults = inheritSummonModelDefaults(parentOverrides);
+        const effectiveWorkerDefault =
+          allowedSummonRoute(parentOverrides.worker) ?? usableRoute(opts.workerModel);
         await boundedBookkeeping(
           writeDispatcherMark(
             dispatcherId,
@@ -5024,10 +5409,39 @@ export function createCordisDshHost(
             childGeneration,
             
             
-            opts.workerModel,
+            effectiveWorkerDefault,
           ),
           `dispatcher mark for ${dispatcherId}`,
         );
+        
+        
+        
+        
+        
+        
+        
+        if (!isEmptySummonModelDefaults(inheritedDefaults)) {
+          await boundedBookkeeping(
+            Promise.resolve()
+              .then(() =>
+                markers?.writeSessionModelDefaults?.(
+                  dispatcherId,
+                  inheritedDefaults,
+                ),
+              )
+              .catch((error: unknown) => {
+                try {
+                  console.warn(
+                    `[multitask-dispatcher] summon-model defaults for ${dispatcherId} were not stored:`,
+                    error,
+                  );
+                } catch {
+                  
+                }
+              }),
+            `summon-model defaults for ${dispatcherId}`,
+          );
+        }
         
         
         
