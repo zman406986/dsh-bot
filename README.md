@@ -47,17 +47,9 @@ The add hardlinks the checkout into the profile (`pnpm file:`). After you rebuil
 
 - `npm run build` compiles the plugin into `lib/`.
 - `npm run build:client` bundles the browser module into the `client/` folder with esbuild. dsh serves that bundle to its web UI.
-- `npm run typecheck` runs three no-emit passes: the plugin, the browser module, and the test tree.
+- `npm run typecheck` runs two no-emit passes: the plugin and the browser module.
 
 `lib/` and `client/` are build output. They are git-ignored.
-
-## Test
-
-```bash
-npm test
-```
-
-This runs the offline suite. It needs no network and no model; tests drive shipped code through public seams with fake hosts, clocks, or spies.
 
 ## Use it
 
@@ -113,7 +105,6 @@ These settings are on the plugin's card on dsh's Plugins page. The plugin reads 
 | Path | What is in it |
 |---|---|
 | `src/` | Plugin source: the policy core, the dsh adapter, worker prompts, and the browser module. |
-| `test/` | Offline tests. |
 | `scripts/` | The browser bundle build. |
 
 ## Licence
