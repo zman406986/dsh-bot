@@ -51,6 +51,25 @@ export { MODEL_OPTION_VALUE_MAX_CHARS } from "../core/model-option-value.js";
 export interface ModelCatalogLike {
   listProviders(): readonly { id: string; name?: string }[];
   listModels(provider: string): Promise<readonly { id: string; name?: string }[]>;
+  resolveModelInfo?(
+    provider: string,
+    model: string,
+  ): Promise<ModelCatalogResolvedInfo | undefined>;
+}
+
+export interface ModelCatalogReasoningLevel {
+  readonly id: string;
+  readonly name?: string;
+  readonly description?: string;
+}
+
+export interface ModelCatalogReasoningInfo {
+  readonly efforts: readonly ModelCatalogReasoningLevel[];
+  readonly defaultEffort?: string;
+}
+
+export interface ModelCatalogResolvedInfo {
+  readonly reasoning?: ModelCatalogReasoningInfo;
 }
 
 

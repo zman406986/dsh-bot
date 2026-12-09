@@ -319,15 +319,23 @@ export const localeDictionary: LocaleDictionary = {
     "settings.card.field.workerDefaultModel.label": "Default worker model",
     "settings.card.field.workerDefaultModel.hint":
       "Model of the default worker route. Both halves must be set for the default to apply.",
+    "settings.card.field.workerDefaultReasoningEffort.label":
+      "Default worker reasoning level",
+    "settings.card.field.workerDefaultReasoningEffort.hint":
+      "Optional level for the default worker route, chosen from the model's own levels. Leave empty for the model's default level.",
     "settings.card.field.leaderDefaultProvider.label": "Default team-leader provider",
     "settings.card.field.leaderDefaultProvider.hint":
       "Provider of the route a newly summoned team leader runs on when the spawn names none. Leave empty to inherit the current route.",
     "settings.card.field.leaderDefaultModel.label": "Default team-leader model",
     "settings.card.field.leaderDefaultModel.hint":
       "Model of the default team-leader route. Both halves must be set for the default to apply.",
+    "settings.card.field.leaderDefaultReasoningEffort.label":
+      "Default team-leader reasoning level",
+    "settings.card.field.leaderDefaultReasoningEffort.hint":
+      "Optional level for the default team-leader route, chosen from the model's own levels. Leave empty for the model's default level.",
     "settings.card.field.allowedRoutes.label": "Allowed model routes",
     "settings.card.field.allowedRoutes.hint":
-      "Routes an explicit spawn may name, as provider/model. Empty: the plugin adds no restriction (the model_choice command decides as before). Non-empty: a route off the list is refused, defaults off the list are ignored, and the list is also written to DSH's stock subagent allowlist so new chats agree. Takes effect on the next spawn.",
+      "Routes an explicit spawn may name, as provider/model, with an optional @level suffix to pin a reasoning level (for example openai/gpt-x@high). Empty: the plugin adds no restriction (the model_choice command decides as before). Non-empty: a route off the list is refused, defaults off the list are ignored, and the list is also written to DSH's stock subagent allowlist so new chats agree. Takes effect on the next spawn.",
     
     "settings.card.route.none": "(none — inherit)",
     "settings.card.route.provider": "Provider",
@@ -459,13 +467,31 @@ export const localeDictionary: LocaleDictionary = {
     
     "model.menu.button": "Choose models",
     "model.menu.title": "Models",
+    "model.menu.mode": "This chat",
+    "model.menu.mode.inactive": "Not active",
+    "model.menu.mode.dispatcher": "dsh-bot dispatcher",
+    "model.menu.mode.team-leader": "Team leader",
+    "model.menu.start.dispatcher": "Start dsh-bot mode",
+    "model.menu.start.team-leader": "Start team leader mode",
+    "model.menu.start.fixed": "This chat is active; its mode is fixed until it ends.",
     "model.menu.teamLeaders": "Team leaders",
     "model.menu.subagents": "Subagents",
+    "model.menu.reasoning.label": "Reasoning",
+    "model.menu.reasoning.ariaLabel": "Reasoning · {model}",
+    "model.menu.reasoning.default": "Model default",
+    "model.menu.reasoning.defaultNamed": "Model default ({level})",
+    "model.menu.reasoning.off": "Off",
+    "model.menu.reasoning.low": "Low",
+    "model.menu.reasoning.medium": "Medium",
+    "model.menu.reasoning.high": "High",
+    "model.menu.reasoning.max": "Max",
+    "model.menu.reasoning.xhigh": "Extra high",
     "model.menu.default": "Default",
     "model.menu.loading": "Loading models…",
     "model.menu.empty": "No model routes to choose.",
     "model.menu.error": "Couldn't change the model — try again.",
     "model.menu.saved": "Saved",
+    "model.menu.started": "Started",
     "model.menu.stale": "No longer offered",
     "model.menu.disabled": "Model changes are off for this session.",
   },
@@ -649,15 +675,23 @@ export const localeDictionary: LocaleDictionary = {
     "settings.card.field.workerDefaultModel.label": "默认工作单元模型",
     "settings.card.field.workerDefaultModel.hint":
       "默认工作单元路由的模型。两半都填写后默认路由才会生效。",
+    "settings.card.field.workerDefaultReasoningEffort.label":
+      "默认工作单元推理等级",
+    "settings.card.field.workerDefaultReasoningEffort.hint":
+      "默认工作单元路由的可选推理等级，从模型自身提供的等级中选择。留空则使用模型默认等级。",
     "settings.card.field.leaderDefaultProvider.label": "默认团队负责人提供方",
     "settings.card.field.leaderDefaultProvider.hint":
       "召唤团队负责人而未指定路由时，其运行路由的提供方。留空则继承当前路由。",
     "settings.card.field.leaderDefaultModel.label": "默认团队负责人模型",
     "settings.card.field.leaderDefaultModel.hint":
       "默认团队负责人路由的模型。两半都填写后默认路由才会生效。",
+    "settings.card.field.leaderDefaultReasoningEffort.label":
+      "默认团队负责人推理等级",
+    "settings.card.field.leaderDefaultReasoningEffort.hint":
+      "默认团队负责人路由的可选推理等级，从模型自身提供的等级中选择。留空则使用模型默认等级。",
     "settings.card.field.allowedRoutes.label": "允许的模型路由",
     "settings.card.field.allowedRoutes.hint":
-      "显式派生可以指定的路由，格式为 提供方/模型。为空：插件不加限制（仍由 model_choice 命令决定，与之前一致）。非空：不在列表中的路由会被拒绝，不在列表中的默认路由会被忽略，并且该列表也会写入 DSH 自带的 subagent 允许列表，使新会话保持一致。下一次派生即生效。",
+      "显式派生可以指定的路由，格式为 提供方/模型，可在末尾加 @等级 固定推理等级（例如 openai/gpt-x@high）。为空：插件不加限制（仍由 model_choice 命令决定，与之前一致）。非空：不在列表中的路由会被拒绝，不在列表中的默认路由会被忽略，并且该列表也会写入 DSH 自带的 subagent 允许列表，使新会话保持一致。下一次派生即生效。",
     
     "settings.card.route.none": "（无 — 继承）",
     "settings.card.route.provider": "提供方",
@@ -758,13 +792,31 @@ export const localeDictionary: LocaleDictionary = {
     
     "model.menu.button": "选择模型",
     "model.menu.title": "模型",
+    "model.menu.mode": "此对话",
+    "model.menu.mode.inactive": "未启动",
+    "model.menu.mode.dispatcher": "dsh-bot 调度器",
+    "model.menu.mode.team-leader": "团队负责人",
+    "model.menu.start.dispatcher": "启动 dsh-bot 模式",
+    "model.menu.start.team-leader": "启动团队负责人模式",
+    "model.menu.start.fixed": "对话已启用，模式在结束前保持不变。",
     "model.menu.teamLeaders": "团队负责人",
     "model.menu.subagents": "子代理",
+    "model.menu.reasoning.label": "推理等级",
+    "model.menu.reasoning.ariaLabel": "推理等级 · {model}",
+    "model.menu.reasoning.default": "模型默认",
+    "model.menu.reasoning.defaultNamed": "模型默认（{level}）",
+    "model.menu.reasoning.off": "关闭",
+    "model.menu.reasoning.low": "低",
+    "model.menu.reasoning.medium": "中",
+    "model.menu.reasoning.high": "高",
+    "model.menu.reasoning.max": "最高",
+    "model.menu.reasoning.xhigh": "极高",
     "model.menu.default": "默认",
     "model.menu.loading": "正在加载模型…",
     "model.menu.empty": "没有可选的模型路由。",
     "model.menu.error": "无法更改模型——请重试。",
     "model.menu.saved": "已保存",
+    "model.menu.started": "已启动",
     "model.menu.stale": "已不再提供",
     "model.menu.disabled": "此会话已关闭模型更改。",
   },

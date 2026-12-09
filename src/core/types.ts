@@ -62,6 +62,7 @@ export interface WorkerSummary {
 export interface ModelRoute {
   readonly provider: string;
   readonly model: string;
+  readonly reasoningEffort?: string;
 }
 
 

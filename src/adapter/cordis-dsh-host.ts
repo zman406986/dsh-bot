@@ -424,6 +424,12 @@ export interface CommandDefinitionLike {
 
 export interface CommandsLike {
   register(definition: CommandDefinitionLike): () => void;
+  execute?(
+    agent: AgentLike,
+    line: string,
+    attachments: readonly unknown[],
+    signal: AbortSignal,
+  ): Promise<{ readonly result: CommandResultLike } | undefined>;
 }
 
 
@@ -815,6 +821,10 @@ export interface CordisDshHost extends DshHost {
   summonRouteDefaults(sessionId: string): Promise<SummonModelDefaults>;
   
   workerModelDefaultFor(agent: AgentLike): Promise<ModelRoute | undefined>;
+  setWorkerModelDefault(
+    sessionId: string,
+    route: ModelRoute | undefined,
+  ): Promise<void>;
   
 
 
@@ -1854,7 +1864,16 @@ function usableRoute(value: ModelRoute | undefined): ModelRoute | undefined {
     typeof record["provider"] === "string" ? record["provider"].trim() : "";
   const model =
     typeof record["model"] === "string" ? record["model"].trim() : "";
-  if (provider !== "" && model !== "") return { provider, model };
+  if (provider !== "" && model !== "") {
+    const rawEffort = record["reasoningEffort"];
+    const reasoningEffort =
+      typeof rawEffort === "string" ? rawEffort.trim() : "";
+    return {
+      provider,
+      model,
+      ...(reasoningEffort === "" ? {} : { reasoningEffort }),
+    };
+  }
   try {
     console.warn(
       "[multitask-dispatcher] a spawn model route with an empty provider or model was ignored; using the inherited route.",
@@ -1865,16 +1884,48 @@ function usableRoute(value: ModelRoute | undefined): ModelRoute | undefined {
   return undefined;
 }
 
+async function routeReasoningEffort(
+  catalog: ModelCatalogLike | undefined,
+  route: ModelRoute,
+): Promise<string | undefined> {
+  let reasoning: { efforts?: readonly { id: string }[]; defaultEffort?: string } | undefined;
+  if (typeof catalog?.resolveModelInfo === "function") {
+    try {
+      const info = await catalog.resolveModelInfo(route.provider, route.model);
+      reasoning = info?.reasoning;
+    } catch {
+      reasoning = undefined;
+    }
+  }
+  if (route.reasoningEffort !== undefined) {
+    const efforts = reasoning?.efforts;
+    if (efforts === undefined || efforts.some((level) => level.id === route.reasoningEffort)) {
+      return route.reasoningEffort;
+    }
+  }
+  const fallback = reasoning?.defaultEffort;
+  return typeof fallback === "string" && fallback.trim() !== ""
+    ? fallback.trim()
+    : undefined;
+}
 
-
-
-
-
-
-
-
-
-
+function withAllowedLevel(
+  route: ModelRoute | undefined,
+  allowed: readonly ModelRoute[],
+): ModelRoute | undefined {
+  if (route === undefined || route.reasoningEffort !== undefined) return route;
+  const key = route.provider.toLowerCase() + "\u0000" + route.model.toLowerCase();
+  const stored = allowed.find(
+    (candidate) =>
+      candidate.provider.toLowerCase() + "\u0000" + candidate.model.toLowerCase() === key,
+  );
+  if (stored?.reasoningEffort === undefined) return route;
+  return {
+    provider: route.provider,
+    model: route.model,
+    reasoningEffort: stored.reasoningEffort,
+  };
+}
 
 async function terminalWorkerIdsByParent(
   store: DurabilityPort,
@@ -4296,6 +4347,44 @@ export function createCordisDshHost(
       return route === undefined ? undefined : { ...route };
     },
 
+    async setWorkerModelDefault(
+      sessionId: string,
+      route: ModelRoute | undefined,
+    ): Promise<void> {
+      if (markers?.readDispatcherMark === undefined) return;
+      let existing;
+      try {
+        existing = await markers.readDispatcherMark(sessionId);
+      } catch {
+        return;
+      }
+      if (existing === undefined) return;
+      const normalized = usableRoute(route);
+      if (normalized !== undefined) {
+        workerModelDefaults.set(sessionId, normalized);
+      } else {
+        workerModelDefaults.delete(sessionId);
+      }
+      const store = markers;
+      if (store?.writeDispatcherMark === undefined) return;
+      try {
+        const { workerModel: _previous, ...rest } = existing;
+        await store.writeDispatcherMark({
+          ...rest,
+          sessionId,
+          ...(normalized !== undefined ? { workerModel: normalized } : {}),
+        });
+      } catch (error) {
+        try {
+          console.warn(
+            `[multitask-dispatcher] the worker default for ${sessionId} could not be stored:`,
+            error,
+          );
+        } catch {
+        }
+      }
+    },
+
     
 
 
@@ -4328,8 +4417,13 @@ export function createCordisDshHost(
       const explicit = usableModelRoute({ provider: args["provider"], model: args["model"] });
       const route = resolveSpawnRoute("worker", explicit);
       const cwd = typeof args["cwd"] === "string" ? args["cwd"] : undefined;
-      const reasoningEffort =
+      const callerReasoningEffort =
         typeof args["reasoning_effort"] === "string" ? args["reasoning_effort"] : undefined;
+      const reasoningEffort =
+        callerReasoningEffort ??
+        (route === undefined
+          ? undefined
+          : await routeReasoningEffort(readLlmCatalog(ctx), route));
       const parentDelegationDepth = agent.session.header?.delegationDepth ?? 0;
       const maxDepth = workerSpawnMaxDepth(
         parentDelegationDepth,
@@ -4796,6 +4890,10 @@ export function createCordisDshHost(
           (route): route is ModelRoute => route !== undefined,
         ),
       );
+      const workerReasoningEffort =
+        workerRoute === undefined
+          ? undefined
+          : await routeReasoningEffort(readLlmCatalog(ctx), workerRoute);
       const request: ActivationSpecLike["request"] = {
         prompt: textBlocks(prompt),
         parent,
@@ -4810,6 +4908,9 @@ export function createCordisDshHost(
               agentOptions: {
                 provider: workerRoute.provider,
                 model: workerRoute.model,
+                ...(workerReasoningEffort === undefined
+                  ? {}
+                  : { reasoningEffort: workerReasoningEffort }),
               },
             }),
       };
@@ -5132,17 +5233,40 @@ export function createCordisDshHost(
       
       
       refuseDisallowedRoute("worker", opts.workerModel);
+      const inheritedLeaderRoute: ModelRoute | undefined =
+        agentOptions !== undefined &&
+        typeof agentOptions.provider === "string" &&
+        agentOptions.provider !== "" &&
+        typeof agentOptions.model === "string" &&
+        agentOptions.model !== ""
+          ? { provider: agentOptions.provider, model: agentOptions.model }
+          : undefined;
+      const resolvedLeaderRoute = withAllowedLevel(
+        leaderRoute ?? inheritedLeaderRoute,
+        modelRouteSettings().allowedRoutes,
+      );
+      const leaderRouteUnchanged =
+        inheritedLeaderRoute !== undefined &&
+        resolvedLeaderRoute !== undefined &&
+        resolvedLeaderRoute.provider === inheritedLeaderRoute.provider &&
+        resolvedLeaderRoute.model === inheritedLeaderRoute.model;
+      const leaderEffort =
+        resolvedLeaderRoute === undefined
+          ? undefined
+          : await routeReasoningEffort(readLlmCatalog(ctx), resolvedLeaderRoute);
       const leaderAgentOptions: AgentOptionsLike | undefined =
-        leaderRoute === undefined
-          ? agentOptions
-          : agentOptions !== undefined &&
-              agentOptions.provider === leaderRoute.provider &&
-              agentOptions.model === leaderRoute.model
-            ? agentOptions
-            : {
-                provider: leaderRoute.provider,
-                model: leaderRoute.model,
-              };
+        resolvedLeaderRoute === undefined
+          ? undefined
+          : {
+              provider: resolvedLeaderRoute.provider,
+              model: resolvedLeaderRoute.model,
+              ...(leaderEffort === undefined
+                ? {}
+                : { reasoningEffort: leaderEffort }),
+              ...(leaderRouteUnchanged && agentOptions?.maxTokens !== undefined
+                ? { maxTokens: agentOptions.maxTokens }
+                : {}),
+            };
       
       
       
@@ -5399,9 +5523,12 @@ export function createCordisDshHost(
         
         
         
-        const inheritedDefaults = inheritSummonModelDefaults(parentOverrides);
         const effectiveWorkerDefault =
           allowedSummonRoute(parentOverrides.worker) ?? usableRoute(opts.workerModel);
+        const inheritedDefaults = inheritSummonModelDefaults(
+          parentOverrides,
+          effectiveWorkerDefault,
+        );
         await boundedBookkeeping(
           writeDispatcherMark(
             dispatcherId,

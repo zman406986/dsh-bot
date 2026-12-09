@@ -55,7 +55,11 @@ import {
   SETTINGS_CARD_SAVE_KEY,
   SETTINGS_CARD_TITLE_KEY,
   SETTINGS_CARD_UNSAVED_KEY,
+  draftRouteValues,
+  formatRouteDraftList,
+  setRouteReasoningDraft,
   type SettingsCardFieldBox,
+  type SettingsCardReasoningLevel,
   type SettingsCardStore,
 } from "./settings-card-store.js";
 import {
@@ -117,6 +121,7 @@ select.${CARD_CLASS}__input{appearance:auto;min-width:0;flex:1}
 .${CARD_CLASS}__route-row{display:flex;align-items:center;gap:8px;min-width:0}
 .${CARD_CLASS}__route-token{flex:1;min-width:0;overflow-wrap:anywhere;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;color:var(--dsw-alias-label-primary)}
 .${CARD_CLASS}__route-add{display:flex;align-items:center;gap:8px;margin-top:8px}
+select.${CARD_CLASS}__route-level{flex:none;width:auto;min-width:78px;max-width:128px;padding:2px 4px;font-size:11px}
 `;
 
 
@@ -148,11 +153,90 @@ function Chevron(): JSX.Element {
 }
 
 
-function routeTokens(text: string): string[] {
-  return text
-    .split(",")
-    .map((piece) => piece.trim())
-    .filter((piece) => piece !== "");
+const KNOWN_REASONING_LEVELS = new Set([
+  "off",
+  "low",
+  "medium",
+  "high",
+  "max",
+  "xhigh",
+]);
+
+function reasoningLevelLabel(
+  level: { id: string; name?: string },
+  t: TranslateFn,
+): string {
+  return KNOWN_REASONING_LEVELS.has(level.id)
+    ? t("model.menu.reasoning." + level.id)
+    : (level.name ?? level.id);
+}
+
+function reasoningLevelsFor(
+  catalog: ModelCatalogSnapshot,
+  provider: string,
+  model: string,
+): readonly SettingsCardReasoningLevel[] {
+  const group = catalog.groups.find((entry) => entry.id === provider);
+  const entry = group?.models.find((candidate) => candidate.id === model);
+  return entry?.reasoningEfforts ?? [];
+}
+
+function reasoningDefaultFor(
+  catalog: ModelCatalogSnapshot,
+  provider: string,
+  model: string,
+): string | undefined {
+  const group = catalog.groups.find((entry) => entry.id === provider);
+  return group?.models.find((candidate) => candidate.id === model)
+    ?.defaultReasoningEffort;
+}
+
+function routeKeyOf(route: { provider: string; model: string }): string {
+  return route.provider + "\u0000" + route.model;
+}
+
+function ReasoningSelect(props: {
+  t: TranslateFn;
+  id: string;
+  value: string;
+  disabled: boolean;
+  hintId: string;
+  invalid: boolean;
+  levels: readonly SettingsCardReasoningLevel[];
+  defaultLevel: string | undefined;
+  ariaLabel?: string;
+  onEdit: (text: string) => void;
+}): JSX.Element {
+  const { t, id, value, disabled, hintId, invalid, levels, defaultLevel, ariaLabel, onEdit } = props;
+  const listed = levels.some((level) => level.id === value);
+  const defaultEntry = levels.find((level) => level.id === defaultLevel);
+  const defaultLabel =
+    defaultEntry === undefined
+      ? t("model.menu.reasoning.default")
+      : t("model.menu.reasoning.defaultNamed").replace(
+          "{level}",
+          reasoningLevelLabel(defaultEntry, t),
+        );
+  return (
+    <select
+      id={id}
+      className={`${CARD_CLASS}__input ${CARD_CLASS}__route-level`}
+      value={value}
+      disabled={disabled}
+      aria-label={ariaLabel}
+      aria-describedby={hintId}
+      aria-invalid={invalid ? "true" : undefined}
+      onChange={(event) => onEdit(event.target.value)}
+    >
+      <option value="">{defaultLabel}</option>
+      {value !== "" && !listed ? <option value={value}>{value}</option> : null}
+      {levels.map((level) => (
+        <option key={level.id} value={level.id}>
+          {reasoningLevelLabel(level, t)}
+        </option>
+      ))}
+    </select>
+  );
 }
 
 
@@ -210,39 +294,68 @@ function RouteListControl(props: {
   onEdit: (text: string) => void;
 }): JSX.Element {
   const { t, id, box, disabled, hintId, catalog, onEdit } = props;
-  const tokens = routeTokens(box.text);
+  const routes = draftRouteValues(box.text);
   const [pickProvider, setPickProvider] = useState("");
   const [pickModel, setPickModel] = useState("");
   const models = catalog.groups.find((group) => group.id === pickProvider)?.models ?? [];
   const canAdd = pickProvider !== "" && pickModel !== "";
   const add = (): void => {
     if (!canAdd) return;
-    onEdit([...tokens, `${pickProvider}/${pickModel}`].join(", "));
+    onEdit(formatRouteDraftList([...routes, { provider: pickProvider, model: pickModel }]));
     setPickModel("");
   };
-  const remove = (token: string): void => {
-    onEdit(tokens.filter((piece) => piece !== token).join(", "));
+  const remove = (key: string): void => {
+    onEdit(formatRouteDraftList(routes.filter((route) => routeKeyOf(route) !== key)));
   };
   return (
     <div id={id} className={`${CARD_CLASS}__route-list`} aria-describedby={hintId}>
-      {tokens.length === 0 ? (
+      {routes.length === 0 ? (
         <p className={`${CARD_CLASS}__hint`}>{t(SETTINGS_CARD_ROUTE_EMPTY_KEY)}</p>
       ) : (
         <ul className={`${CARD_CLASS}__route-rows`}>
-          {tokens.map((token) => (
-            <li key={token} className={`${CARD_CLASS}__route-row`}>
-              <code className={`${CARD_CLASS}__route-token`}>{token}</code>
-              <button
-                type="button"
-                className={`${CARD_CLASS}__reset`}
-                aria-label={`${t(SETTINGS_CARD_ROUTE_REMOVE_KEY)} ${token}`}
-                disabled={disabled}
-                onClick={() => remove(token)}
-              >
-                {t(SETTINGS_CARD_ROUTE_REMOVE_KEY)}
-              </button>
-            </li>
-          ))}
+          {routes.map((route, index) => {
+            const key = routeKeyOf(route);
+            const label = `${route.provider}/${route.model}`;
+            return (
+              <li key={key} className={`${CARD_CLASS}__route-row`}>
+                <code className={`${CARD_CLASS}__route-token`}>{label}</code>
+                <ReasoningSelect
+                  t={t}
+                  id={`${id}-level-${index}`}
+                  value={route.reasoningEffort ?? ""}
+                  disabled={disabled}
+                  hintId={hintId}
+                  invalid={false}
+                  levels={reasoningLevelsFor(
+                    catalog,
+                    route.provider,
+                    route.model,
+                  )}
+                  defaultLevel={reasoningDefaultFor(
+                    catalog,
+                    route.provider,
+                    route.model,
+                  )}
+                  ariaLabel={t("model.menu.reasoning.ariaLabel").replace(
+                    "{model}",
+                    label,
+                  )}
+                  onEdit={(level) =>
+                    onEdit(setRouteReasoningDraft(box.text, key, level))
+                  }
+                />
+                <button
+                  type="button"
+                  className={`${CARD_CLASS}__reset`}
+                  aria-label={`${t(SETTINGS_CARD_ROUTE_REMOVE_KEY)} ${label}`}
+                  disabled={disabled}
+                  onClick={() => remove(key)}
+                >
+                  {t(SETTINGS_CARD_ROUTE_REMOVE_KEY)}
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
       <div className={`${CARD_CLASS}__route-add`}>
@@ -310,10 +423,22 @@ function FieldControl(props: {
   catalog: ModelCatalogSnapshot;
   
   providerDraft: string;
+  routeProviderDraft: string;
+  routeModelDraft: string;
   onEdit: (text: string) => void;
   onReset: () => void;
 }): JSX.Element {
-  const { t, box, disabled, catalog, providerDraft, onEdit, onReset } = props;
+  const {
+    t,
+    box,
+    disabled,
+    catalog,
+    providerDraft,
+    routeProviderDraft,
+    routeModelDraft,
+    onEdit,
+    onReset,
+  } = props;
   const id = `${CARD_CLASS}-field-${box.field}`;
   
 
@@ -401,6 +526,22 @@ function FieldControl(props: {
             entries={catalog.groups.find((group) => group.id === providerDraft)?.models ?? []}
             onEdit={onEdit}
           />
+        ) : box.kind === "routes-level" && catalog.status === "ready" ? (
+          <ReasoningSelect
+            t={t}
+            id={id}
+            value={box.text}
+            disabled={disabled}
+            hintId={hintId}
+            invalid={box.invalid}
+            levels={reasoningLevelsFor(catalog, routeProviderDraft, routeModelDraft)}
+            defaultLevel={reasoningDefaultFor(
+              catalog,
+              routeProviderDraft,
+              routeModelDraft,
+            )}
+            onEdit={onEdit}
+          />
         ) : box.kind === "route-list" && catalog.status === "ready" ? (
           <RouteListControl
             t={t}
@@ -421,9 +562,11 @@ function FieldControl(props: {
             aria-describedby={hintId}
             aria-invalid={box.invalid ? "true" : undefined}
             onChange={(event) => onEdit(event.target.value)}
-            placeholder="provider/model, provider/model"
+            placeholder="provider/model, provider/model@high"
           />
-        ) : box.kind === "route-provider" || box.kind === "route-model" ? (
+        ) : box.kind === "route-provider" ||
+          box.kind === "route-model" ||
+          box.kind === "routes-level" ? (
           <input
             id={id}
             type="text"
@@ -565,6 +708,16 @@ export function createPluginSettingsCard(
                   field.pairField === undefined
                     ? ""
                     : (view.fields.find((sibling) => sibling.field === field.pairField)?.text ?? "")
+                }
+                routeProviderDraft={
+                  field.providerField === undefined
+                    ? ""
+                    : (view.fields.find((sibling) => sibling.field === field.providerField)?.text ?? "")
+                }
+                routeModelDraft={
+                  field.kind === "routes-level" && field.pairField !== undefined
+                    ? (view.fields.find((sibling) => sibling.field === field.pairField)?.text ?? "")
+                    : ""
                 }
                 onEdit={(text) => store.edit(field.field, text)}
                 onReset={() => store.reset(field.field)}

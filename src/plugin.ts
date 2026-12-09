@@ -43,9 +43,12 @@ import {
   modelMenuWriteRefusal,
   parseModelMenuPatch,
   planModelMenuWrite,
+  SESSION_MODE_FIXED_ERROR,
+  sessionModeOf,
   type ModelMenuCatalog,
   type ModelMenuRole,
   type ModelMenuState,
+  type SessionStartMode,
 } from "./core/model-menu.js";
 import {
   mergeSummonModelDefaults,
@@ -53,11 +56,13 @@ import {
   type SummonModelDefaults,
 } from "./core/session-model-defaults.js";
 import {
+  activationResultCopy,
   assembleRestartNotice,
   bindDispatcherLifecycle,
   createCordisDshHost,
   createStorageDomainDurability,
   deriveModelCatalog,
+  DISPATCHER_START_COMMAND,
   readInboxJobDiskState,
   readLlmCatalog,
   installModelMenuRoute,
@@ -219,10 +224,18 @@ export const Config = z.object({
 
   workerDefaultProvider: z.string().default("").volatile(),
   workerDefaultModel: z.string().default("").volatile(),
+  workerDefaultReasoningEffort: z.string().default("").volatile(),
   leaderDefaultProvider: z.string().default("").volatile(),
   leaderDefaultModel: z.string().default("").volatile(),
+  leaderDefaultReasoningEffort: z.string().default("").volatile(),
   allowedRoutes: z
-    .array(z.object({ provider: z.string().default(""), model: z.string().default("") }))
+    .array(
+      z.object({
+        provider: z.string().default(""),
+        model: z.string().default(""),
+        reasoningEffort: z.string().default(""),
+      }),
+    )
     .default([])
     .volatile(),
 });
@@ -276,9 +289,17 @@ export interface PluginConfig {
 
   workerDefaultProvider?: { get(): string | undefined };
   workerDefaultModel?: { get(): string | undefined };
+  workerDefaultReasoningEffort?: { get(): string | undefined };
   leaderDefaultProvider?: { get(): string | undefined };
   leaderDefaultModel?: { get(): string | undefined };
-  allowedRoutes?: { get(): readonly { provider?: unknown; model?: unknown }[] | undefined };
+  leaderDefaultReasoningEffort?: { get(): string | undefined };
+  allowedRoutes?: {
+    get(): readonly {
+      provider?: unknown;
+      model?: unknown;
+      reasoningEffort?: unknown;
+    }[] | undefined;
+  };
 }
 
 
@@ -1341,8 +1362,10 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     readModelRouteGateSettings({
       workerDefaultProvider: config.workerDefaultProvider?.get(),
       workerDefaultModel: config.workerDefaultModel?.get(),
+      workerDefaultReasoningEffort: config.workerDefaultReasoningEffort?.get(),
       leaderDefaultProvider: config.leaderDefaultProvider?.get(),
       leaderDefaultModel: config.leaderDefaultModel?.get(),
+      leaderDefaultReasoningEffort: config.leaderDefaultReasoningEffort?.get(),
       allowedRoutes: config.allowedRoutes?.get(),
     });
   
@@ -2253,7 +2276,18 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
             };
           },
           onToolsChange: (listener) => ctx.on("tools/change", listener),
-          getDefault: () => host.workerModelDefaultFor(agent),
+          getDefault: async () => {
+            const route = await host.workerModelDefaultFor(agent);
+            return route === undefined
+              ? undefined
+              : {
+                  provider: route.provider,
+                  model: route.model,
+                  ...(route.reasoningEffort === undefined
+                    ? {}
+                    : { reasoning_effort: route.reasoningEffort }),
+                };
+          },
           
           
           
@@ -3083,6 +3117,25 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
   
   
   
+  const activateSession = (
+    agent: AgentLike,
+    forced: DispatcherOrigin | null = null,
+  ) => {
+    settleLanguage();
+    const sessionId = String(agent.session.id);
+    const knownClass: DispatcherOrigin | null =
+      forced ??
+      dispatcherClassBySession.get(sessionId) ??
+      (host.isDurablyMarkedDispatcher(sessionId) ? "spawned" : null) ??
+      dispatcherClassOf(resolveSessionProjections(ctx), agent.session);
+    if (knownClass !== null) {
+      dispatcherClassBySession.set(sessionId, knownClass);
+      host.recordDispatcherClass(sessionId, knownClass);
+      return lifecycle.activate(agent, { origin: knownClass });
+    }
+    return lifecycle.activate(agent);
+  };
+
   ctx.effect(function* () {
     yield registerDispatcherStartCommand({
       ctx,
@@ -3094,20 +3147,7 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
       
       
       
-      activate: (agent) => {
-        settleLanguage();
-        const sessionId = String(agent.session.id);
-        const knownClass: DispatcherOrigin | null =
-          dispatcherClassBySession.get(sessionId) ??
-          (host.isDurablyMarkedDispatcher(sessionId) ? "spawned" : null) ??
-          dispatcherClassOf(resolveSessionProjections(ctx), agent.session);
-        if (knownClass !== null) {
-          dispatcherClassBySession.set(sessionId, knownClass);
-          host.recordDispatcherClass(sessionId, knownClass);
-          return lifecycle.activate(agent, { origin: knownClass });
-        }
-        return lifecycle.activate(agent);
-      },
+      activate: (agent) => activateSession(agent),
     });
   }, "multitask-dispatcher: dsh-bot command");
 
@@ -3173,6 +3213,12 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
           provider: route.provider,
           model: route.model,
           ...(route.modelName === undefined ? {} : { label: route.modelName }),
+          ...(route.reasoningEfforts === undefined
+            ? {}
+            : { reasoningEfforts: route.reasoningEfforts }),
+          ...(route.defaultReasoningEffort === undefined
+            ? {}
+            : { defaultReasoningEffort: route.defaultReasoningEffort }),
         })),
         unavailable: false,
       };
@@ -3202,6 +3248,10 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
         sessionId,
         eligible: lifecycle.isDispatcherSession(sessionId),
         role: menuRoleOf(sessionId),
+        sessionMode: sessionModeOf(
+          lifecycle.isDispatcherSession(sessionId),
+          lifecycle.dispatcherOrigin(sessionId),
+        ),
         mode: modelChoice.mode(),
         subsetRoutes: modelChoice.routes(),
         catalog: await menuCatalog(),
@@ -3213,6 +3263,7 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
     };
     const knownSession = (sessionId: string): boolean =>
       lifecycle.isDispatcherSession(sessionId) ||
+      ctx.agents.get(sessionId) !== undefined ||
       host.dispatcherMarkAnswer(sessionId) !== "unknown" ||
       host.dispatcherCwdOf(sessionId) !== undefined ||
       host.sessionRouteFor(sessionId) !== undefined;
@@ -3238,10 +3289,65 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
         }
         
         
-        if (!lifecycle.isDispatcherSession(sessionId)) {
+        if (parsed.startMode !== undefined) {
+          const agent = ctx.agents.get(sessionId);
+          if (agent === undefined) {
+            return modelMenuError(503, "this chat is not live; open it first");
+          }
+          const now = sessionModeOf(
+            lifecycle.isDispatcherSession(sessionId),
+            lifecycle.dispatcherOrigin(sessionId),
+          );
+          if (now !== "inactive") {
+            return modelMenuError(409, SESSION_MODE_FIXED_ERROR);
+          }
+          let activated = false;
+          if (parsed.startMode === "dispatcher") {
+            const execute = ctx.commands?.execute;
+            if (execute !== undefined) {
+              try {
+                const execution = await execute.call(
+                  ctx.commands,
+                  agent,
+                  `/${DISPATCHER_START_COMMAND}`,
+                  [],
+                  new AbortController().signal,
+                );
+                if (execution !== undefined) {
+                  if (execution.result.kind === "error") {
+                    return modelMenuError(
+                      409,
+                      execution.result.text ?? SESSION_MODE_FIXED_ERROR,
+                    );
+                  }
+                  activated = true;
+                }
+              } catch {
+                activated = false;
+              }
+            }
+          }
+          if (!activated) {
+            const outcome = activateSession(
+              agent,
+              parsed.startMode === "team-leader" ? "spawned" : null,
+            );
+            if (!outcome.ok) {
+              return modelMenuError(
+                409,
+                activationResultCopy(outcome).text ?? SESSION_MODE_FIXED_ERROR,
+              );
+            }
+          }
+          return {
+            status: 200,
+            body: await menuState(sessionId, await readOverrides(sessionId)),
+          };
+        }
+        if (ctx.agents.get(sessionId) === undefined) {
           return modelMenuError(
             403,
-            "session is not an eligible live dispatcher session",
+            "session is not a live chat",
           );
         }
         const current = await readOverrides(sessionId);
@@ -3304,6 +3410,7 @@ export function apply(ctx: CordisContext, config: PluginConfig): void {
           );
           return modelMenuError(503, "could not persist the selection");
         }
+        await host.setWorkerModelDefault(sessionId, next.worker);
         return { status: 200, body: await menuState(sessionId, next) };
       },
     });

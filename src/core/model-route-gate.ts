@@ -88,7 +88,14 @@ export function usableModelRoute(value: unknown): ModelRoute | undefined {
   const record = value as Record<string, unknown>;
   const provider = typeof record["provider"] === "string" ? record["provider"].trim() : "";
   const model = typeof record["model"] === "string" ? record["model"].trim() : "";
-  return provider !== "" && model !== "" ? { provider, model } : undefined;
+  if (provider === "" || model === "") return undefined;
+  const rawEffort = record["reasoningEffort"];
+  const reasoningEffort = typeof rawEffort === "string" ? rawEffort.trim() : "";
+  return {
+    provider,
+    model,
+    ...(reasoningEffort === "" ? {} : { reasoningEffort }),
+  };
 }
 
 
@@ -103,6 +110,20 @@ export function roleDefault(
   role: ModelRouteRole,
 ): ModelRoute | undefined {
   return role === "leader" ? settings.leaderDefault : settings.workerDefault;
+}
+
+export function routeWithAllowedLevel(
+  route: ModelRoute,
+  allowed: readonly ModelRoute[],
+): ModelRoute {
+  if (route.reasoningEffort !== undefined) return route;
+  const stored = allowed.find((candidate) => routeKey(candidate) === routeKey(route));
+  if (stored?.reasoningEffort === undefined) return route;
+  return {
+    provider: route.provider,
+    model: route.model,
+    reasoningEffort: stored.reasoningEffort,
+  };
 }
 
 
@@ -152,7 +173,12 @@ export function resolveModelRoute(
   const active = modelRouteGateActive(settings);
   if (explicit !== undefined) {
     if (!active || routeAllowed(allowed, explicit)) {
-      return { kind: "route", route: explicit, source: "explicit", notices: [] };
+      return {
+        kind: "route",
+        route: routeWithAllowedLevel(explicit, allowed),
+        source: "explicit",
+        notices: [],
+      };
     }
     return { kind: "rejected", message: routeNotAllowedMessage(explicit, allowed) };
   }
@@ -166,7 +192,12 @@ export function resolveModelRoute(
     const route = usableModelRoute(candidate);
     if (route === undefined) continue;
     if (!active || routeAllowed(allowed, route)) {
-      return { kind: "route", route, source: "default", notices };
+      return {
+        kind: "route",
+        route: routeWithAllowedLevel(route, allowed),
+        source: "default",
+        notices,
+      };
     }
     notices.push(defaultIgnoredNotice(route, role));
   }
@@ -180,8 +211,10 @@ export function resolveModelRoute(
 export interface ModelRouteGateConfigLike {
   readonly workerDefaultProvider?: unknown;
   readonly workerDefaultModel?: unknown;
+  readonly workerDefaultReasoningEffort?: unknown;
   readonly leaderDefaultProvider?: unknown;
   readonly leaderDefaultModel?: unknown;
+  readonly leaderDefaultReasoningEffort?: unknown;
   readonly allowedRoutes?: unknown;
 }
 
@@ -191,10 +224,20 @@ function nonBlank(value: unknown): string | undefined {
 }
 
 
-function routeFromHalves(provider: unknown, model: unknown): ModelRoute | undefined {
+function routeFromHalves(
+  provider: unknown,
+  model: unknown,
+  reasoningEffort?: unknown,
+): ModelRoute | undefined {
   const p = nonBlank(provider);
   const m = nonBlank(model);
-  return p === undefined || m === undefined ? undefined : { provider: p, model: m };
+  if (p === undefined || m === undefined) return undefined;
+  const effort = nonBlank(reasoningEffort);
+  return {
+    provider: p,
+    model: m,
+    ...(effort === undefined ? {} : { reasoningEffort: effort }),
+  };
 }
 
 
@@ -219,8 +262,16 @@ export function readModelRouteGateSettings(raw: ModelRouteGateConfigLike): Model
   if (allowedRoutes.length === 0) return NO_MODEL_ROUTE_GATE;
   
   
-  const workerDefault = routeFromHalves(raw.workerDefaultProvider, raw.workerDefaultModel);
-  const leaderDefault = routeFromHalves(raw.leaderDefaultProvider, raw.leaderDefaultModel);
+  const workerDefault = routeFromHalves(
+    raw.workerDefaultProvider,
+    raw.workerDefaultModel,
+    raw.workerDefaultReasoningEffort,
+  );
+  const leaderDefault = routeFromHalves(
+    raw.leaderDefaultProvider,
+    raw.leaderDefaultModel,
+    raw.leaderDefaultReasoningEffort,
+  );
   return {
     ...(workerDefault === undefined ? {} : { workerDefault }),
     ...(leaderDefault === undefined ? {} : { leaderDefault }),

@@ -47,7 +47,7 @@ import type {
   SettingsPathOpLike,
 } from "./context.js";
 import { LOCALE_NAMESPACE } from "./overlay.js";
-import { formatRoute, formatRouteList, parseRouteToken } from "../core/model-choice-routes.js";
+import { formatRoute, parseRouteToken } from "../core/model-choice-routes.js";
 import { normalizeAllowedRoutes, usableModelRoute } from "../core/model-route-gate.js";
 
 
@@ -128,7 +128,14 @@ export interface SettingsCardFieldSpec {
 
 
 
-  readonly kind: "boolean" | "number" | "string" | "route-provider" | "route-model" | "route-list";
+  readonly kind:
+    | "boolean"
+    | "number"
+    | "string"
+    | "route-provider"
+    | "route-model"
+    | "routes-level"
+    | "route-list";
   
   readonly labelKey: string;
   
@@ -138,6 +145,7 @@ export interface SettingsCardFieldSpec {
 
 
   readonly pairField?: string;
+  readonly providerField?: string;
   
   format(value: unknown): string;
   
@@ -271,9 +279,117 @@ function routeHalfSpec(
 
 
 
+function routeLevelSpec(
+  field: string,
+  providerField: string,
+  modelField: string,
+  labelKey: string,
+  hintKey: string,
+): SettingsCardFieldSpec {
+  return {
+    field,
+    kind: "routes-level",
+    labelKey,
+    hintKey,
+    pairField: modelField,
+    providerField,
+    format: formatString,
+    parse: (text) => parseString(field, text),
+  };
+}
+
+export interface SettingsCardRoute {
+  readonly provider: string;
+  readonly model: string;
+  readonly reasoningEffort?: string;
+}
+
+export interface SettingsCardReasoningLevel {
+  readonly id: string;
+  readonly name?: string;
+  readonly description?: string;
+}
+
+function routeOptionKey(route: SettingsCardRoute): string {
+  return route.provider + "\u0000" + route.model;
+}
+
+function formatRouteWithLevel(route: SettingsCardRoute): string {
+  const base = formatRoute(route);
+  return route.reasoningEffort === undefined
+    ? base
+    : `${base}@${route.reasoningEffort}`;
+}
+
+function parseRouteEntry(token: string): SettingsCardRoute | undefined {
+  const at = token.lastIndexOf("@");
+  const routeToken = at < 0 ? token : token.slice(0, at);
+  const level = at < 0 ? "" : token.slice(at + 1).trim();
+  const parsed = parseRouteToken(routeToken);
+  if (parsed instanceof Error) return undefined;
+  if (at >= 0 && level === "") return undefined;
+  return {
+    provider: parsed.provider,
+    model: parsed.model,
+    ...(level === "" ? {} : { reasoningEffort: level }),
+  };
+}
+
+function parseRouteEntries(text: string): SettingsCardRoute[] | undefined {
+  const trimmed = text.trim();
+  if (trimmed === "") return [];
+  const routes: SettingsCardRoute[] = [];
+  for (const token of trimmed.split(/[\s,]+/).filter((piece) => piece !== "")) {
+    const parsed = parseRouteEntry(token);
+    if (parsed === undefined) return undefined;
+    if (routes.some((route) => routeOptionKey(route) === routeOptionKey(parsed))) {
+      continue;
+    }
+    routes.push(parsed);
+  }
+  return routes;
+}
+
 function formatRouteListDraft(value: unknown): string {
   const routes = normalizeAllowedRoutes(value);
-  return routes.length === 0 ? "" : formatRouteList(routes);
+  return routes.length === 0 ? "" : routes.map(formatRouteWithLevel).join(", ");
+}
+
+export function draftRouteValues(text: string): readonly SettingsCardRoute[] {
+  return parseRouteEntries(text) ?? [];
+}
+
+export function formatRouteDraftList(
+  routes: readonly SettingsCardRoute[],
+): string {
+  return routes.map(formatRouteWithLevel).join(", ");
+}
+
+export function setRouteReasoningDraft(
+  text: string,
+  key: string,
+  level: string,
+): string {
+  const trimmed = level.trim();
+  const current = parseRouteEntries(text) ?? [];
+  let matched = false;
+  const routes = current.map((route) => {
+    if (routeOptionKey(route) !== key) return route;
+    matched = true;
+    return trimmed === ""
+      ? { provider: route.provider, model: route.model }
+      : {
+          provider: route.provider,
+          model: route.model,
+          reasoningEffort: trimmed,
+        };
+  });
+  if (!matched) {
+    if (trimmed === "") return text;
+    const [provider = "", model = ""] = key.split("\u0000");
+    routes.push({ provider, model, reasoningEffort: trimmed });
+  }
+  return routes.length === 0 ? "" : routes.map(formatRouteWithLevel).join(", ");
 }
 
 
@@ -283,18 +399,11 @@ function formatRouteListDraft(value: unknown): string {
 
 
 function parseRouteListDraft(field: string, text: string): SettingsCardWrite | undefined {
-  const trimmed = text.trim();
-  if (trimmed === "") return { kind: "clear", field };
-  const routes: { provider: string; model: string }[] = [];
-  for (const token of trimmed.split(/[\s,]+/).filter((piece) => piece !== "")) {
-    const parsed = parseRouteToken(token);
-    if (parsed instanceof Error) return undefined;
-    if (routes.some((route) => route.provider === parsed.provider && route.model === parsed.model)) {
-      continue;
-    }
-    routes.push(parsed);
-  }
-  return routes.length === 0 ? undefined : { kind: "set", field, value: routes };
+  const routes = parseRouteEntries(text);
+  if (routes === undefined) return undefined;
+  if (text.trim() === "") return { kind: "clear", field };
+  if (routes.length === 0) return undefined;
+  return { kind: "set", field, value: routes };
 }
 
 
@@ -373,6 +482,13 @@ export const SETTINGS_CARD_FIELDS: readonly SettingsCardFieldSpec[] = [
     "settings.card.field.workerDefaultModel.hint",
     "workerDefaultProvider",
   ),
+  routeLevelSpec(
+    "workerDefaultReasoningEffort",
+    "workerDefaultProvider",
+    "workerDefaultModel",
+    "settings.card.field.workerDefaultReasoningEffort.label",
+    "settings.card.field.workerDefaultReasoningEffort.hint",
+  ),
   routeHalfSpec(
     "leaderDefaultProvider",
     "provider",
@@ -385,6 +501,13 @@ export const SETTINGS_CARD_FIELDS: readonly SettingsCardFieldSpec[] = [
     "settings.card.field.leaderDefaultModel.label",
     "settings.card.field.leaderDefaultModel.hint",
     "leaderDefaultProvider",
+  ),
+  routeLevelSpec(
+    "leaderDefaultReasoningEffort",
+    "leaderDefaultProvider",
+    "leaderDefaultModel",
+    "settings.card.field.leaderDefaultReasoningEffort.label",
+    "settings.card.field.leaderDefaultReasoningEffort.hint",
   ),
   routeListFieldSpec(
     "allowedRoutes",
@@ -420,6 +543,7 @@ export interface SettingsCardFieldBox {
   readonly hintKey: string;
   
   readonly pairField?: string;
+  readonly providerField?: string;
   
   readonly text: string;
   
@@ -512,6 +636,9 @@ export function describeSettingsCard(
       labelKey: spec.labelKey,
       hintKey: spec.hintKey,
       ...(spec.pairField === undefined ? {} : { pairField: spec.pairField }),
+      ...(spec.providerField === undefined
+        ? {}
+        : { providerField: spec.providerField }),
       text,
       checked: typeof preview === "boolean" ? preview : null,
       overridden: carries(snapshot.user, spec.field),
@@ -695,10 +822,12 @@ function sameWrittenValue(landed: unknown, written: unknown): boolean {
   if (Array.isArray(landed) && Array.isArray(written)) {
     const allRoutes = [...landed, ...written].every((entry) => usableModelRoute(entry) !== undefined);
     if (!allRoutes) return JSON.stringify(landed) === JSON.stringify(written);
-    return (
-      formatRouteList(normalizeAllowedRoutes(landed)) ===
-      formatRouteList(normalizeAllowedRoutes(written))
-    );
+    const keys = (value: unknown): string =>
+      normalizeAllowedRoutes(value)
+        .map((route) => formatRoute(route) + "@" + (route.reasoningEffort ?? ""))
+        .sort()
+        .join("\n");
+    return keys(landed) === keys(written);
   }
   return false;
 }

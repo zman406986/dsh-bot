@@ -70,7 +70,9 @@ export function createModelRouteStockRowSync(deps: ModelRouteStockRowSyncDeps): 
     const current = deps.readRow();
     if (current !== undefined && sameRouteSet(current, wanted)) return false;
     try {
-      await deps.writeRow(wanted);
+      await deps.writeRow(
+        wanted.map((route) => ({ provider: route.provider, model: route.model })),
+      );
       return true;
     } catch (error) {
       deps.logWarning(

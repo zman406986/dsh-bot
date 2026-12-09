@@ -15,7 +15,10 @@
 
 
 import type { ModelRoute } from "../core/types.js";
-import type { ModelCatalogLike } from "./model-option.js";
+import type {
+  ModelCatalogLike,
+  ModelCatalogReasoningLevel,
+} from "./model-option.js";
 
 
 
@@ -26,6 +29,8 @@ export interface ModelCatalogRoute extends ModelRoute {
   readonly providerName?: string;
   
   readonly modelName?: string;
+  readonly reasoningEfforts?: readonly ModelCatalogReasoningLevel[];
+  readonly defaultReasoningEffort?: string;
 }
 
 
@@ -182,9 +187,78 @@ export async function deriveModelCatalog(
     }
   }
 
+  const resolveInfo = catalog.resolveModelInfo;
+  if (typeof resolveInfo === "function") {
+    await Promise.all(
+      [...routes.entries()].map(async ([key, route]) => {
+        let reasoning: unknown;
+        try {
+          const info = await resolveInfo.call(catalog, route.provider, route.model);
+          reasoning = info?.reasoning;
+        } catch {
+          reasoning = undefined;
+        }
+        const levels = normalizeReasoningLevels(reasoning);
+        if (levels === undefined) return;
+        const current = routes.get(key);
+        if (current === undefined) return;
+        routes.set(key, {
+          ...current,
+          reasoningEfforts: levels.efforts,
+          ...(levels.defaultEffort === undefined
+            ? {}
+            : { defaultReasoningEffort: levels.defaultEffort }),
+        });
+      }),
+    );
+  }
+
   return {
     kind: "listed",
     routes: [...routes.values()].sort(compareRoutes),
     unreadableProviders: unreadableProviders.sort(compareIds),
+  };
+}
+
+function normalizeReasoningLevels(
+  raw: unknown,
+): { efforts: readonly ModelCatalogReasoningLevel[]; defaultEffort?: string } | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return undefined;
+  }
+  const record = raw as Record<string, unknown>;
+  const source = record["efforts"];
+  if (!Array.isArray(source)) return undefined;
+  const efforts: ModelCatalogReasoningLevel[] = [];
+  const seen = new Set<string>();
+  for (const candidate of source as readonly unknown[]) {
+    if (typeof candidate !== "object" || candidate === null) continue;
+    const entry = candidate as Record<string, unknown>;
+    const id = typeof entry["id"] === "string" ? entry["id"].trim() : "";
+    if (id === "" || seen.has(id)) continue;
+    seen.add(id);
+    const name =
+      typeof entry["name"] === "string" && entry["name"].trim() !== ""
+        ? entry["name"].trim()
+        : undefined;
+    const description =
+      typeof entry["description"] === "string" && entry["description"].trim() !== ""
+        ? entry["description"].trim()
+        : undefined;
+    efforts.push({
+      id,
+      ...(name === undefined ? {} : { name }),
+      ...(description === undefined ? {} : { description }),
+    });
+  }
+  if (efforts.length === 0) return undefined;
+  const rawDefault = record["defaultEffort"];
+  const defaultEffort =
+    typeof rawDefault === "string" && seen.has(rawDefault.trim())
+      ? rawDefault.trim()
+      : undefined;
+  return {
+    efforts: Object.freeze(efforts),
+    ...(defaultEffort === undefined ? {} : { defaultEffort }),
   };
 }

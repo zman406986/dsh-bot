@@ -32,6 +32,7 @@
 
 
 import type { ModelChoiceMode } from "./model-choice.js";
+import type { DispatcherOrigin } from "./policy/prompts.js";
 import type { ModelRoute } from "./types.js";
 import {
   type SummonModelDefaults,
@@ -44,8 +45,16 @@ import {
 } from "./session-model-defaults.js";
 
 
+export interface ModelMenuReasoningLevel {
+  readonly id: string;
+  readonly name?: string;
+  readonly description?: string;
+}
+
 export interface ModelMenuOption extends ModelRoute {
   readonly label?: string;
+  readonly reasoningEfforts?: readonly ModelMenuReasoningLevel[];
+  readonly defaultReasoningEffort?: string;
   
   readonly unlocked?: boolean;
 }
@@ -83,6 +92,21 @@ export interface ModelMenuColumn {
 
 export type ModelMenuRole = "dispatcher" | "team-leader";
 
+export type SessionMode = "inactive" | "dispatcher" | "team-leader";
+
+export type SessionStartMode = Exclude<SessionMode, "inactive">;
+
+export const SESSION_MODE_FIXED_ERROR =
+  "this chat is already active; its mode is fixed until the session ends";
+
+export function sessionModeOf(
+  active: boolean,
+  origin: DispatcherOrigin | null,
+): SessionMode {
+  if (!active) return "inactive";
+  return origin === "spawned" ? "team-leader" : "dispatcher";
+}
+
 
 
 
@@ -99,6 +123,8 @@ export interface ModelMenuState {
   readonly sessionId: string;
   readonly eligible: boolean;
   readonly role: ModelMenuRole;
+  readonly mode: SessionMode;
+  readonly canStart: boolean;
   readonly policy: ModelMenuPolicyView;
   readonly columns: Readonly<
     Partial<Record<SummonModelClass, ModelMenuColumn>>
@@ -116,6 +142,7 @@ export interface BuildModelMenuInput {
   readonly eligible: boolean;
   
   readonly role: ModelMenuRole;
+  readonly sessionMode?: SessionMode;
   
   readonly mode: ModelChoiceMode;
   
@@ -199,17 +226,35 @@ function optionsOf(
   catalog: ModelMenuCatalog,
 ): ModelMenuOption[] {
   const labels = new Map<string, string>();
+  const byKey = new Map<string, ModelMenuOption>();
   for (const entry of catalog.entries) {
+    byKey.set(optionKey(entry), entry);
     if (typeof entry.label === "string" && entry.label.trim() !== "") {
       labels.set(optionKey(entry), entry.label.trim());
     }
   }
   return allowed.map((route) => {
-    const label = labels.get(optionKey(route));
+    const key = optionKey(route);
+    const label = labels.get(key);
+    const reasoning = reasoningFieldsOf(byKey.get(key));
     return label === undefined
-      ? { provider: route.provider, model: route.model, unlocked: true }
-      : { provider: route.provider, model: route.model, label, unlocked: true };
+      ? { provider: route.provider, model: route.model, ...reasoning, unlocked: true }
+      : { provider: route.provider, model: route.model, label, ...reasoning, unlocked: true };
   });
+}
+
+function reasoningFieldsOf(
+  entry: ModelMenuOption | undefined,
+): Pick<ModelMenuOption, "reasoningEfforts" | "defaultReasoningEffort"> {
+  if (entry === undefined) return {};
+  return {
+    ...(entry.reasoningEfforts === undefined
+      ? {}
+      : { reasoningEfforts: entry.reasoningEfforts }),
+    ...(entry.defaultReasoningEffort === undefined
+      ? {}
+      : { defaultReasoningEffort: entry.defaultReasoningEffort }),
+  };
 }
 
 
@@ -240,6 +285,7 @@ export function modelMenuOptionsFor(input: {
       provider: route.provider,
       model: route.model,
       ...(label === undefined ? {} : { label }),
+      ...reasoningFieldsOf(entry),
       unlocked: input.mode === "all" || allowedKeys.has(key),
     });
   }
@@ -275,6 +321,7 @@ function policyNote(input: BuildModelMenuInput): string | undefined {
 }
 
 export function buildModelMenuState(input: BuildModelMenuInput): ModelMenuState {
+  const sessionMode: SessionMode = input.sessionMode ?? "dispatcher";
   const allowed = allowedRoutesForMenu(input);
   const options = modelMenuOptionsFor({
     mode: input.mode,
@@ -307,6 +354,8 @@ export function buildModelMenuState(input: BuildModelMenuInput): ModelMenuState 
     sessionId: input.sessionId,
     eligible: input.eligible,
     role: input.role,
+    mode: sessionMode,
+    canStart: sessionMode === "inactive",
     policy,
     columns,
   };
@@ -369,12 +418,15 @@ export function planModelMenuWrite(input: {
   readonly patch: SummonModelDefaultsPatch;
 }): ModelMenuWritePlan {
   const selectable = modelMenuSelectableRoutes(input.state);
+  const selectableOptions = firstColumnOptions(input.state);
   const chosen: ModelRoute[] = [];
   for (const cls of SUMMON_MODEL_CLASSES) {
     const route = input.patch[cls];
     if (route === undefined || route === null) continue;
     const problem = routeSelectableError(route, selectable);
     if (problem !== undefined) return { ok: false, error: problem };
+    const levelProblem = routeReasoningLevelError(route, selectableOptions);
+    if (levelProblem !== undefined) return { ok: false, error: levelProblem };
     chosen.push(route);
   }
   return {
@@ -392,10 +444,11 @@ export type ModelMenuPatchParse =
       readonly ok: true;
       readonly sessionId: string;
       readonly patch: SummonModelDefaultsPatch;
+      readonly startMode?: SessionStartMode;
     }
   | { readonly ok: false; readonly error: string };
 
-const PATCH_KEYS = new Set(["sessionId", "dispatcher", "worker"]);
+const PATCH_KEYS = new Set(["sessionId", "dispatcher", "worker", "mode"]);
 
 
 
@@ -417,6 +470,17 @@ export function parseModelMenuPatch(raw: unknown): ModelMenuPatchParse {
     return { ok: false, error: "sessionId must be a non-empty string" };
   }
   const patch: { dispatcher?: ModelRoute | null; worker?: ModelRoute | null } = {};
+  let startMode: SessionStartMode | undefined;
+  if (record["mode"] !== undefined) {
+    const requested = record["mode"];
+    if (requested !== "dispatcher" && requested !== "team-leader") {
+      return {
+        ok: false,
+        error: "mode must be 'dispatcher' or 'team-leader'",
+      };
+    }
+    startMode = requested;
+  }
   for (const cls of SUMMON_MODEL_CLASSES) {
     const value = record[cls];
     if (value === undefined) continue;
@@ -436,7 +500,18 @@ export function parseModelMenuPatch(raw: unknown): ModelMenuPatchParse {
     }
     patch[cls] = route;
   }
-  return { ok: true, sessionId, patch };
+  if (
+    startMode !== undefined &&
+    (patch.dispatcher !== undefined || patch.worker !== undefined)
+  ) {
+    return { ok: false, error: "mode cannot be combined with a model pick" };
+  }
+  return {
+    ok: true,
+    sessionId,
+    patch,
+    ...(startMode === undefined ? {} : { startMode }),
+  };
 }
 
 
@@ -483,4 +558,25 @@ export function routeSelectableError(
     if (sameModelRoute(candidate, route)) return undefined;
   }
   return `route ${modelRouteLabel(route)} is not allowed by the current model policy`;
+}
+
+function firstColumnOptions(state: ModelMenuState): readonly ModelMenuOption[] {
+  for (const cls of SUMMON_MODEL_CLASSES) {
+    const column = state.columns[cls];
+    if (column !== undefined) return column.options;
+  }
+  return [];
+}
+
+export function routeReasoningLevelError(
+  route: ModelRoute,
+  options: readonly ModelMenuOption[],
+): string | undefined {
+  if (route.reasoningEffort === undefined) return undefined;
+  const option = options.find((candidate) => sameModelRoute(candidate, route));
+  if (option?.reasoningEfforts === undefined) return undefined;
+  if (option.reasoningEfforts.some((level) => level.id === route.reasoningEffort)) {
+    return undefined;
+  }
+  return `route ${modelRouteLabel(route)} does not offer reasoning level "${route.reasoningEffort}"`;
 }

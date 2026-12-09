@@ -108,10 +108,19 @@ export function composerModelMenuRegistration(): ComposerModelMenuRegistrationOp
 interface ModelRoute {
   readonly provider: string;
   readonly model: string;
+  readonly reasoningEffort?: string;
+}
+
+interface ModelReasoningLevel {
+  readonly id: string;
+  readonly name?: string;
+  readonly description?: string;
 }
 
 interface ModelRouteOption extends ModelRoute {
   readonly label?: string;
+  readonly reasoningEfforts?: readonly ModelReasoningLevel[];
+  readonly defaultReasoningEffort?: string;
 }
 
 interface ModelColumnSnapshot {
@@ -127,6 +136,8 @@ interface ModelMenuSnapshot {
   readonly enabled: boolean;
   readonly note: string | null;
   readonly role: ModelMenuRole;
+  readonly mode: SessionMode;
+  readonly canStart: boolean;
   
   readonly columnKinds: readonly ModelColumnKind[];
   readonly columns: Readonly<
@@ -136,7 +147,11 @@ interface ModelMenuSnapshot {
 
 type ModelColumnKind = "dispatcher" | "worker";
 
-type MenuNotice = "error" | "saved" | null;
+type MenuNotice = "error" | "saved" | "started" | null;
+
+type SessionMode = "inactive" | "dispatcher" | "team-leader";
+
+type SessionStartMode = Exclude<SessionMode, "inactive">;
 
 interface MenuPosition {
   readonly left: number;
@@ -158,10 +173,11 @@ type MenuPickOutcome =
 interface MenuPickPatch {
   readonly dispatcher?: ModelRoute | null;
   readonly worker?: ModelRoute | null;
+  readonly mode?: SessionStartMode;
 }
 
-const MENU_WIDTH = 432;
-const MENU_SINGLE_WIDTH = 264;
+const MENU_WIDTH = 560;
+const MENU_SINGLE_WIDTH = 360;
 const MENU_GAP = 8;
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -178,7 +194,14 @@ function parseRoute(value: unknown): ModelRoute | null {
   const model = record["model"];
   if (typeof provider !== "string" || provider.trim() === "") return null;
   if (typeof model !== "string" || model.trim() === "") return null;
-  return { provider, model };
+  const rawEffort = record["reasoningEffort"];
+  const reasoningEffort =
+    typeof rawEffort === "string" ? rawEffort.trim() : "";
+  return {
+    provider,
+    model,
+    ...(reasoningEffort === "" ? {} : { reasoningEffort }),
+  };
 }
 
 function parseOptionalRoute(value: unknown): ModelRoute | null | undefined {
@@ -195,16 +218,62 @@ function parseOptions(value: unknown): readonly ModelRouteOption[] | null {
     if (route === null) continue;
     const record = asRecord(item);
     const label = record === null ? undefined : record["label"];
-    const option: ModelRouteOption =
-      typeof label === "string" && label.trim() !== ""
-        ? { provider: route.provider, model: route.model, label }
-        : route;
+    const reasoningEfforts = parseReasoningLevels(
+      record === null ? undefined : record["reasoningEfforts"],
+    );
+    const rawDefault =
+      record === null ? undefined : record["defaultReasoningEffort"];
+    const defaultReasoningEffort =
+      typeof rawDefault === "string" &&
+      reasoningEfforts !== undefined &&
+      reasoningEfforts.some((level) => level.id === rawDefault)
+        ? rawDefault
+        : undefined;
+    const option: ModelRouteOption = {
+      provider: route.provider,
+      model: route.model,
+      ...(typeof label === "string" && label.trim() !== ""
+        ? { label: label.trim() }
+        : {}),
+      ...(reasoningEfforts === undefined ? {} : { reasoningEfforts }),
+      ...(defaultReasoningEffort === undefined
+        ? {}
+        : { defaultReasoningEffort }),
+    };
     const key = routeKey(option);
     if (seen.has(key)) continue;
     seen.add(key);
     options.push(option);
   }
   return options;
+}
+
+function parseReasoningLevels(
+  value: unknown,
+): readonly ModelReasoningLevel[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const levels: ModelReasoningLevel[] = [];
+  const seen = new Set<string>();
+  for (const candidate of value) {
+    const record = asRecord(candidate);
+    if (record === null) continue;
+    const rawId = record["id"];
+    const id = typeof rawId === "string" ? rawId.trim() : "";
+    if (id === "" || seen.has(id)) continue;
+    seen.add(id);
+    const name = record["name"];
+    const description = record["description"];
+    levels.push({
+      id,
+      ...(typeof name === "string" && name.trim() !== ""
+        ? { name: name.trim() }
+        : {}),
+      ...(typeof description === "string" && description.trim() !== ""
+        ? { description: description.trim() }
+        : {}),
+    });
+  }
+  return levels.length === 0 ? undefined : levels;
 }
 
 function parseColumn(value: unknown): ModelColumnSnapshot | null {
@@ -238,7 +307,6 @@ export function parseModelMenuPayload(
   }
   const eligible = record["eligible"];
   if (typeof eligible !== "boolean") return null;
-  if (!eligible) return { eligible: false, snapshot: null };
   const columns = asRecord(record["columns"]);
   if (columns === null) return null;
   const hasDispatcher = columns["dispatcher"] !== undefined;
@@ -253,18 +321,22 @@ export function parseModelMenuPayload(
   }
   const role = parseRole(record["role"], hasDispatcher);
   if (role === null) return null;
+  const mode = parseSessionMode(record["mode"], eligible, role);
+  if (mode === null) return null;
   const columnKinds: ModelColumnKind[] = [];
   if (dispatcher !== null) columnKinds.push("dispatcher");
   if (worker !== null) columnKinds.push("worker");
   const policy = asRecord(record["policy"]);
   const note = policy === null ? undefined : policy["note"];
   return {
-    eligible: true,
+    eligible,
     snapshot: {
       enabled: policy === null || policy["enabled"] !== false,
       note:
         typeof note === "string" && note.trim() !== "" ? note.trim() : null,
       role,
+      mode,
+      canStart: mode === "inactive",
       columnKinds,
       columns: {
         ...(dispatcher === null ? {} : { dispatcher }),
@@ -274,11 +346,21 @@ export function parseModelMenuPayload(
   };
 }
 
-
-
-
-
-
+export function parseSessionMode(
+  value: unknown,
+  eligible: boolean,
+  role: ModelMenuRole,
+): SessionMode | null {
+  if (value === undefined) {
+    if (!eligible) return "inactive";
+    return role === "team-leader" ? "team-leader" : "dispatcher";
+  }
+  return value === "inactive" ||
+    value === "dispatcher" ||
+    value === "team-leader"
+    ? value
+    : null;
+}
 
 export function modelMenuControlsEnabled(
   snapshot: Pick<ModelMenuSnapshot, "columnKinds" | "columns">,
@@ -304,6 +386,25 @@ function parseRole(
 
 function routeKey(route: ModelRoute): string {
   return route.provider + "\u0000" + route.model;
+}
+
+const KNOWN_REASONING_LEVELS = new Set([
+  "off",
+  "low",
+  "medium",
+  "high",
+  "max",
+  "xhigh",
+]);
+
+function reasoningLevelName(
+  level: ModelReasoningLevel,
+  t: TranslateFn,
+): string {
+  if (KNOWN_REASONING_LEVELS.has(level.id)) {
+    return t("model.menu.reasoning." + level.id);
+  }
+  return level.name ?? level.id;
 }
 
 function pendingKey(kind: ModelColumnKind, route: ModelRoute | null): string {
@@ -337,7 +438,7 @@ async function fetchMenuState(
     const payload: unknown = await response.json();
     const parsed = parseModelMenuPayload(payload, sessionId);
     if (parsed === null) return { kind: "unavailable" };
-    if (!parsed.eligible || parsed.snapshot === null) {
+    if (parsed.snapshot === null) {
       return { kind: "ineligible" };
     }
     return { kind: "ready", snapshot: parsed.snapshot };
@@ -374,7 +475,7 @@ async function postMenuChoice(
     const payload: unknown = await response.json();
     const parsed = parseModelMenuPayload(payload, sessionId);
     if (parsed === null) return { kind: "failed" };
-    if (!parsed.eligible || parsed.snapshot === null) {
+    if (parsed.snapshot === null) {
       return { kind: "ineligible" };
     }
     return { kind: "ready", snapshot: parsed.snapshot };
@@ -463,22 +564,37 @@ export const MODEL_MENU_CSS = `
 .${MODEL_MENU_CLASS}__surface{position:fixed;inset:auto;margin:0;padding:10px;box-sizing:border-box;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-3);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:1.35;max-width:none;overflow:auto;overscroll-behavior:contain}
 .${MODEL_MENU_CLASS}__surface::backdrop{background:transparent}
 .${MODEL_MENU_CLASS}__title{padding:0 2px 6px;font-size:11px;font-weight:600;letter-spacing:.02em;color:var(--dsw-alias-label-tertiary)}
+.${MODEL_MENU_CLASS}__mode{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:4px 2px 8px;border-bottom:1px solid var(--dsw-alias-border-l3);margin-bottom:8px}
+.${MODEL_MENU_CLASS}__mode-label{flex:none;font-size:10px;font-weight:600;letter-spacing:.02em;color:var(--dsw-alias-label-tertiary)}
+.${MODEL_MENU_CLASS}__mode-value{flex:none;font-size:12px;font-weight:600;color:var(--dsw-alias-label-primary)}
+.${MODEL_MENU_CLASS}__actions{display:flex;align-items:center;gap:4px;margin-left:auto}
+.${MODEL_MENU_CLASS}__start{padding:3px 7px;border:1px solid var(--dsw-alias-border-l2);border-radius:7px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;cursor:pointer}
+.${MODEL_MENU_CLASS}__start:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+.${MODEL_MENU_CLASS}__start:disabled{opacity:.5;cursor:default}
+.${MODEL_MENU_CLASS}__start[aria-pressed="true"]{border-color:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-state-business-primary)}
+.${MODEL_MENU_CLASS}__mode-hint{flex-basis:100%;font-size:10px;color:var(--dsw-alias-label-tertiary)}
 .${MODEL_MENU_CLASS}__columns{display:flex;align-items:flex-start;gap:10px}
 .${MODEL_MENU_CLASS}__column{display:flex;flex:1 1 0;flex-direction:column;gap:4px;min-width:0;padding:6px;border:1px solid var(--dsw-alias-border-l3);border-radius:10px;background:var(--dsw-alias-bg-layer-2)}
 .${MODEL_MENU_CLASS}__head{display:flex;align-items:center;gap:6px;padding:2px 4px;font-size:11px;font-weight:600;color:var(--dsw-alias-label-secondary)}
 .${MODEL_MENU_CLASS}__head-icon{display:inline-flex;flex:none;color:var(--dsw-alias-label-tertiary)}
 .${MODEL_MENU_CLASS}__list{display:flex;flex-direction:column;gap:2px;max-height:300px;overflow-y:auto;overscroll-behavior:contain}
-.${MODEL_MENU_CLASS}__option{display:flex;align-items:center;gap:6px;width:100%;min-width:0;padding:5px 6px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;font-size:12px;text-align:left;cursor:pointer}
+.${MODEL_MENU_CLASS}__option{display:flex;align-items:center;gap:6px;width:100%;min-width:0;padding:5px 6px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;font-size:12px;text-align:left}
+.${MODEL_MENU_CLASS}__option-main{display:flex;align-items:center;gap:6px;flex:1 1 auto;min-width:0;padding:0;border:0;border-radius:0;background:transparent;color:inherit;font:inherit;font-size:12px;text-align:left;cursor:pointer}
 .${MODEL_MENU_CLASS}__option:hover{background:var(--dsw-alias-interactive-bg-hover)}
-.${MODEL_MENU_CLASS}__option[aria-pressed="true"]{background:var(--dsw-alias-interactive-bg-hover)}
 .${MODEL_MENU_CLASS}__option--current{box-shadow:inset 2px 0 0 var(--dsw-alias-state-business-primary)}
-.${MODEL_MENU_CLASS}__option:disabled{cursor:default;opacity:.55}
-.${MODEL_MENU_CLASS}__option:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px}
+.${MODEL_MENU_CLASS}__option--ticked{background:var(--dsw-alias-interactive-bg-hover)}
+.${MODEL_MENU_CLASS}__option--disabled{opacity:.55}
+.${MODEL_MENU_CLASS}__option-main:disabled{cursor:default}
+.${MODEL_MENU_CLASS}__option-main:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px}
 .${MODEL_MENU_CLASS}__check{flex:none;width:14px;font-size:11px;line-height:1;color:var(--dsw-alias-state-business-primary)}
 .${MODEL_MENU_CLASS}__texts{display:flex;flex-direction:column;gap:1px;min-width:0}
 .${MODEL_MENU_CLASS}__provider{overflow:hidden;font-size:10px;color:var(--dsw-alias-label-tertiary);text-overflow:ellipsis;white-space:nowrap}
 .${MODEL_MENU_CLASS}__model{overflow:hidden;font-size:12px;color:var(--dsw-alias-label-primary);text-overflow:ellipsis;white-space:nowrap}
 .${MODEL_MENU_CLASS}__pending{margin-left:auto;color:var(--dsw-alias-label-tertiary)}
+.${MODEL_MENU_CLASS}__level{flex:none;min-width:68px;max-width:108px;padding:1px 3px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:10px;cursor:pointer}
+.${MODEL_MENU_CLASS}__level:hover:enabled{border-color:var(--dsw-alias-state-business-primary)}
+.${MODEL_MENU_CLASS}__level:disabled{cursor:default;opacity:.55}
+.${MODEL_MENU_CLASS}__level:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:1px}
 .${MODEL_MENU_CLASS}__empty{margin:4px 6px;font-size:11px;color:var(--dsw-alias-label-tertiary)}
 .${MODEL_MENU_CLASS}__stale{display:flex;align-items:center;gap:6px;padding:5px 6px;border:1px dashed var(--dsw-alias-border-l2);border-radius:8px;color:var(--dsw-alias-label-secondary)}
 .${MODEL_MENU_CLASS}__stale-mark{flex:none;width:14px;font-size:11px;line-height:1;color:var(--dsw-alias-state-warn-primary)}
@@ -500,6 +616,11 @@ interface ModelColumnProps {
   readonly loading: boolean;
   readonly t: TranslateFn;
   readonly onPick: (kind: ModelColumnKind, route: ModelRoute | null) => void;
+  readonly onSetReasoning: (
+    kind: ModelColumnKind,
+    route: ModelRoute,
+    level: string,
+  ) => void;
 }
 
 function ModelColumn(props: ModelColumnProps): JSX.Element {
@@ -597,40 +718,98 @@ function ModelColumn(props: ModelColumnProps): JSX.Element {
             const key = routeKey(option);
             const chosen = selectedKey === key;
             const current = effectiveKey === key;
+            const storedLevel = chosen ? selected?.reasoningEffort : undefined;
+            const levelValue =
+              storedLevel !== undefined &&
+              option.reasoningEfforts?.some((level) => level.id === storedLevel)
+                ? storedLevel
+                : "";
+            const defaultLevel = option.reasoningEfforts?.find(
+              (level) => level.id === option.defaultReasoningEffort,
+            );
+            const defaultLabel =
+              defaultLevel === undefined
+                ? t("model.menu.reasoning.default")
+                : t("model.menu.reasoning.defaultNamed").replace(
+                    "{level}",
+                    reasoningLevelName(defaultLevel, t),
+                  );
             return (
-              <button
+              <div
                 key={key}
-                type="button"
-                className={
-                  current
-                    ? `${MODEL_MENU_CLASS}__option ${MODEL_MENU_CLASS}__option--current`
-                    : `${MODEL_MENU_CLASS}__option`
-                }
-                aria-pressed={chosen}
-                aria-current={current ? "true" : undefined}
-                disabled={!props.enabled || busy}
+                className={[
+                  `${MODEL_MENU_CLASS}__option`,
+                  current ? `${MODEL_MENU_CLASS}__option--current` : "",
+                  chosen ? `${MODEL_MENU_CLASS}__option--ticked` : "",
+                  !props.enabled || busy
+                    ? `${MODEL_MENU_CLASS}__option--disabled`
+                    : "",
+                ]
+                  .filter((piece) => piece !== "")
+                  .join(" ")}
                 title={option.provider + "/" + option.model}
-                onClick={() =>
-                  props.onPick(kind, {
-                    provider: option.provider,
-                    model: option.model,
-                  })
-                }
               >
-                <span
-                  className={`${MODEL_MENU_CLASS}__check`}
-                  aria-hidden="true"
+                <button
+                  type="button"
+                  className={`${MODEL_MENU_CLASS}__option-main`}
+                  aria-pressed={chosen}
+                  aria-current={current ? "true" : undefined}
+                  disabled={!props.enabled || busy}
+                  onClick={() =>
+                    props.onPick(kind, {
+                      provider: option.provider,
+                      model: option.model,
+                      ...(chosen && levelValue !== ""
+                        ? { reasoningEffort: levelValue }
+                        : {}),
+                    })
+                  }
                 >
-                  {chosen ? "✓" : ""}
-                </span>
-                <span className={`${MODEL_MENU_CLASS}__texts`}>
-                  <span className={`${MODEL_MENU_CLASS}__provider`}>
-                    {option.provider}
+                  <span
+                    className={`${MODEL_MENU_CLASS}__check`}
+                    aria-hidden="true"
+                  >
+                    {chosen ? "✓" : ""}
                   </span>
-                  <span className={`${MODEL_MENU_CLASS}__model`}>
-                    {option.label ?? option.model}
+                  <span className={`${MODEL_MENU_CLASS}__texts`}>
+                    <span className={`${MODEL_MENU_CLASS}__provider`}>
+                      {option.provider}
+                    </span>
+                    <span className={`${MODEL_MENU_CLASS}__model`}>
+                      {option.label ?? option.model}
+                    </span>
                   </span>
-                </span>
+                </button>
+                {option.reasoningEfforts === undefined ||
+                option.reasoningEfforts.length === 0 ? null : (
+                  <select
+                    className={`${MODEL_MENU_CLASS}__level`}
+                    value={levelValue}
+                    disabled={!props.enabled || busy}
+                    aria-label={t("model.menu.reasoning.ariaLabel").replace(
+                      "{model}",
+                      option.provider + "/" + (option.label ?? option.model),
+                    )}
+                    title={t("model.menu.reasoning.label")}
+                    onChange={(event) =>
+                      props.onSetReasoning(
+                        kind,
+                        {
+                          provider: option.provider,
+                          model: option.model,
+                        },
+                        event.currentTarget.value,
+                      )
+                    }
+                  >
+                    <option value="">{defaultLabel}</option>
+                    {option.reasoningEfforts.map((level) => (
+                      <option key={level.id} value={level.id}>
+                        {reasoningLevelName(level, t)}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 {pending === pendingKey(kind, option) ? (
                   <span
                     className={`${MODEL_MENU_CLASS}__pending`}
@@ -639,7 +818,7 @@ function ModelColumn(props: ModelColumnProps): JSX.Element {
                     …
                   </span>
                 ) : null}
-              </button>
+              </div>
             );
           })
         )}
@@ -648,9 +827,58 @@ function ModelColumn(props: ModelColumnProps): JSX.Element {
   );
 }
 
+const MODE_LABEL_KEY: Record<SessionMode, string> = {
+  inactive: "model.menu.mode.inactive",
+  dispatcher: "model.menu.mode.dispatcher",
+  "team-leader": "model.menu.mode.team-leader",
+};
 
+interface SessionModeRowProps {
+  readonly mode: SessionMode;
+  readonly canStart: boolean;
+  readonly enabled: boolean;
+  readonly t: (key: string) => string;
+  readonly onStart: (mode: SessionStartMode) => void;
+}
 
-
+function SessionModeRow(props: SessionModeRowProps): JSX.Element {
+  const disabled = !props.canStart || !props.enabled;
+  return (
+    <div className={`${MODEL_MENU_CLASS}__mode`}>
+      <span className={`${MODEL_MENU_CLASS}__mode-label`}>
+        {props.t("model.menu.mode")}
+      </span>
+      <span className={`${MODEL_MENU_CLASS}__mode-value`}>
+        {props.t(MODE_LABEL_KEY[props.mode])}
+      </span>
+      <span className={`${MODEL_MENU_CLASS}__actions`}>
+        <button
+          type="button"
+          className={`${MODEL_MENU_CLASS}__start`}
+          disabled={disabled}
+          aria-pressed={props.mode === "dispatcher"}
+          onClick={() => props.onStart("dispatcher")}
+        >
+          {props.t("model.menu.start.dispatcher")}
+        </button>
+        <button
+          type="button"
+          className={`${MODEL_MENU_CLASS}__start`}
+          disabled={disabled}
+          aria-pressed={props.mode === "team-leader"}
+          onClick={() => props.onStart("team-leader")}
+        >
+          {props.t("model.menu.start.team-leader")}
+        </button>
+      </span>
+      {props.canStart ? null : (
+        <span className={`${MODEL_MENU_CLASS}__mode-hint`}>
+          {props.t("model.menu.start.fixed")}
+        </span>
+      )}
+    </div>
+  );
+}
 
 export function createComposerModelMenu(
   t: TranslateFn,
@@ -961,6 +1189,64 @@ export function createComposerModelMenu(
 
     
     
+    const setRouteReasoning = (
+      kind: ModelColumnKind,
+      route: ModelRoute,
+      level: string,
+    ): void => {
+      if (pending !== null || !controlsEnabled) return;
+      const column = snapshot.columns[kind];
+      if (column === undefined) return;
+      const trimmed = level.trim();
+      if (trimmed === "") {
+        if (
+          column.selected === null ||
+          routeKey(column.selected) !== routeKey(route)
+        ) {
+          return;
+        }
+        pick(kind, { provider: route.provider, model: route.model });
+        return;
+      }
+      pick(kind, {
+        provider: route.provider,
+        model: route.model,
+        reasoningEffort: trimmed,
+      });
+    };
+
+    const start = (mode: SessionStartMode): void => {
+      if (pending !== null || !snapshot.canStart) return;
+      refreshRef.current?.abort();
+      const controller = new AbortController();
+      postRef.current?.abort();
+      postRef.current = controller;
+      setPending(pendingKey("dispatcher", null));
+      setNotice(null);
+      void postMenuChoice(sessionId, { mode }, controller.signal)
+        .then((outcome) => {
+          if (controller.signal.aborted) return;
+          if (outcome.kind === "ready") {
+            setSnapshot(outcome.snapshot);
+            setNotice("started");
+            return;
+          }
+          if (outcome.kind === "ineligible") {
+            setSnapshot(null);
+            setOpen(false);
+            setNotice(null);
+            return;
+          }
+          setNotice("error");
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setNotice("error");
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setPending(null);
+        });
+    };
+
     const columnViews = snapshot.columnKinds.flatMap((kind) => {
       const column = snapshot.columns[kind];
       if (column === undefined) return [];
@@ -1016,6 +1302,13 @@ export function createComposerModelMenu(
             }}
           >
             <div className={`${MODEL_MENU_CLASS}__title`}>{menuTitle}</div>
+            <SessionModeRow
+              mode={snapshot.mode}
+              canStart={snapshot.canStart}
+              enabled={pending === null}
+              t={t}
+              onStart={start}
+            />
             <div
               className={`${MODEL_MENU_CLASS}__columns`}
               data-columns={columnViews.length}
@@ -1032,6 +1325,7 @@ export function createComposerModelMenu(
                   loading={refreshing}
                   t={t}
                   onPick={pick}
+                  onSetReasoning={setRouteReasoning}
                 />
               ))}
             </div>
@@ -1051,6 +1345,11 @@ export function createComposerModelMenu(
               {notice === "saved" ? (
                 <span className={`${MODEL_MENU_CLASS}__saved`}>
                   {t("model.menu.saved")}
+                </span>
+              ) : null}
+              {notice === "started" ? (
+                <span className={`${MODEL_MENU_CLASS}__saved`}>
+                  {t("model.menu.started")}
                 </span>
               ) : null}
               {controlsEnabled ? null : (

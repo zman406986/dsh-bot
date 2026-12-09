@@ -53,7 +53,14 @@ export function usableModelRoute(value: unknown): ModelRoute | undefined {
   const provider = typeof raw.provider === "string" ? raw.provider.trim() : "";
   const model = typeof raw.model === "string" ? raw.model.trim() : "";
   if (provider === "" || model === "") return undefined;
-  return Object.freeze({ provider, model });
+  const rawEffort = raw.reasoningEffort;
+  const reasoningEffort =
+    typeof rawEffort === "string" ? rawEffort.trim() : "";
+  return Object.freeze({
+    provider,
+    model,
+    ...(reasoningEffort === "" ? {} : { reasoningEffort }),
+  });
 }
 
 
