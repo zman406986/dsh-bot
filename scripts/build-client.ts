@@ -1,5 +1,5 @@
 /**
- * Client bundle build path .
+ * Client bundle build path (ticket 20).
  *
  * Deliberately decoupled from the host `tsc` build (`npm run build`): dsh
  * loads browser code from a single self-contained script that registers via
@@ -16,7 +16,7 @@
  *
  * Run directly as main: writes the bundle to disk.
  *
- * Freshness check : `node --import tsx scripts/build-client.ts
+ * Freshness check (ticket 114): `node --import tsx scripts/build-client.ts
  * --check` rebuilds in memory (esbuild `write: false`, so `client/index.js`
  * is never touched) and compares the bytes with the served file:
  *   0 = fresh, 1 = stale or missing, 2 = the check could not run (build or

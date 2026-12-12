@@ -4,10 +4,10 @@ import {
   type WorkerStatus,
 } from "./types.js";
 
-
-
-
-
+/**
+ * Lifecycle events the worker FSM accepts.
+ * Host settle and core-driven turn/steer notices share this vocabulary.
+ */
 export type WorkerEvent =
   | { readonly type: "turn-started" }
   | { readonly type: "steer-received" }
@@ -15,18 +15,18 @@ export type WorkerEvent =
   | { readonly type: "aborted" }
   | { readonly type: "settled"; readonly status: TerminalWorkerStatus };
 
-
-
-
-
-
-
-
-
-
-
-
-
+/**
+ * Pure worker lifecycle FSM (no host, no registry).
+ *
+ * Legal transitions (PRD worker FSM, plus abort/settle from any live state):
+ *   spawned  --turn-started-->     running
+ *   running  --steer-received-->   steering
+ *   steering --steer-injected-->   running
+ *   spawned|running|steering --settled--> completed | error | aborted
+ *   spawned|running|steering --aborted--> aborted
+ *
+ * Terminal states accept nothing: no transition leaves a terminal state.
+ */
 export function canTransition(from: WorkerStatus, event: WorkerEvent): boolean {
   if (isTerminalStatus(from)) return false;
   switch (event.type) {
@@ -38,15 +38,15 @@ export function canTransition(from: WorkerStatus, event: WorkerEvent): boolean {
       return from === "steering";
     case "aborted":
     case "settled":
-      
+      // `from` is live (spawned | running | steering).
       return true;
   }
 }
 
-
-
-
-
+/**
+ * Next status if the transition is legal; `null` when it is not
+ * (including every event out of a terminal state).
+ */
 export function applyEvent(
   from: WorkerStatus,
   event: WorkerEvent,

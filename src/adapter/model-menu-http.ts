@@ -1,43 +1,59 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+/**
+ * The same-origin HTTP JSON endpoint the browser menu reads and writes
+ * (ADR-0038). Registered on the host `webServer` service at
+ * `/dsh-bot/model-menu`; the plugin owns the session/policy/catalog answers
+ * and this module owns the wire: method, same-origin fence, body limits, JSON
+ * errors, and the promise that the handler never throws.
+ *
+ * Contract:
+ *   GET  /dsh-bot/model-menu?session=<sessionId>
+ *        200 { ok:true, sessionId, eligible, policy, columns } | 4xx { ok:false, error }
+ *   GET  /dsh-bot/model-menu/catalog
+ *        200 { ok:true, routes } | 4xx { ok:false, error }
+ *        (the plugin settings card's route multi-selects; session-less)
+ *   POST /dsh-bot/model-menu  { sessionId, dispatcher?, worker? }
+ *        200 same state shape | 4xx { ok:false, error }
+ *
+ * The route is a `prefix` handler (not a static resource), because POST needs
+ * the raw request lifecycle. Same-origin is enforced by header comparison
+ * against `Host`, never by a token: a cross-site page can send a request but
+ * cannot make its `Origin` match ours, and browsers mark genuine same-origin
+ * reads with `Sec-Fetch-Site: same-origin`.
+ */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { ModelMenuErrorBody, ModelMenuState } from "../core/model-menu.js";
+import type {
+  ModelMenuCatalogBody,
+  ModelMenuErrorBody,
+  ModelMenuState,
+} from "../core/model-menu.js";
 
 export const MODEL_MENU_ROUTE_PATH = "/dsh-bot/model-menu";
 
-
+/** Hard cap for a menu write body; the shape is tiny. */
 export const MODEL_MENU_MAX_BODY_BYTES = 16 * 1024;
 
 export interface ModelMenuHttpAnswer {
   readonly status: number;
-  readonly body: ModelMenuState | ModelMenuErrorBody;
+  readonly body: ModelMenuState | ModelMenuCatalogBody | ModelMenuErrorBody;
 }
 
-
+/** What the plugin supplies: session-scoped state, a validated write, catalog. */
 export interface ModelMenuHttpHandlers {
   get(sessionId: string): Promise<ModelMenuHttpAnswer>;
   post(body: unknown): Promise<ModelMenuHttpAnswer>;
+  /**
+   * The session-less route listing for the settings card. Read-only and
+   * optional: a host that omits it keeps the pre-step-4 400 for a session-less
+   * GET.
+   */
+  catalog?(): Promise<ModelMenuHttpAnswer>;
 }
 
-export function modelMenuError(status: number, error: string): ModelMenuHttpAnswer {
+export function modelMenuError(
+  status: number,
+  error: string,
+): { status: number; body: ModelMenuErrorBody } {
   return { status, body: { ok: false, error } };
 }
 
@@ -52,12 +68,12 @@ function headerValue(
   return trimmed === "" ? undefined : trimmed;
 }
 
-
-
-
-
-
-
+/**
+ * True for a same-origin (or non-browser) request. A present `Origin` must
+ * equal the request's `Host`; `Sec-Fetch-Site` must not be cross-site. A
+ * request that carries neither header (curl, tests) is accepted — it cannot
+ * be a cross-site browser request, which always carries at least one.
+ */
 export function isSameOriginRequest(
   headers: Readonly<Record<string, string | string[] | undefined>>,
 ): boolean {
@@ -121,10 +137,10 @@ function parseUrl(rawUrl: string | undefined): URL | undefined {
   }
 }
 
-
-
-
-
+/**
+ * The route handler. Never rejects: every failure becomes a JSON answer, and
+ * an unexpected one is a generic 500 with a warning on the process log.
+ */
 export function createModelMenuHandler(
   handlers: ModelMenuHttpHandlers,
 ): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
@@ -137,6 +153,13 @@ export function createModelMenuHandler(
       const method = (req.method ?? "GET").toUpperCase();
       if (method === "GET") {
         const url = parseUrl(req.url);
+        const isCatalog =
+          url !== undefined &&
+          url.pathname.replace(/\/+$/, "").endsWith("/catalog");
+        if (isCatalog && handlers.catalog !== undefined) {
+          send(res, await handlers.catalog());
+          return;
+        }
         const sessionId = url?.searchParams.get("session")?.trim() ?? "";
         if (sessionId === "") {
           send(res, modelMenuError(400, "the 'session' query parameter is required"));
@@ -178,13 +201,13 @@ export function createModelMenuHandler(
       try {
         send(res, modelMenuError(500, "internal error"));
       } catch {
-        
+        // The response was already gone; nothing to report to.
       }
     }
   };
 }
 
-
+/** The slice of the host webServer service this module needs. */
 export interface ModelMenuWebServerLike {
   register(route: {
     kind: "prefix";
@@ -193,11 +216,11 @@ export interface ModelMenuWebServerLike {
   }): unknown;
 }
 
-
-
-
-
-
+/**
+ * Register the route, returning a disposer (a no-op when the service answers
+ * nothing disposable). A missing/odd webServer is a no-op, never an error:
+ * the desktop host may not mount one.
+ */
 export function registerModelMenuRoute(
   webServer: ModelMenuWebServerLike | undefined,
   handlers: ModelMenuHttpHandlers,
@@ -221,7 +244,7 @@ export function registerModelMenuRoute(
     return undefined;
   }
 }
-
+/** The host context slice the optional-service injection needs. */
 export interface ModelMenuHostContextLike {
   get?: (name: string) => unknown;
   inject?: (
@@ -230,12 +253,12 @@ export interface ModelMenuHostContextLike {
   ) => unknown;
 }
 
-
-
-
-
-
-
+/**
+ * Register the menu on the host's `webServer` service, optionally injected.
+ *
+ * Returns a disposer; a host without a webServer (desktop, tests, or a
+ * deployment that never mounted it) simply gets no route. Never throws.
+ */
 export function installModelMenuRoute(
   ctx: ModelMenuHostContextLike,
   handlers: ModelMenuHttpHandlers,
@@ -247,7 +270,7 @@ export function installModelMenuRoute(
     try {
       service = typeof child.get === "function" ? child.get("webServer") : undefined;
     } catch {
-      
+      // A live context proxy throws on a service it never injected.
       return;
     }
     if (service === undefined || service === null) return;
@@ -256,7 +279,7 @@ export function installModelMenuRoute(
       handlers,
     );
     if (registered === undefined) return;
-    
+    // A late service arrival after teardown must not leave a live route.
     if (disposed) {
       registered();
       return;

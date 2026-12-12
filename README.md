@@ -10,7 +10,7 @@ The dispatcher adds `deliver_result`, `message_agent`, `model_choice`, and `spaw
 
 Workers are leaves. They never talk to you. A worker returns a final answer, which arrives in dsh's completion notice, and can send the dispatcher an interim note with `send_message`. When a worker needs access it does not have, it says so in its final answer and stops; there is no ask channel.
 
-Status: version 0.2.2. It is not published to npm. Install it from a checkout.
+Status: version 0.2.3. It is not published to npm. Install it from a checkout.
 
 ## Compatibility
 
@@ -100,17 +100,7 @@ These settings are on the plugin's card on dsh's Plugins page. The plugin reads 
 | `leaderDefaultProvider`, `leaderDefaultModel` | `""` | Default route for newly summoned team leaders. Set both fields to use it. |
 | `allowedRoutes` | `[]` | Restricts delegated work to listed `provider/model` routes. An empty list adds no restriction of its own. |
 
-## Project layout
+## Changelog
 
-| Path | What is in it |
-|---|---|
-| `src/` | Plugin source: the policy core, the dsh adapter, worker prompts, and the browser module. |
-| `scripts/` | The browser bundle build. |
-
-## Licence
-
-MIT. See [LICENSE](LICENSE).
-
-## Problems
-
-There is no CONTRIBUTING file and no SECURITY file yet. To report a problem, open an issue at https://github.com/zman406986/dsh-bot/issues.
+- **0.2.3**: Always-on Choose models dock with per-route reasoning levels and team-leader worker defaults; plugin-owned `interrupt_worker` fallback; removed in-plugin microcompact; wake/result delivery and catalog-drop fixes.
+- **0.2.2**: DSH `>=0.2.3-alpha.3 <0.4.0` compatibility, Agent teamwork conflict warning, live model menu, and durable model-choice settings.

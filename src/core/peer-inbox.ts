@@ -1,11 +1,11 @@
-
-
-
-
-
-
-
-
+/**
+ * Plugin-owned peer inbox (ticket 14 / design-14 §3, §5; C14 sort ticket 70).
+ * Dedupe index + delivered flags + cap. Lanes live on the wake bus;
+ * this module is the accept/delivery authority. The `unknown-target` and
+ * `self-target` refusals are NOT produced here — they are the multitask
+ * `sendPeer` liveness/self fences (ticket 70 §2); the inbox stay pure of
+ * host knowledge (absent knob = current behavior).
+ */
 
 import {
   effectivePeerPriority,
@@ -17,38 +17,47 @@ import {
   type WorkerReplyOrigin,
 } from "./peer-types.js";
 
-
+/** Default undelivered cap per dispatcher session. */
 export const DEFAULT_PEER_INBOX_CAP = 64;
 
 export interface PeerInboxOptions {
-  
+  /** Max undelivered envelopes per session. Default 64. */
   readonly maxPendingPerSession?: number;
 }
 
-
+/** Accept result: ack for the sender + whether a new row was appended. */
 export interface PeerSendResult {
   readonly ack: PeerSendAck;
-  
+  /** True only when this call appended a new undelivered row. */
   readonly appended: boolean;
 }
 
 export interface PeerInbox {
-  
-
-
-
+  /**
+   * Synchronous fire-and-forget accept. Never awaits delivery.
+   * Idempotent on identical re-send; refused on payload mismatch.
+   */
   send(sessionId: string, envelope: PeerEnvelope): PeerSendResult;
-  
+  /** Undelivered envelopes for a session, in accept order. */
   listPending(sessionId: string): readonly PeerEnvelope[];
-  
+  /** Undelivered count for a session (cap applies to this number). */
   pendingCount(sessionId: string): number;
-  
-
-
-
-  markDelivered(sessionId: string, messageId: string): boolean;
-  
-  has(sessionId: string, messageId: string): boolean;
+  /**
+   * Mark one accepted message delivered. False when unknown or already
+   * delivered. Re-queue never calls this.
+   *
+   * Rows are keyed by sender + messageId, so ack must name the sender: two
+   * peers may reuse an id. The sender-less overload is retained only for
+   * callers that genuinely have no sender; it refuses to guess when more than
+   * one row matches instead of flipping the first one it walks past (S3).
+   */
+  markDelivered(
+    sessionId: string,
+    messageId: string,
+    fromAgentId?: string,
+  ): boolean;
+  /** Whether the sender + message id pair is known (delivered or not). */
+  has(sessionId: string, messageId: string, fromAgentId?: string): boolean;
 }
 
 interface PeerRow {
@@ -58,8 +67,8 @@ interface PeerRow {
   delivered: boolean;
 }
 
-function indexKey(envelope: PeerEnvelope): string {
-  
+function indexKey(envelope: Pick<PeerEnvelope, "fromAgentId" | "messageId">): string {
+  // Sender-scoped so two peers may reuse a messageId without collision.
   return `${envelope.fromAgentId}\u0000${envelope.messageId}`;
 }
 
@@ -88,9 +97,9 @@ function validateEnvelope(
   if (typeof envelope.priority !== "boolean") {
     return { ok: false, detail: "priority must be a boolean" };
   }
-  
-  
-  
+  // Runtime guard for untrusted host-edge input; PeerTarget is already typed.
+  // C14 sort (ticket 70 §3): only the 1:1 shape is admitted — the retired
+  // group/broadcast kinds refuse here as invalid-envelope.
   const to = envelope.to as Partial<PeerTarget> | null | undefined;
   if (to == null || typeof to !== "object" || to.kind !== "agent") {
     return { ok: false, detail: `unknown target kind "${String(to?.kind)}"` };
@@ -98,9 +107,9 @@ function validateEnvelope(
   if (!isPresent((to as { agentId?: unknown }).agentId)) {
     return { ok: false, detail: "to.agentId is required" };
   }
-  
-  
-  
+  // Ticket 122: optional structured provenance. Validated here so a
+  // host-edge caller cannot smuggle an unknown discriminant or a status
+  // outside the declared set into the dispatcher's rendered peer wake.
   if (envelope.origin !== undefined) {
     const origin = envelope.origin as Partial<WorkerReplyOrigin> | null;
     if (
@@ -130,7 +139,7 @@ function validateEnvelope(
 }
 
 interface SessionInboxState {
-  
+  /** indexKey → row. Keeps delivered history so late duplicates are refused. */
   readonly rows: Map<string, PeerRow>;
 }
 
@@ -186,7 +195,7 @@ export function createPeerInbox(options?: PeerInboxOptions): PeerInbox {
             appended: false,
           };
         }
-        
+        // Idempotent re-accept: same ack shape, no second row.
         return {
           ack: {
             ok: true,
@@ -243,28 +252,53 @@ export function createPeerInbox(options?: PeerInboxOptions): PeerInbox {
       return countUndelivered(state);
     },
 
-    markDelivered(sessionId: string, messageId: string): boolean {
+    markDelivered(
+      sessionId: string,
+      messageId: string,
+      fromAgentId?: string,
+    ): boolean {
       const state = sessions.get(sessionId);
       if (state === undefined) return false;
+      if (fromAgentId !== undefined) {
+        const row = state.rows.get(indexKey({ fromAgentId, messageId }));
+        if (row === undefined || row.delivered) return false;
+        row.delivered = true;
+        return true;
+      }
+      // Senderless legacy call: only an unambiguous id may be acked. Guessing
+      // between two senders would mark the wrong peer's row delivered while
+      // the real row is re-presented later and keeps counting against the cap.
+      let match: PeerRow | undefined;
       for (const row of state.rows.values()) {
         if (row.envelope.messageId === messageId && !row.delivered) {
-          row.delivered = true;
-          return true;
+          if (match !== undefined) return false;
+          match = row;
         }
       }
-      return false;
+      if (match === undefined) return false;
+      match.delivered = true;
+      return true;
     },
 
-    has(sessionId: string, messageId: string): boolean {
+    has(sessionId: string, messageId: string, fromAgentId?: string): boolean {
       const state = sessions.get(sessionId);
       if (state === undefined) return false;
-      for (const row of state.rows.values()) {
-        if (row.envelope.messageId === messageId) return true;
+      if (fromAgentId !== undefined) {
+        return state.rows.has(indexKey({ fromAgentId, messageId }));
       }
-      return false;
+      let found = false;
+      for (const row of state.rows.values()) {
+        if (row.envelope.messageId !== messageId) continue;
+        // Ambiguous across senders: answer false (the sender is required for
+        // an authoritative answer) rather than report a peer's row as this
+        // sender's.
+        if (found) return false;
+        found = true;
+      }
+      return found;
     },
   };
 }
 
-
+/** Re-export for callers that only need the accept-side helper. */
 export { effectivePeerPriority };

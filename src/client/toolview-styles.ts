@@ -1,34 +1,34 @@
+/**
+ * Per-tool call row styling (ticket 169; regenerated for the readable-status
+ * anatomy).
+ *
+ * The row is three stacked levels, and the layout is structural so a lost
+ * rule cannot collapse it:
+ *
+ * 1. `__primary` — one sentence, its own block;
+ * 2. `__facts` — at most two facts joined by the shared ` · ` separator,
+ *    again their own block;
+ * 3. `__details` — a native `<details>` with a `<dl>`; the only place full
+ *    ids and raw values live.
+ *
+ * `check_workers` rows are a fourth structure inside the same body: one
+ * `<li>` per worker, title first, one status word, facts, optional activity
+ * on its own line, and the short ref last.
+ *
+ * Colours use the host's shared token layer (`--dsw-alias-*`), so the row is
+ * theme-correct with no service bind and no private palette. Only
+ * `label-tertiary` is used (the muted role the roster panel already uses).
+ * Live-tested pins and the theme-token rules live in
+ * `test/client-toolviews.test.ts` and `test/client-theme-tokens.test.ts`.
+ */
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+/** Class prefix — ours, namespaced, no shipped kit classes. */
 export const TOOLVIEW_CLASS = "multitask-dispatcher-toolview";
 
-
-
-
-
+/**
+ * Row styles. Every colour is a host `--dsw-alias-*` token; no raw colour
+ * literal, no token fallback, no animation.
+ */
 export const TOOLVIEW_CSS = `
 .${TOOLVIEW_CLASS}{display:flex;flex-direction:column;gap:3px;min-width:0}
 .${TOOLVIEW_CLASS}__body{display:flex;flex-direction:column;gap:3px;min-width:0}

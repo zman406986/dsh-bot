@@ -1,65 +1,65 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+/**
+ * Pure reconciliation between the durable model-choice state, the profile
+ * settings row, and the live provider/model catalog.
+ *
+ * The module owns one question: after a crash, an external settings-page
+ * edit, or a catalog change, what should the stored mode and the settings row
+ * be now? It keeps no store of its own, imports no dsh package, and reaches
+ * the rest of the system only through the structural accessor and three
+ * injected seams (catalog list, settings read, settings write), so tests never
+ * touch DSH.
+ *
+ * Rules, in one place:
+ *
+ * - `locked` answers `locked` immediately and never reads the settings row:
+ *   the lock always beats the row.
+ * - A missing or empty row while the mode is unlocked relocks via
+ *   `setMode("locked", [], "system")`; an unlocked gate never sits over an
+ *   empty row.
+ * - Otherwise the row routes are fingerprinted with {@link hashRoutes} and
+ *   compared to `accessor.state().settingsHash` (an absent hash therefore
+ *   differs: an unverified row is not treated as ours).
+ * - Matching hash means the row is ours. `all` mode reprojects the readable
+ *   live catalog and records the new hash. `subset` mode keeps every chosen
+ *   route in state while writing only the chosen routes still in the live
+ *   catalog; zero live chosen routes relocks, optionally writing the readable
+ *   live routes as a locked visibility projection. A catalog that cannot be
+ *   read, or a listing with no readable routes, never causes an enabled-empty
+ *   write.
+ * - Differing hash means somebody else changed the row (or a crash left the
+ *   row ahead of the state): the validated row routes are adopted as the new
+ *   explicit subset and NOT overwritten with an all-mode projection. An
+ *   empty or invalid row relocks instead.
+ * - `readSettings` / `listRoutes` rejections make no write and answer
+ *   `error`: the stored mode is left exactly where it was (fail closed).
+ * - The settings write happens BEFORE its matching state write; a rejected
+ *   settings write leaves the accessor untouched. The deliberate exception is
+ *   a relock, which is safety-critical: if the locked visibility projection
+ *   write fails, the relock still happens and the reason reports the failed
+ *   projection. A failed relock itself answers `error`.
+ *
+ * Unreadable providers are reported on the all-mode partial sync, and they are
+ * never proven live for a subset: a chosen route whose provider could not be
+ * read is treated as not-live (the row narrows; it never widens), and the
+ * reason names the providers that could not be read.
+ */
 
 import { createHash } from "node:crypto";
 
-
+/** The three durable modes, exactly as the accessor mirrors them. */
 export type ModelChoiceReconcileMode = "locked" | "all" | "subset";
 
-
+/** One provider/model pair; structurally the core's `ModelRoute`. */
 export interface ModelChoiceReconcileRoute {
   readonly provider: string;
   readonly model: string;
 }
 
-
-
-
-
-
+/**
+ * The accessor state this layer reads. Only `settingsHash` participates in a
+ * decision; `updatedBy`/`updatedAt` are tolerated for structural
+ * compatibility with the durable row.
+ */
 export interface ModelChoiceReconcileState {
   readonly mode: ModelChoiceReconcileMode;
   readonly routes: readonly ModelChoiceReconcileRoute[];
@@ -68,11 +68,11 @@ export interface ModelChoiceReconcileState {
   readonly updatedAt?: string;
 }
 
-
-
-
-
-
+/**
+ * The synchronous mirror plus one write, structurally satisfied by the core
+ * accessor. `setMode` must accept the `"system"` actor used by automatic
+ * reconciliation, and must reject when the durable row was not written.
+ */
 export interface ModelChoiceReconcileAccessor {
   mode(): ModelChoiceReconcileMode;
   routes(): readonly ModelChoiceReconcileRoute[];
@@ -85,7 +85,7 @@ export interface ModelChoiceReconcileAccessor {
   ): unknown | Promise<unknown>;
 }
 
-
+/** The live catalog seam; the adapter owns this read. */
 export type ModelChoiceReconcileCatalogView =
   | {
       readonly kind: "listed";
@@ -94,15 +94,15 @@ export type ModelChoiceReconcileCatalogView =
     }
   | { readonly kind: "unavailable"; readonly reason?: string };
 
-
+/** The settings row as the adapter reads it; a missing row is `undefined`. */
 export interface ModelChoiceReconcileSettingsRow {
   readonly routes: readonly ModelChoiceReconcileRoute[];
 }
 
-
-
-
-
+/**
+ * Rich row state when the adapter can distinguish absence from malformation.
+ * The plain readSettings() seam cannot, so it stays for older wirings.
+ */
 export type ModelChoiceReconcileSettingsInspection =
   | { readonly kind: "absent" }
   | {
@@ -118,28 +118,28 @@ export type ModelChoiceReconcileSettingsInspection =
     }
   | { readonly kind: "unreadable"; readonly detail: string };
 
-
+/** Every seam this module touches; nothing else is read or written. */
 export interface ModelChoiceReconcileDeps {
   readonly accessor: ModelChoiceReconcileAccessor;
-  
+  /** Derive every readable route on the active profile. May reject. */
   listRoutes(): Promise<ModelChoiceReconcileCatalogView>;
-  
+  /** Read the profile settings row; `undefined` means "no row". May reject. */
   readSettings(): Promise<ModelChoiceReconcileSettingsRow | undefined>;
-  
-
-
-
+  /**
+   * Optional richer read. When wired, a malformed existing row is healed to
+   * neutral instead of being left for the stock listener to throw on.
+   */
   inspectSettings?(): Promise<ModelChoiceReconcileSettingsInspection>;
-  
+  /** Replace the profile allowlist. Must reject when nothing was written. */
   writeSettings(routes: readonly ModelChoiceReconcileRoute[]): Promise<void>;
-  
-
-
-
+  /**
+   * Write the inert row (enabled:false, no routes). Required to guarantee a
+   * lock/heal never leaves enabled:true behind; absent means "legacy wiring".
+   */
   writeNeutralSettings?(): Promise<void>;
 }
 
-
+/** The six answers a reconciliation can produce. */
 export type ModelChoiceReconcileDecision =
   | "locked"
   | "unchanged"
@@ -148,25 +148,25 @@ export type ModelChoiceReconcileDecision =
   | "relocked"
   | "error";
 
-
+/** One decision plus an optional human/loggable caveat. */
 export interface ModelChoiceReconcileResult {
   readonly decision: ModelChoiceReconcileDecision;
   readonly reason?: string;
 }
 
-
+/** Automatic reconciliation is always recorded as the system actor. */
 const SYSTEM_ACTOR = "system";
 
-
-
-
-
-
-
+/**
+ * Structural marker carried by the write choke point when a write was refused
+ * because teardown/restore had already begun. It means "nothing was written":
+ * the reconciler must abort its whole transaction rather than commit a durable
+ * mode/hash the settings row does not back.
+ */
 export const MODEL_CHOICE_SETTINGS_NOT_WRITTEN_CODE =
   "model-choice-settings-not-written";
 
-
+/** The error the write choke point throws for a refused (not written) write. */
 export class ModelChoiceSettingsNotWrittenError extends Error {
   readonly code = MODEL_CHOICE_SETTINGS_NOT_WRITTEN_CODE;
 
@@ -176,7 +176,7 @@ export class ModelChoiceSettingsNotWrittenError extends Error {
   }
 }
 
-
+/** Structural check, so the core never imports the adapter/plugin. */
 export function isModelChoiceSettingsNotWritten(error: unknown): boolean {
   return (
     typeof error === "object" &&
@@ -186,7 +186,7 @@ export function isModelChoiceSettingsNotWritten(error: unknown): boolean {
   );
 }
 
-
+/** One shared "aborted, nothing committed" answer for a refused write. */
 function notWrittenAbort(what: string): ModelChoiceReconcileResult {
   return result(
     "error",
@@ -211,12 +211,12 @@ type RouteCheck =
   | { readonly ok: true; readonly routes: readonly ModelChoiceReconcileRoute[] }
   | { readonly ok: false; readonly detail: string };
 
-
-
-
-
-
-
+/**
+ * Validate, trim and deduplicate a route list. Blank providers/models and
+ * non-object entries are invalid: a malformed row must not be guessed at.
+ * Deduplication is by exact provider+model; membership comparison against the
+ * catalog is case-insensitive (see {@link routeKey}).
+ */
 function normalizeRoutes(value: unknown): RouteCheck {
   if (!Array.isArray(value)) {
     return { ok: false, detail: "the route list is not an array" };
@@ -244,16 +244,16 @@ function normalizeRoutes(value: unknown): RouteCheck {
   return { ok: true, routes: [...unique.values()] };
 }
 
-
-
-
-
-
-
-
-
-
-
+/**
+ * Canonical SHA-256 (lowercase hex) over the route set.
+ *
+ * Provider and model are trimmed, pairs are deduplicated, sorted by provider
+ * then model using plain code-point comparison, and serialized as a JSON
+ * array of `[provider, model]` tuples before hashing. Route order and
+ * duplicate entries therefore never change the hash. Case is preserved: a
+ * case-only settings edit is still a row change. Invalid entries throw rather
+ * than hash unvalidated text.
+ */
 export function hashRoutes(routes: readonly ModelChoiceReconcileRoute[]): string {
   const checked = normalizeRoutes(routes);
   if (!checked.ok) {
@@ -270,17 +270,17 @@ export function hashRoutes(routes: readonly ModelChoiceReconcileRoute[]): string
   return createHash("sha256").update(JSON.stringify(pairs)).digest("hex");
 }
 
-
+/** Case-insensitive provider/model identity, matching the choice surfaces. */
 function routeKey(route: ModelChoiceReconcileRoute): string {
   return `${route.provider.trim().toLowerCase()}\u0000${route.model.trim().toLowerCase()}`;
 }
 
-
+/** One `provider/model` label, exactly the shape the status copy prints. */
 function routeLabel(route: ModelChoiceReconcileRoute): string {
   return `${route.provider}/${route.model}`;
 }
 
-
+/** Join labels, capped so a reason stays short on a large catalog. */
 function routeListText(
   routes: readonly ModelChoiceReconcileRoute[],
   max = 8,
@@ -291,7 +291,7 @@ function routeListText(
   return rest > 0 ? `${shown.join(", ")} (+ ${rest} more)` : shown.join(", ");
 }
 
-
+/** Normalize provider names for reasons; blanks and duplicates are dropped. */
 function normalizeProviders(value: unknown): readonly string[] {
   if (!Array.isArray(value)) return [];
   const seen = new Set<string>();
@@ -317,7 +317,7 @@ type CatalogLoadResult =
   | { readonly ok: true; readonly catalog: LoadedCatalog }
   | { readonly ok: false; readonly reason: string };
 
-
+/** Read and validate the live catalog; every failure is a no-write answer. */
 async function loadCatalog(
   deps: ModelChoiceReconcileDeps,
 ): Promise<CatalogLoadResult> {
@@ -360,11 +360,11 @@ async function loadCatalog(
   };
 }
 
-
-
-
-
-
+/**
+ * The chosen routes that are live, in chosen order but with the catalog's
+ * canonical spelling, plus the chosen routes that are not in the readable
+ * listing (dead or belonging to an unreadable provider).
+ */
 function splitChosenRoutes(
   chosen: readonly ModelChoiceReconcileRoute[],
   live: readonly ModelChoiceReconcileRoute[],
@@ -396,11 +396,11 @@ function splitChosenRoutes(
   return { liveSubset, missing };
 }
 
-
-
-
-
-
+/**
+ * Persist a lock. When `neutralize` is set the inert row is written FIRST
+ * (best effort) so ending locked can never leave enabled:true in place; a
+ * failed neutralisation is reported but the lock itself still applies.
+ */
 async function relock(
   deps: ModelChoiceReconcileDeps,
   why: string,
@@ -413,9 +413,9 @@ async function relock(
       await deps.writeNeutralSettings();
       notes.push("wrote the neutral settings row (disabled, no routes)");
     } catch (error) {
-      
-      
-      
+      // A blocked write means "nothing was written": committing "locked" now
+      // would silently rewrite the durable mode (and drop the settings hash)
+      // while the row the mode describes was never touched. Abort instead.
       if (isModelChoiceSettingsNotWritten(error)) {
         return notWrittenAbort("the neutral model-selection settings row");
       }
@@ -446,13 +446,13 @@ async function relock(
   return result("relocked", notes.join("; "));
 }
 
-
-
-
-
-
-
-
+/**
+ * Relock a row-backed mode (malformed subset, no chosen routes, no live
+ * routes). The old visibility projection wrote enabled:true while ending
+ * locked, which let the native listener keep granting routes; this now writes
+ * the neutral row instead, and never stamps enabled:true on a locked end
+ * state.
+ */
 async function relockWithProjection(
   deps: ModelChoiceReconcileDeps,
   why: string,
@@ -460,7 +460,7 @@ async function relockWithProjection(
   return relock(deps, why, true);
 }
 
-
+/** Matching hash in all mode: reproject the readable live catalog. */
 async function reconcileAll(
   deps: ModelChoiceReconcileDeps,
 ): Promise<ModelChoiceReconcileResult> {
@@ -508,7 +508,7 @@ async function reconcileAll(
   );
 }
 
-
+/** Matching hash in subset mode: keep chosen state, project only live routes. */
 async function reconcileSubset(
   deps: ModelChoiceReconcileDeps,
 ): Promise<ModelChoiceReconcileResult> {
@@ -595,11 +595,11 @@ async function reconcileSubset(
   return result("unchanged", notes.length === 0 ? undefined : notes.join("; "));
 }
 
-
-
-
-
-
+/**
+ * Locked mode never adopts the row, but an invalid EXISTING row would make the
+ * stock `agent/created` listener throw. Heal just that case before it runs;
+ * absent rows stay absent and valid (even enabled) rows are untouched.
+ */
 async function reconcileLocked(
   deps: ModelChoiceReconcileDeps,
 ): Promise<ModelChoiceReconcileResult> {
@@ -635,18 +635,18 @@ async function reconcileLocked(
   );
 }
 
-
-
-
-
-
+/**
+ * Reconcile once. Never throws: every seam failure is mapped to an `error`
+ * result (and, where the mode was not successfully rewritten, the stored mode
+ * is left exactly as it was).
+ */
 export async function reconcileModelChoice(
   deps: ModelChoiceReconcileDeps,
 ): Promise<ModelChoiceReconcileResult> {
   const mode = deps.accessor.mode();
-  
-  
-  
+  // Rule 1: the lock beats the row; it is never adopted while locked. But an
+  // EXISTING invalid row is still healed, otherwise the stock agent/created
+  // listener throws on it before any session can start.
   if (mode === "locked") return reconcileLocked(deps);
 
   let checkedRowRoutes: readonly ModelChoiceReconcileRoute[];
@@ -696,7 +696,7 @@ export async function reconcileModelChoice(
       }
     }
   } else {
-    
+    // Legacy wiring without the richer read: keep the old total read.
     let rawRow: unknown;
     try {
       rawRow = await deps.readSettings();
@@ -745,10 +745,10 @@ export async function reconcileModelChoice(
   }
 
   const rowHash = hashRoutes(checkedRowRoutes);
-  
+  // An absent hash is a mismatch on purpose: an unverified row is not ours.
   if (deps.accessor.state().settingsHash !== rowHash) {
-    
-    
+    // The row changed under us (settings page or crash): adopt it as the new
+    // explicit subset. Never overwrite it with an all-mode projection here.
     try {
       await deps.accessor.setMode(
         "subset",

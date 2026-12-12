@@ -1,27 +1,27 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+/**
+ * Per-tool call view components (ticket 24; readable-status anatomy).
+ *
+ * Two exports, one body:
+ * - `createToolviewComponent(toolName, t)` — the keyed `tool.call.toolview`
+ *   entry the host renders in the shipped chat.
+ * - `ToolviewBody` — the same three-level body, re-hosted by the shell's
+ *   conversation pane. One body means the two renderers cannot drift.
+ *
+ * The body is:
+ * 1. one primary sentence (localized template, no field label);
+ * 2. at most two facts joined by the shared ` · ` separator;
+ * 3. a nested `<details><summary>Details</summary><dl>` with full ids,
+ *    stream keys, transcript refs, message ids, raw reason codes and times.
+ *
+ * `check_workers` additionally renders one readable row per worker inside
+ * the same body: title first, one localized status word (raw status stays in
+ * `data-status`), facts, optional activity line, short ref last.
+ *
+ * All copy resolves through the `t` seat; this file contains no user-facing
+ * sentence and no inline English. Rendering is covered by build + typecheck
+ * + the static-markup pins in `test/client-toolviews.test.ts` (S8: no DOM
+ * harness).
+ */
 import { Fragment, type JSX } from "react";
 import type { TranslateFn } from "./overlay.js";
 import {
@@ -39,7 +39,7 @@ import {
 } from "./status-format.js";
 import { TOOLVIEW_CLASS as VIEW_CLASS, TOOLVIEW_CSS } from "./toolview-styles.js";
 
-
+/** Resolve one localized fact through the translate seat. */
 function factText(t: TranslateFn, fact: ToolviewFact): string {
   switch (fact.kind) {
     case "text":
@@ -51,11 +51,11 @@ function factText(t: TranslateFn, fact: ToolviewFact): string {
   }
 }
 
-
-
-
-
-
+/**
+ * Resolve the primary sentence. A cause (refusal) and a generic subject noun
+ * are locale keys, so they are translated here rather than baked into the
+ * parser's values.
+ */
 function primaryText(
   t: TranslateFn,
   view: Extract<ReturnType<typeof describeToolview>, { kind: "detail" }>,
@@ -68,7 +68,7 @@ function primaryText(
   return formatTemplate(t(view.primaryKey), values);
 }
 
-
+/** The nested Details area; omitted entirely when there is nothing to show. */
 function Details(props: {
   t: TranslateFn;
   details: readonly ToolviewDetail[];
@@ -90,7 +90,7 @@ function Details(props: {
   );
 }
 
-
+/** One `check_workers` row, ordered the readable way. */
 function StatusRow(props: {
   t: TranslateFn;
   row: ToolviewStatusRow;
@@ -124,10 +124,10 @@ function StatusRow(props: {
   );
 }
 
-
-
-
-
+/**
+ * The shared tool-call body. Pure and props-driven: same props in, same
+ * element out; no hooks, no store, no actions.
+ */
 export function ToolviewBody(props: {
   t: TranslateFn;
   view: ReturnType<typeof describeToolview>;
@@ -166,10 +166,10 @@ export function ToolviewBody(props: {
   );
 }
 
-
-
-
-
+/**
+ * Create the toolview component for one wire tool name. Pure and
+ * props-driven: same props in, same element out; no hooks, no store.
+ */
 export function createToolviewComponent(
   toolName: string,
   t: TranslateFn,

@@ -1,52 +1,52 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+/**
+ * Roster panel state store + view model (tickets 21 + 27).
+ *
+ * Pure and dependency-light (only the snapshot contract): no React, no DOM,
+ * no Cordis — asserted directly by offline tests. The React panel in
+ * `panel.tsx` subscribes through the tiny store seam so the data path
+ * (settings-watch fallback) and the rendering stay decoupled.
+ *
+ * State machine:
+ * - `channel-missing` — no settings inject/watch available at all;
+ * - `waiting` — channel alive, no roster snapshot observed yet (e.g. the
+ *   host has not activated/published, or the document still lacks the key);
+ * - `invalid` — a payload carried a `roster` key that failed defensive
+ *   parsing (version skew or corruption);
+ * - `snapshot` — the current parsed snapshot; staleness is evaluated at
+ *   view time against the render clock.
+ *
+ * `unavailable` is a VIEW outcome, not a state: channel-missing/invalid/
+ * stale snapshots all render the design-16 §6 "Worker status is unavailable
+ * right now." copy — never a spinner that hangs. `waiting` renders the
+ * design-17 §4.2 loading copy instead: the feed is alive, the first
+ * snapshot just has not landed yet.
+ *
+ * Sections (ticket 28, design-17 §4.2). The ready view is partitioned into
+ * three sections so "what is happening / what needs me / what finished" is
+ * glanceable:
+ * - **Active** — `spawned`/`running`/`steering` with nothing owed;
+ * - **Needs you** — terminal-and-undelivered (landed: the result is ready
+ *   but not yet delivered to the user);
+ * - **Finished** — terminal and delivered, collapsed to a muted count line.
+ *
+ * **Needs you is our addition, and it is the honest pull-only stand-in for
+ * push attention.** The reference routes "a worker wants you" through
+ * push-like roster markers; no push seam exists here and no surface may
+ * promise or simulate one (design-17 §4.8). So the panel cannot interrupt:
+ * when the user *looks*, it must say at a glance which rows are waiting on
+ * them.
+ *
+ * Nothing new is stored for any of this: the partition is a pure view-model
+ * read of existing snapshot fields (`status`, `delivered`);
+ * sections are derived data, never a second source of truth (design-17 §5
+ * conflict 8 — no new core state, no new seams).
+ *
+ * State vocabulary alignment (presentation only; the store's state machine
+ * above is unchanged, design-17 §4.2): `waiting` → `roster.loading`, empty
+ * snapshot → `roster.empty`, fresh snapshot → the three sections, and
+ * `invalid` / stale / `channel-missing` → the single honest
+ * `roster.unavailable` copy.
+ */
 import {
   ROSTER_SETTINGS_KEY,
   ROSTER_STALE_WINDOW_MS,
@@ -62,11 +62,11 @@ import {
   statusWordKey,
 } from "./status-format.js";
 
-
-
-
-
-
+/**
+ * The pure formatter leaf is re-exported here so every existing
+ * `roster-store` import keeps resolving while there is exactly ONE
+ * implementation (`status-format.ts`).
+ */
 export {
   FACT_SEPARATOR,
   displaySubject,
@@ -79,39 +79,39 @@ export {
   statusWordKey,
 } from "./status-format.js";
 
-
+/** How often the mounted panel re-evaluates staleness without a push. */
 export const ROSTER_STALE_RECHECK_MS = 10_000;
 
-
+/** Panel state kept by the store. */
 export type RosterPanelState =
   | { readonly kind: "channel-missing" }
   | { readonly kind: "waiting" }
   | { readonly kind: "invalid" }
   | { readonly kind: "snapshot"; readonly snapshot: RosterSnapshot };
 
-
-
-
-
+/**
+ * Box handed to React's `useSyncExternalStore`: identity changes only when
+ * the state changes or `refresh()` forces a staleness re-render.
+ */
 export interface RosterStoreBox {
   readonly state: RosterPanelState;
   readonly version: number;
 }
 
 export interface RosterStore {
-  
+  /** Stable getter for `useSyncExternalStore`. */
   getBox(): RosterStoreBox;
-  
+  /** Replace the semantic state and notify listeners. */
   set(next: RosterPanelState): void;
-  
-
-
-
-
+  /**
+   * Apply one payload from the settings watch. Object payloads without the
+   * roster key are unrelated settings writes and leave the state untouched;
+   * a present-but-invalid roster key marks the feed `invalid`.
+   */
   applyChannelValue(value: unknown): void;
-  
+  /** Force a re-render tick (staleness re-evaluation) without new data. */
   refresh(): void;
-  
+  /** Subscribe; returns the unsubscribe disposer. */
   subscribe(listener: () => void): () => void;
 }
 
@@ -139,14 +139,14 @@ export function createRosterStore(): RosterStore {
     },
     applyChannelValue(value: unknown) {
       if (typeof value !== "object" || value === null) {
-        
+        // Broken document shape — treat like a corrupt feed.
         emit({ kind: "invalid" });
         return;
       }
       const roster = (value as Record<string, unknown>)[ROSTER_SETTINGS_KEY];
       if (roster === undefined) {
-        
-        
+        // Unrelated settings write (flag flip, timeout change): keep the
+        // current view; staleness governs any later degrade.
         return;
       }
       const snapshot = parseRosterSnapshot(roster);
@@ -168,121 +168,133 @@ export function createRosterStore(): RosterStore {
   };
 }
 
-
+/** The three sections of the ready panel (ticket 28, design-17 §4.2). */
 export type RosterSectionId = "active" | "needs-you" | "finished";
 
-
+/** Section order is fixed: Active, Needs you, Finished. */
 export const ROSTER_SECTION_IDS: readonly RosterSectionId[] = [
   "active",
   "needs-you",
   "finished",
 ];
 
-
+/** Locale key for each section heading; identical key sets in both faces. */
 export const ROSTER_SECTION_KEYS: Readonly<Record<RosterSectionId, string>> = {
   active: "roster.section.active",
   "needs-you": "roster.section.needs-you",
   finished: "roster.section.finished",
 };
 
-
+/** Locale key for the collapsed finished-count line ({count} finished). */
 export const ROSTER_FINISHED_COUNT_KEY = "roster.finished.count";
 
-
-
-
-
+/**
+ * One rendered roster row (tickets 27 + 28). Everything here derives from
+ * the snapshot row; the component only localizes phrases.
+ */
 export interface RosterRowView {
   readonly workerId: string;
-  
-
-
-
-
+  /**
+   * Title or the generic kind-typed fallback (`worker w-3`) when the
+   * snapshot carries an empty title (design-17 §4.2: "real title or generic
+   * kind+id label").
+   */
   readonly title: string;
-  
-
-
-
-
-
+  /**
+   * Native identity shown for cross-reference with the Shared tasks board:
+   * the stock name (the board's `ownerName`), or the Session-id prefix when
+   * the stock service named none. The prefix is the existing roster privacy
+   * convention (the full id is never a visible word); the full
+   * `name ?? workerId` value stays on `data-native-name`. This is a
+   * cross-reference label, not a second board: tasks themselves stay in the
+   * native Shared tasks UI.
+   */
+  readonly identity: string;
+  /** Stock board name, or null when the board would show the Session id. */
+  readonly nativeName: string | null;
+  /**
+   * Kind-typed generic label derived from the snapshot's `kind` field
+   * (design-17 §4.2 / §5 conflict 6). v2 ships exactly one kind, so this is
+   * `"worker"` today; {@link rosterKindLabel} is the trivial extension point
+   * and forwards an unknown kind verbatim rather than hiding the row.
+   */
   readonly kindLabel: string;
-  
+  /** Core FSM vocabulary, verbatim — the `data-status` raw value. */
   readonly statusLabel: string;
-  
-
-
-
+  /**
+   * Locale key for the ONE visible status word (`status.working`, …). The raw
+   * `statusLabel` never renders as prose; it stays in data attributes.
+   */
   readonly statusWordKey: string;
-  
+  /** Short worker reference (`worker 7f3a`) for rows without a title. */
   readonly shortRef: string;
-  
+  /** Dot/ring visual state the six FSM statuses map onto (CSS hook). */
   readonly visual: RosterStatusVisual;
-  
+  /** Ledger linkage metadata — muted, never a task board (design-17 §4.9). */
   readonly todoId: string | null;
-  
-
-
-
-
+  /**
+   * Attention marker: landed outranks finished (design-17 §4.1). `null` =
+   * nothing needs attention. The `blocked` variant went with the worker
+   * access-ask feature (ticket 174 / ADR-0033).
+   */
   readonly marker: { readonly kind: "landed" } | null;
-  
+  /** Terminal row: rendered muted (precedence bottom). */
   readonly finished: boolean;
-  
-
-
-
+  /**
+   * Which section this row belongs to. Derived once here so the partition
+   * rule is asserted in tests rather than re-implemented in the component.
+   */
   readonly section: RosterSectionId;
-  
-
-
-
-
+  /**
+   * The collapsed presentation hides this row: it is terminal and delivered,
+   * so it contributes to the finished count line instead of rendering as a
+   * row. Never true outside the finished section.
+   */
   readonly collapsed: boolean;
-  
+  /** Start time on the client clock, compact local "HH:MM". */
   readonly startText: string;
-  
+  /** Elapsed since start against the render clock, compact ("3m 5s"). */
   readonly elapsedText: string;
   readonly toolCallCount: number;
 }
 
-
+/** One section of the ready panel; always present, possibly with no rows. */
 export interface RosterSectionView {
   readonly id: RosterSectionId;
-  
+  /** Locale key for the heading (`roster.section.*`). */
   readonly titleKey: string;
-  
-
-
-
-
+  /**
+   * Every row in this section, in snapshot order. Collapsed rows are
+   * included (the component hides them behind the count line so the design's
+   * "collapses to a count line that expands" stays presentation-only).
+   */
   readonly rows: readonly RosterRowView[];
-  
-
-
-
-
+  /**
+   * Finished section only: how many terminal-delivered rows
+   * {@link RosterRowView.collapsed} hides behind the muted count line
+   * (`roster.finished.count`). `0` for the other sections.
+   */
   readonly collapsedCount: number;
 }
 
-
-
-
-
-
+/**
+ * Panel view outcome: what the component should render. The `rows` variant
+ * always carries all three sections in {@link ROSTER_SECTION_IDS} order;
+ * the panel skips empty ones, so the shape stays stable for tests.
+ */
 export type RosterPanelView =
   | { readonly kind: "unavailable" }
   | { readonly kind: "loading" }
   | { readonly kind: "empty" }
   | { readonly kind: "rows"; readonly sections: readonly RosterSectionView[] };
 
-
-
-
-
-
-
-
+/**
+ * Locale key for a view's non-row state copy, or `null` when the view
+ * renders sections (design-17 §4.2 vocabulary alignment, presentation only):
+ * `waiting` → loading, empty snapshot → empty, and `invalid` / stale /
+ * `channel-missing` → the single unavailable copy. Exported so the mapping
+ * is asserted offline instead of only in JSX.
+ */
 export function rosterViewCopyKey(view: RosterPanelView): string | null {
   switch (view.kind) {
     case "unavailable":
@@ -296,20 +308,20 @@ export function rosterViewCopyKey(view: RosterPanelView): string | null {
   }
 }
 
-
-
-
-
-
+/**
+ * Status label mapping. The identity function IS the wire contract: the raw
+ * core FSM word is what `data-status` carries and what model-facing text
+ * uses. The VISIBLE word comes from `statusWordKey` (`status.working`, …).
+ */
 export function rosterStatusLabel(status: WorkerStatus): string {
   return status;
 }
 
-
-
-
-
-
+/**
+ * Dot/ring visual states (design-17 §4.1): working = running/steering
+ * (animated ring), starting = spawned, done/failed/stopped = the terminal
+ * trio. A presentation mapping only — the verbatim label still renders.
+ */
 export type RosterStatusVisual =
   | "working"
   | "starting"
@@ -333,29 +345,29 @@ export function rosterStatusVisual(status: WorkerStatus): RosterStatusVisual {
   }
 }
 
-
-
-
-
-
+/**
+ * Compact locale-neutral elapsed text. Kept as a named alias so every
+ * pre-existing import resolves; the implementation is the shared
+ * `status-format.ts` leaf.
+ */
 export const formatRosterElapsed = formatDuration;
 
-
-
-
-
-
-
+/**
+ * Kind-typed generic label from the snapshot's `kind` field (design-17 §4.2 /
+ * §5 conflict 6). v2 admits exactly one producer kind, `"worker"`; the map
+ * is the trivial extension point for a future kind and an unknown kind
+ * forwards verbatim (the row still renders rather than vanishing).
+ */
 export function rosterKindLabel(kind: RosterSnapshotWorker["kind"]): string {
   const labels: Readonly<Record<string, string>> = { worker: "worker" };
   return labels[kind] ?? kind;
 }
 
-
-
-
-
-
+/**
+ * The generic title used when the snapshot carries no title: kind + id
+ * (`worker w-3`), never a blank row and never a second display vocabulary
+ * for the kind (design-17 §4.2).
+ */
 export function rosterGenericTitle(
   kind: RosterSnapshotWorker["kind"],
   workerId: string,
@@ -365,11 +377,11 @@ export function rosterGenericTitle(
   return ref === label || ref.startsWith(`${label} `) ? ref : `${label} ${ref}`;
 }
 
-
-
-
-
-
+/**
+ * Start time on the client clock, compact local `HH:MM` (`09:07`). Locale
+ * neutral on purpose — the panel's other time text (`formatRosterElapsed`)
+ * is too, and no date library is a dependency here.
+ */
 export function formatRosterStartTime(ms: number): string {
   const date = new Date(ms);
   const hours = String(date.getHours()).padStart(2, "0");
@@ -377,17 +389,17 @@ export function formatRosterStartTime(ms: number): string {
   return `${hours}:${minutes}`;
 }
 
-
-
-
-
-
-
-
-
-
-
-
+/**
+ * Section assignment (ticket 28, design-17 §4.2) — a pure read of two
+ * existing snapshot fields:
+ *
+ * 1. **terminal and undelivered** (landed) → Needs you;
+ * 2. else **terminal and delivered** → Finished (collapsed by default);
+ * 3. else (`spawned` / `running` / `steering`) → Active.
+ *
+ * Terminal statuses come from the core FSM (`isTerminalStatus`), not a second
+ * list kept here.
+ */
 export function rosterSectionFor(
   status: WorkerStatus,
   delivered: boolean,
@@ -396,13 +408,13 @@ export function rosterSectionFor(
   return "active";
 }
 
-
-
-
-
-
-
-
+/**
+ * Pure view model for the panel (tickets 27 + 28). Waiting means the channel
+ * is alive but nothing has been mirrored yet — loading copy. Everything else
+ * that is not a fresh snapshot degrades to `unavailable` (channel missing,
+ * corrupt feed, or stale beyond the window). A fresh snapshot partitions
+ * into the three sections described in the module comment.
+ */
 export function describeRosterPanel(
   state: RosterPanelState,
   nowMs: number,
@@ -425,6 +437,10 @@ export function describeRosterPanel(
         worker.title.length > 0
           ? worker.title
           : rosterGenericTitle(worker.kind, worker.workerId),
+      identity:
+        worker.name ??
+        shortRef(worker.workerId, rosterKindLabel(worker.kind)),
+      nativeName: worker.name ?? null,
       kindLabel: rosterKindLabel(worker.kind),
       statusLabel: rosterStatusLabel(worker.status),
       statusWordKey: statusWordKey(worker.status) ?? "status.working",
@@ -434,8 +450,8 @@ export function describeRosterPanel(
       marker: landed ? { kind: "landed" } : null,
       finished,
       section,
-      
-      
+      // Only delivered terminal rows collapse; landed rows must stay visible
+      // (they are the pull-surface proof of the S6 delivery rule).
       collapsed: section === "finished",
       startText: formatRosterStartTime(worker.startedAtMs),
       elapsedText: formatRosterElapsed(nowMs - worker.startedAtMs),

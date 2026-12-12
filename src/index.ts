@@ -33,6 +33,8 @@ export {
   toRegisterableTool,
   wakeUserMessage,
   PEER_WAKE_CUE,
+  EMPTY_WAKE_CUE,
+  COMPOSE_FAILURE_CUE,
   RESUME_WAKE_CUE,
   WAKE_CUE,
 } from "./adapter/index.js";
@@ -227,8 +229,14 @@ export {
   CHECK_WORKERS_TOOL,
   DELIVER_RESULT_TOOL,
   DISPATCHER_TOOL_NAMES,
+  dispatcherToolNamesFor,
+  HOST_STOP_TOOL,
   MODEL_CHOICE_TOOL,
   PEER_WAKE_SECTION_HEADINGS,
+  PLUGIN_STOP_TOOL,
+  PLUGIN_STOP_TOOL_DESCRIPTION,
+  PLUGIN_STOP_TOOL_DESCRIPTION_ZH,
+  pluginStopToolDescription,
   POLICY_LANGUAGES,
   POLICY_SECTION_HEADINGS_ZH,
   resolvePolicyLanguage,
@@ -237,12 +245,15 @@ export {
   STEER_WORKER_TOOL,
   STOP_WORKER_TOOL,
   TOOL_DESCRIPTIONS,
+  withStopVerb,
 } from "./core/policy/prompts.js";
-export type { PolicyLanguage } from "./core/policy/prompts.js";
+export type { PolicyLanguage, StopVerb } from "./core/policy/prompts.js";
 export {
   buildTurnReminderForSession,
   createDispatcherTools,
+  hostOffersTool,
   readExecSignal,
+  resolveStopVerb,
   toToolParametersSchema,
 } from "./core/tools.js";
 export {
@@ -284,4 +295,3 @@ export type {
   DispatcherToolDeps,
   RecentActivityFn,
 } from "./core/tools.js";
-

@@ -1,16 +1,16 @@
-
-
-
-
-
+/**
+ * Single-slot, last-wins steer queue (in-memory).
+ * One parked message per worker id; a new park replaces any undelivered steer.
+ * Steer tickets are deliberately non-durable (ADR-0006).
+ */
 export interface SteerQueue {
-  
+  /** Park `message` for `workerId`, replacing any undelivered steer. */
   park(workerId: string, message: string): void;
-  
+  /** Pop the parked steer, or `undefined` when the slot is empty. Never throws. */
   pop(workerId: string): string | undefined;
-  
+  /** Drop any parked steer for `workerId` (e.g. on stop). */
   clear(workerId: string): void;
-  
+  /** Read the parked steer without removing it. */
   peek(workerId: string): string | undefined;
 }
 
@@ -40,10 +40,10 @@ export function createSteerQueue(): SteerQueue {
   };
 }
 
-
-
-
-
+/**
+ * Wrap a steer in a short parent-correction note so the worker folds it in
+ * and continues rather than restarting. New copy only.
+ */
 export function wrapParentCorrection(message: string): string {
   return [
     "[Parent correction]",

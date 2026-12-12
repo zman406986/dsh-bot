@@ -72,7 +72,6 @@ export {
   MARKER_DOMAIN_NAME,
   MARKER_TABLE_NAME,
   INBOX_TABLE_NAME,
-  COMPACTION_BOUNDARY_TABLE_NAME,
   DISPATCHER_SESSION_TABLE_NAME,
   WORKER_SESSION_TABLE_NAME,
   type DomainLike,
@@ -83,19 +82,6 @@ export {
   type StorageDomainDurability,
   type StorageDomainLike,
 } from "./durable-marker.js";
-export {
-  MICROCOMPACT_EVENT,
-  registerMicrocompact,
-  runMicrocompactPass,
-  type BoundaryStoreLike,
-  type MicrocompactAgentLike,
-  type MicrocompactContextLike,
-  type MicrocompactOptions,
-  type MicrocompactPassOutcome,
-  type MicrocompactSessionLike,
-  type MicrocompactSkipReason,
-  type TokenMeterLike,
-} from "./microcompact.js";
 export {
   atomicWriteFile,
   claimInboxJob,
@@ -112,6 +98,13 @@ export {
   type InboxWatcherHandle,
   type InboxWatcherOptions,
 } from "./inbox-watcher.js";
+export {
+  INBOX_SUPERVISION_INTERVAL_MS,
+  startInboxSupervisor,
+  type InboxSupervisorHandle,
+  type InboxSupervisorOptions,
+  type InboxSupervisorSettings,
+} from "./inbox-supervisor.js";
 export {
   createCordisDshHost,
   describeToolActivity,
@@ -212,6 +205,8 @@ export {
 export {
   PLUGIN_NAME,
   PEER_WAKE_CUE,
+  EMPTY_WAKE_CUE,
+  COMPOSE_FAILURE_CUE,
   RESUME_WAKE_CUE,
   WAKE_CUE,
   wakeUserMessage,

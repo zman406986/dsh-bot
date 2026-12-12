@@ -1,45 +1,49 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+/**
+ * Composer-dock model menu: a 20px button in the stock composer's dock that
+ * opens a role-scoped picker for the CURRENT session: a root dispatcher sees
+ * its team-leader route beside its subagent route, while a spawned team
+ * leader sees only the subagent route it controls.
+ *
+ * ## Where it lives
+ *
+ * The stock conversation client renders the additive list slot
+ * `conversation.composer.dock` inside its composer card wrapper
+ * (`dsh-client-ui-conversation/lib/client.js:22219`), so every entry below the
+ * composer card is session-scoped and the component receives `sessionId` in
+ * its props. Our seat renders ONE button; the stock context meter is rendered
+ * by the wrapper after the slot list, so the button is leftmost without
+ * reordering anything the stock composer already draws.
+ *
+ * ## It is hosted in EVERY session, and it can start one
+ *
+ * The component asks `GET /dsh-bot/model-menu?session=<id>` once for the
+ * session. A chat nothing has been started in answers with `mode:"inactive"`,
+ * `canStart:true` and both columns, so the dock also exists BEFORE `/dsh-bot`:
+ * the routes picked there are what the chat's first summons will use. Only an
+ * unknown session (404), a network failure or a malformed payload hides the
+ * dock. Above the columns sit the chat's current mode and the two start
+ * buttons, which POST the same route and return the fresh state (or the
+ * host's refusal sentence, shown in the notice slot). The host is the
+ * authority on whether a pick is valid (a summoned team leader may set its
+ * worker default only), so this component never second-guesses the payload
+ * beyond shape checks.
+ *
+ * ## Why a native <dialog>
+ *
+ * The docked composer clips its own overflow, so a plain absolutely
+ * positioned menu would be cut off; the contract's guidance is to portal a
+ * fixed overlay to the body. This bundle has no `react-dom` seed word (only
+ * `react` and `react/jsx-runtime` are external in `package.json`), so
+ * `createPortal` is unavailable. A native `<dialog>` opened with
+ * `showModal()` is promoted to the browser's top layer (escaping ancestor
+ * clipping and stacking) without an extra package; the backdrop is kept
+ * transparent so the picker reads as a popover, and clicking it closes.
+ * jsdom implements neither method, so the effect falls back to `show()`
+ * where it exists, then to the `open` attribute for static markup checks;
+ * browsers take the top-layer path. Position is fixed coordinates measured
+ * from the button rect (above the composer, clamped to the viewport) and is
+ * re-measured on resize and on capture-phase scroll.
+ */
 
 import { useEffect, useId, useRef, useState } from "react";
 import type { JSX } from "react";
@@ -55,36 +59,36 @@ import {
   type TranslateFn,
 } from "./overlay.js";
 
-
+/** The stock composer dock's additive list slot (session-scoped). */
 export const COMPOSER_DOCK_SLOT = "conversation.composer.dock";
 
-
+/** Unique entry id (`multitask-dispatcher-` prefix). */
 export const MODEL_MENU_ENTRY_ID = "multitask-dispatcher-model-menu";
 
-
-
-
-
-
-
+/**
+ * Sort position within the dock list. Low on purpose, matching the roster's
+ * `-10` "sort early in an additive list" convention: the button is the
+ * leftmost dock entry when any other plugin adds one, and stock contents are
+ * untouched.
+ */
 export const MODEL_MENU_DOCK_ORDER = -10;
 
-
+/** Host HTTP surface for this session's model-menu state. */
 export const MODEL_MENU_PATH = "/dsh-bot/model-menu";
 
-
-
-
-
-
-
-
+/**
+ * Bounded retry delays for the dock's first eligibility read. A restored
+ * dispatcher session can be on screen before the host has resumed its agent
+ * into the live dispatcher set, so the first GET answers 404 (nothing live). The
+ * retries cover that startup window; an ordinary chat answers on the first
+ * read with `mode:"inactive"`, so the budget costs it nothing.
+ */
 export const MODEL_MENU_STARTUP_RETRY_MS = [300, 900, 1800] as const;
 
-
-
-
-
+/**
+ * One list-slot entry's registration options (the shape the stock schedule
+ * and subagent packages use: `name` + unique `id` + `order` + `locale`).
+ */
 export interface ComposerModelMenuRegistrationOptions {
   readonly name: string;
   readonly id: string;
@@ -92,7 +96,7 @@ export interface ComposerModelMenuRegistrationOptions {
   readonly locale: string;
 }
 
-
+/** Build the composer dock's registration options. */
 export function composerModelMenuRegistration(): ComposerModelMenuRegistrationOptions {
   return {
     name: COMPOSER_DOCK_SLOT,
@@ -102,15 +106,17 @@ export function composerModelMenuRegistration(): ComposerModelMenuRegistrationOp
   };
 }
 
+// ── Host payload (validated defensively; see the contract in the ticket) ──
 
-
-
+/** A route is `{provider, model}` plus an optional stored reasoning level. */
 interface ModelRoute {
   readonly provider: string;
   readonly model: string;
+  /** Stored level id; absent means "let the model resolve its own default". */
   readonly reasoningEffort?: string;
 }
 
+/** One reasoning level the model itself declares. */
 interface ModelReasoningLevel {
   readonly id: string;
   readonly name?: string;
@@ -123,35 +129,65 @@ interface ModelRouteOption extends ModelRoute {
   readonly defaultReasoningEffort?: string;
 }
 
+type ColumnSource = "session" | "settings" | "inherited";
+
 interface ModelColumnSnapshot {
+  /** The route a summon starts on (the inherited single route). */
   readonly default: ModelRoute | null;
-  readonly selected: ModelRoute | null;
+  /**
+   * The EFFECTIVE allowed set: ticked routes; empty means inherited only.
+   * Derived from the plugin settings when this chat has no per-session set.
+   */
+  readonly selected: readonly ModelRoute[];
+  /** Where the set came from (older hosts omit it: derive from `selected`). */
+  readonly source: ColumnSource;
   readonly options: readonly ModelRouteOption[];
 }
 
-
+/** Which summon routes the acting session controls; the host decides. */
 type ModelMenuRole = "dispatcher" | "team-leader";
+
+type ModelMenuTeamState = "on" | "off" | "unavailable" | "unknown";
+type ModelMenuTeamReason = "root-only" | "read-only" | "unreadable";
+
+/**
+ * The Agent teamwork status row (0.3.0). `canToggle` is host-gated: only the
+ * tree root may call the stock `setEnabled`; every other position stays
+ * status-only with a reason.
+ */
+interface ModelMenuTeamSnapshot {
+  readonly state: ModelMenuTeamState;
+  readonly canToggle: boolean;
+  readonly reason?: ModelMenuTeamReason;
+}
 
 interface ModelMenuSnapshot {
   readonly enabled: boolean;
   readonly note: string | null;
   readonly role: ModelMenuRole;
+  /**
+   * The mode this chat is in RIGHT NOW, as the host reports it. It drives the
+   * status row and the two start buttons, and it is the reason the dock is
+   * hosted in every session (not only after `/dsh-bot`).
+   */
   readonly mode: SessionMode;
+  /** True while this chat can still be started in either mode. */
   readonly canStart: boolean;
-  
+  /** Only the columns the host sent, in display order (one or two). */
   readonly columnKinds: readonly ModelColumnKind[];
   readonly columns: Readonly<
     Partial<Record<ModelColumnKind, ModelColumnSnapshot>>
   >;
+  /** Null when the host did not send the row (older host / not probed). */
+  readonly team: ModelMenuTeamSnapshot | null;
 }
 
 type ModelColumnKind = "dispatcher" | "worker";
 
-type MenuNotice = "error" | "saved" | "started" | null;
-
 type SessionMode = "inactive" | "dispatcher" | "team-leader";
-
 type SessionStartMode = Exclude<SessionMode, "inactive">;
+
+type MenuNotice = "error" | "saved" | "started" | null;
 
 interface MenuPosition {
   readonly left: number;
@@ -168,11 +204,22 @@ type MenuLoadOutcome =
 type MenuPickOutcome =
   | { readonly kind: "ready"; readonly snapshot: ModelMenuSnapshot }
   | { readonly kind: "ineligible" }
-  | { readonly kind: "failed" };
+  | {
+      readonly kind: "failed";
+      /**
+       * The host's own sentence when it refused for a stated reason (a start
+       * the activation path declined, a write the policy refused), so the
+       * popover can show why instead of a generic failure.
+       */
+      readonly message?: string;
+    };
 
 interface MenuPickPatch {
-  readonly dispatcher?: ModelRoute | null;
-  readonly worker?: ModelRoute | null;
+  /** The allowed SET for that class; an empty array means inherited only. */
+  readonly dispatcher?: readonly ModelRoute[];
+  readonly worker?: readonly ModelRoute[];
+  readonly teamEnabled?: boolean;
+  /** The start buttons: an activation of this chat, never a menu write. */
   readonly mode?: SessionStartMode;
 }
 
@@ -218,9 +265,8 @@ function parseOptions(value: unknown): readonly ModelRouteOption[] | null {
     if (route === null) continue;
     const record = asRecord(item);
     const label = record === null ? undefined : record["label"];
-    const reasoningEfforts = parseReasoningLevels(
-      record === null ? undefined : record["reasoningEfforts"],
-    );
+    const reasoningEfforts =
+      record === null ? undefined : parseReasoningLevels(record["reasoningEfforts"]);
     const rawDefault =
       record === null ? undefined : record["defaultReasoningEffort"];
     const defaultReasoningEffort =
@@ -229,17 +275,18 @@ function parseOptions(value: unknown): readonly ModelRouteOption[] | null {
       reasoningEfforts.some((level) => level.id === rawDefault)
         ? rawDefault
         : undefined;
-    const option: ModelRouteOption = {
-      provider: route.provider,
-      model: route.model,
-      ...(typeof label === "string" && label.trim() !== ""
-        ? { label: label.trim() }
-        : {}),
-      ...(reasoningEfforts === undefined ? {} : { reasoningEfforts }),
-      ...(defaultReasoningEffort === undefined
-        ? {}
-        : { defaultReasoningEffort }),
-    };
+    const option: ModelRouteOption =
+      {
+        provider: route.provider,
+        model: route.model,
+        ...(typeof label === "string" && label.trim() !== ""
+          ? { label: label.trim() }
+          : {}),
+        ...(reasoningEfforts === undefined ? {} : { reasoningEfforts }),
+        ...(defaultReasoningEffort === undefined
+          ? {}
+          : { defaultReasoningEffort }),
+      };
     const key = routeKey(option);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -248,6 +295,7 @@ function parseOptions(value: unknown): readonly ModelRouteOption[] | null {
   return options;
 }
 
+/** Read only the model's own declared levels; never synthesize one. */
 function parseReasoningLevels(
   value: unknown,
 ): readonly ModelReasoningLevel[] | undefined {
@@ -276,29 +324,91 @@ function parseReasoningLevels(
   return levels.length === 0 ? undefined : levels;
 }
 
+/**
+ * The allowed SET (ADR-0038 multi-select). An array is the wire shape; a lone
+ * route is tolerated as a one-route set, and null/absent is the empty set
+ * ("inherited only"), so an older host's payload still parses.
+ */
+function parseSelectedSet(value: unknown): readonly ModelRoute[] | null {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) {
+    const single = parseRoute(value);
+    return single === null ? null : [single];
+  }
+  const set: ModelRoute[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    const route = parseRoute(item);
+    if (route === null) return null;
+    const key = routeKey(route);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    set.push(route);
+  }
+  return set;
+}
+
 function parseColumn(value: unknown): ModelColumnSnapshot | null {
   const record = asRecord(value);
   if (record === null) return null;
   const fallback = parseOptionalRoute(record["default"]);
-  const selected = parseOptionalRoute(record["selected"]);
+  const selected = parseSelectedSet(record["selected"]);
   const options = parseOptions(record["options"]);
-  if (fallback === undefined || selected === undefined || options === null) {
+  if (fallback === undefined || selected === null || options === null) {
     return null;
   }
-  return { default: fallback, selected, options };
+  const rawSource = record["source"];
+  let source: ColumnSource;
+  if (rawSource === undefined) {
+    // Older host: a set was a per-session choice by definition.
+    source = selected.length > 0 ? "session" : "inherited";
+  } else if (
+    rawSource === "session" ||
+    rawSource === "settings" ||
+    rawSource === "inherited"
+  ) {
+    source = rawSource;
+  } else {
+    return null;
+  }
+  return { default: fallback, selected, source, options };
 }
 
+function parseTeamSnapshot(value: unknown): ModelMenuTeamSnapshot | null {
+  const record = asRecord(value);
+  if (record === null) return null;
+  const state = record["state"];
+  if (state !== "on" && state !== "off" &&
+      state !== "unavailable" && state !== "unknown") {
+    return null;
+  }
+  if (typeof record["canToggle"] !== "boolean") return null;
+  const reason = record["reason"];
+  if (reason !== undefined && reason !== "root-only" &&
+      reason !== "read-only" && reason !== "unreadable") {
+    return null;
+  }
+  return {
+    state,
+    canToggle: record["canToggle"],
+    ...(reason === undefined ? {} : { reason }),
+  };
+}
 
-
-
-
-
-
-
+/**
+ * Validate one `GET`/`POST` payload. Returns `null` for a malformed body
+ * (the caller hides the surface or shows the inline error) and the usable
+ * snapshot otherwise - including for a chat that has not been activated yet,
+ * whose snapshot carries `mode:"inactive"`. `eligible` still reports the
+ * host's own answer (is this an activated dispatcher) but no longer decides
+ * whether the dock is drawn.
+ * `policy` is read only for `enabled`; the other contract fields are for the
+ * host's own display and are deliberately ignored here.
+ */
 export function parseModelMenuPayload(
   payload: unknown,
   sessionId: string,
-): { readonly eligible: boolean; readonly snapshot: ModelMenuSnapshot | null } | null {
+): { readonly eligible: boolean; readonly snapshot: ModelMenuSnapshot } | null {
   const record = asRecord(payload);
   if (record === null || record["ok"] !== true) return null;
   const returnedSession = record["sessionId"];
@@ -311,8 +421,8 @@ export function parseModelMenuPayload(
   if (columns === null) return null;
   const hasDispatcher = columns["dispatcher"] !== undefined;
   const hasWorker = columns["worker"] !== undefined;
-  
-  
+  // A role-scoped host sends at least one column: both for a root dispatcher,
+  // `worker` alone for a spawned team leader. An empty record is malformed.
   if (!hasDispatcher && !hasWorker) return null;
   const dispatcher = hasDispatcher ? parseColumn(columns["dispatcher"]) : null;
   const worker = hasWorker ? parseColumn(columns["worker"]) : null;
@@ -321,6 +431,9 @@ export function parseModelMenuPayload(
   }
   const role = parseRole(record["role"], hasDispatcher);
   if (role === null) return null;
+  // A chat that has not been started yet is a first-class menu host: the
+  // routes picked there are the ones its first summons will use. An older
+  // host has no `mode` field; its `eligible` answer is the closest fact.
   const mode = parseSessionMode(record["mode"], eligible, role);
   if (mode === null) return null;
   const columnKinds: ModelColumnKind[] = [];
@@ -328,6 +441,9 @@ export function parseModelMenuPayload(
   if (worker !== null) columnKinds.push("worker");
   const policy = asRecord(record["policy"]);
   const note = policy === null ? undefined : policy["note"];
+  const team = record["team"] === undefined
+    ? null
+    : parseTeamSnapshot(record["team"]);
   return {
     eligible,
     snapshot: {
@@ -336,16 +452,51 @@ export function parseModelMenuPayload(
         typeof note === "string" && note.trim() !== "" ? note.trim() : null,
       role,
       mode,
-      canStart: mode === "inactive",
+      canStart: record["canStart"] === true,
       columnKinds,
       columns: {
         ...(dispatcher === null ? {} : { dispatcher }),
         ...(worker === null ? {} : { worker }),
       },
+      team,
     },
   };
 }
 
+/**
+ * Whether the menu board has anything to pick. Options are the unlock surface:
+ * a readable catalog can offer routes while the profile is locked, and a stale
+ * host may still report `enabled:false`. The routes, not that legacy flag,
+ * decide whether the controls are usable.
+ */
+export function modelMenuControlsEnabled(
+  snapshot: Pick<ModelMenuSnapshot, "columnKinds" | "columns">,
+): boolean {
+  return snapshot.columnKinds.some(
+    (kind) => (snapshot.columns[kind]?.options.length ?? 0) > 0,
+  );
+}
+
+/**
+ * The host's role field, or - for an older host that predates it - the role
+ * implied by the columns it sent. An unknown role string is malformed.
+ */
+function parseRole(
+  value: unknown,
+  hasDispatcherColumn: boolean,
+): ModelMenuRole | null {
+  if (value === undefined) {
+    return hasDispatcherColumn ? "dispatcher" : "team-leader";
+  }
+  return value === "dispatcher" || value === "team-leader" ? value : null;
+}
+
+/**
+ * The host's mode field. Absent on an older host, where "did the host call this
+ * an eligible dispatcher" is the only fact available - and an eligible session
+ * is either class, so the role decides. A present but unknown mode is
+ * malformed (the wire is closed, like every other enum here).
+ */
 export function parseSessionMode(
   value: unknown,
   eligible: boolean,
@@ -362,30 +513,19 @@ export function parseSessionMode(
     : null;
 }
 
-export function modelMenuControlsEnabled(
-  snapshot: Pick<ModelMenuSnapshot, "columnKinds" | "columns">,
-): boolean {
-  return snapshot.columnKinds.some(
-    (kind) => (snapshot.columns[kind]?.options.length ?? 0) > 0,
-  );
-}
-
-
-
-
-
-function parseRole(
-  value: unknown,
-  hasDispatcherColumn: boolean,
-): ModelMenuRole | null {
-  if (value === undefined) {
-    return hasDispatcherColumn ? "dispatcher" : "team-leader";
-  }
-  return value === "dispatcher" || value === "team-leader" ? value : null;
-}
-
 function routeKey(route: ModelRoute): string {
   return route.provider + "\u0000" + route.model;
+}
+
+/** Natural label: i18n for the known level ids, else the model's own name/id. */
+function reasoningLevelName(
+  level: ModelReasoningLevel,
+  t: TranslateFn,
+): string {
+  if (KNOWN_REASONING_LEVELS.has(level.id)) {
+    return t("model.menu.reasoning." + level.id);
+  }
+  return level.name ?? level.id;
 }
 
 const KNOWN_REASONING_LEVELS = new Set([
@@ -397,18 +537,41 @@ const KNOWN_REASONING_LEVELS = new Set([
   "xhigh",
 ]);
 
-function reasoningLevelName(
-  level: ModelReasoningLevel,
-  t: TranslateFn,
-): string {
-  if (KNOWN_REASONING_LEVELS.has(level.id)) {
-    return t("model.menu.reasoning." + level.id);
-  }
-  return level.name ?? level.id;
+/** Compare route sets including their optional stored levels, in order. */
+function sameRouteSelection(
+  left: readonly ModelRoute[],
+  right: readonly ModelRoute[],
+): boolean {
+  if (left.length !== right.length) return false;
+  return left.every((route, index) => {
+    const other = right[index];
+    return (
+      other !== undefined &&
+      route.provider === other.provider &&
+      route.model === other.model &&
+      (route.reasoningEffort ?? "") === (other.reasoningEffort ?? "")
+    );
+  });
 }
 
 function pendingKey(kind: ModelColumnKind, route: ModelRoute | null): string {
   return kind + ":" + (route === null ? "default" : routeKey(route));
+}
+
+/** The host's own refusal sentence, when it sent one on a failed POST. */
+async function refusalText(
+  response: Response,
+): Promise<{ readonly message?: string }> {
+  try {
+    const record = asRecord(await response.json());
+    const error = record === null ? undefined : record["error"];
+    if (typeof error === "string" && error.trim() !== "") {
+      return { message: error.trim() };
+    }
+  } catch {
+    // A body that is not our JSON carries no sentence to show.
+  }
+  return {};
 }
 
 async function fetchMenuState(
@@ -427,9 +590,10 @@ async function fetchMenuState(
         signal,
       },
     );
-    
-    
-    
+    // 404 is an unknown session and 403 is a session that may not use the
+    // menu; both mean "not eligible". A 5xx/network failure is transient and
+    // must not hide a menu that is already on screen. A live chat that has not
+    // been started is NOT ineligible any more - it answers with full state.
     if (!response.ok) {
       return response.status === 403 || response.status === 404
         ? { kind: "ineligible" }
@@ -438,9 +602,6 @@ async function fetchMenuState(
     const payload: unknown = await response.json();
     const parsed = parseModelMenuPayload(payload, sessionId);
     if (parsed === null) return { kind: "unavailable" };
-    if (parsed.snapshot === null) {
-      return { kind: "ineligible" };
-    }
     return { kind: "ready", snapshot: parsed.snapshot };
   } catch {
     return { kind: "unavailable" };
@@ -464,30 +625,29 @@ async function postMenuChoice(
       body: JSON.stringify({ sessionId, ...patch }),
       signal,
     });
-    
-    
-    
+    // On a WRITE, 403 is overloaded: "session is not a live chat", a teamwork
+    // refusal and the core's write refusal all use it, and each is a stated
+    // refusal of a chat that is still here. Keep the dock and show the host's
+    // sentence - the same treatment 503 already got; only a 404 (the session
+    // is gone) drops the dock. A GET 403 is a different fact - this host will
+    // not describe this session - and stays ineligible (see `fetchMenuState`).
     if (!response.ok) {
-      return response.status === 403 || response.status === 404
-        ? { kind: "ineligible" }
-        : { kind: "failed" };
+      if (response.status === 404) return { kind: "ineligible" };
+      return { kind: "failed", ...(await refusalText(response)) };
     }
     const payload: unknown = await response.json();
     const parsed = parseModelMenuPayload(payload, sessionId);
     if (parsed === null) return { kind: "failed" };
-    if (parsed.snapshot === null) {
-      return { kind: "ineligible" };
-    }
     return { kind: "ready", snapshot: parsed.snapshot };
   } catch {
     return { kind: "failed" };
   }
 }
 
-
-
-
-
+/**
+ * Read the session id out of the slot owner payload. Defensive: a missing or
+ * malformed prop yields `null` and the component renders nothing.
+ */
 function readSessionId(props: unknown): string | null {
   const record = asRecord(props);
   if (record === null) return null;
@@ -503,12 +663,12 @@ type SessionReadyHook = (
   selector: (session: unknown) => boolean,
 ) => boolean;
 
-
-
-
-
-
-
+/**
+ * The slot's standard `useSession` selector. The slot contract always supplies
+ * it; the fallback to "ready" exists for bare harnesses that render the
+ * component directly. The presence of the prop is fixed for a mount, so the
+ * conditional hook call never changes the hook order.
+ */
 function readSessionReadyHook(props: unknown): SessionReadyHook | null {
   const record = asRecord(props);
   if (record === null) return null;
@@ -516,17 +676,17 @@ function readSessionReadyHook(props: unknown): SessionReadyHook | null {
   return typeof hook === "function" ? (hook as SessionReadyHook) : null;
 }
 
-
+/** The client marks a fully opened session log with `openState: "open"`. */
 function sessionIsOpen(session: unknown): boolean {
   const record = asRecord(session);
   return record !== null && record["openState"] === "open";
 }
 
-
-
-
-
-
+/**
+ * Fixed viewport coordinates for the menu: above the button, left-aligned to
+ * it, clamped to the viewport, with the available space above the composer as
+ * the height cap so the top layer never climbs off-screen.
+ */
 function measureMenuPosition(
   button: HTMLButtonElement | null,
   columnCount: number,
@@ -535,7 +695,7 @@ function measureMenuPosition(
   const rect = button.getBoundingClientRect();
   const viewportWidth = window.innerWidth;
   const viewportHeight = window.innerHeight;
-  
+  // One column gets a narrower surface; the two-column board keeps its width.
   const preferredWidth = columnCount > 1 ? MENU_WIDTH : MENU_SINGLE_WIDTH;
   const width = Math.max(240, Math.min(preferredWidth, viewportWidth - 16));
   const maxLeft = Math.max(MENU_GAP, viewportWidth - width - MENU_GAP);
@@ -549,12 +709,25 @@ function measureMenuPosition(
 
 const MODEL_MENU_CLASS = "multitask-dispatcher-model-menu";
 
+const TEAM_STATE_KEY: Readonly<Record<ModelMenuTeamState, string>> = {
+  on: "model.menu.teamwork.on",
+  off: "model.menu.teamwork.off",
+  unavailable: "model.menu.teamwork.unavailable",
+  unknown: "model.menu.teamwork.unknown",
+};
 
+const TEAM_REASON_KEY: Readonly<Record<ModelMenuTeamReason, string>> = {
+  "root-only": "model.menu.teamwork.rootOnly",
+  "read-only": "model.menu.teamwork.readOnly",
+  unreadable: "model.menu.teamwork.unreadable",
+};
 
-
-
-
-
+/**
+ * Style surface for the dock seat and the role-scoped popover. Colours resolve
+ * only through the host's `--dsw-alias-*` token layer (no raw literals), so
+ * both shipped themes work unchanged. The surface is `position:fixed` with
+ * `inset:auto`: the inline coordinates from the button rect do the placing.
+ */
 export const MODEL_MENU_CSS = `
 .${MODEL_MENU_CLASS}{display:inline-flex;align-items:center;flex:none;order:0;height:20px;margin-left:2px;line-height:0}
 .${MODEL_MENU_CLASS}__button{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;margin:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-tertiary,currentColor);cursor:pointer;line-height:0;transition:background-color .12s ease,color .12s ease}
@@ -564,43 +737,56 @@ export const MODEL_MENU_CSS = `
 .${MODEL_MENU_CLASS}__surface{position:fixed;inset:auto;margin:0;padding:10px;box-sizing:border-box;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-3);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:1.35;max-width:none;overflow:auto;overscroll-behavior:contain}
 .${MODEL_MENU_CLASS}__surface::backdrop{background:transparent}
 .${MODEL_MENU_CLASS}__title{padding:0 2px 6px;font-size:11px;font-weight:600;letter-spacing:.02em;color:var(--dsw-alias-label-tertiary)}
-.${MODEL_MENU_CLASS}__mode{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:4px 2px 8px;border-bottom:1px solid var(--dsw-alias-border-l3);margin-bottom:8px}
-.${MODEL_MENU_CLASS}__mode-label{flex:none;font-size:10px;font-weight:600;letter-spacing:.02em;color:var(--dsw-alias-label-tertiary)}
-.${MODEL_MENU_CLASS}__mode-value{flex:none;font-size:12px;font-weight:600;color:var(--dsw-alias-label-primary)}
-.${MODEL_MENU_CLASS}__actions{display:flex;align-items:center;gap:4px;margin-left:auto}
-.${MODEL_MENU_CLASS}__start{padding:3px 7px;border:1px solid var(--dsw-alias-border-l2);border-radius:7px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;cursor:pointer}
-.${MODEL_MENU_CLASS}__start:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
-.${MODEL_MENU_CLASS}__start:disabled{opacity:.5;cursor:default}
-.${MODEL_MENU_CLASS}__start[aria-pressed="true"]{border-color:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-state-business-primary)}
-.${MODEL_MENU_CLASS}__mode-hint{flex-basis:100%;font-size:10px;color:var(--dsw-alias-label-tertiary)}
 .${MODEL_MENU_CLASS}__columns{display:flex;align-items:flex-start;gap:10px}
+.${MODEL_MENU_CLASS}__team{display:flex;align-items:center;gap:8px;margin-top:8px;padding:6px;border:1px solid var(--dsw-alias-border-l3);border-radius:10px;background:var(--dsw-alias-bg-layer-2);font-size:11px}
+.${MODEL_MENU_CLASS}__team-label{font-weight:600;color:var(--dsw-alias-label-secondary)}
+.${MODEL_MENU_CLASS}__team-status{color:var(--dsw-alias-label-primary)}
+.${MODEL_MENU_CLASS}__team-hint{margin-left:auto;text-align:right;font-size:10px;color:var(--dsw-alias-label-tertiary)}
+.${MODEL_MENU_CLASS}__team-switch{margin-left:auto;padding:2px 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:11px;cursor:pointer}
+.${MODEL_MENU_CLASS}__team-switch[aria-checked="true"]{border-color:var(--dsw-alias-state-success-primary);color:var(--dsw-alias-state-success-primary)}
+.${MODEL_MENU_CLASS}__team-switch:disabled{cursor:default;opacity:.55}
+.${MODEL_MENU_CLASS}__team-switch:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:1px}
+.${MODEL_MENU_CLASS}__mode{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:0 2px 6px;border-bottom:1px solid var(--dsw-alias-border-l3);font-size:11px;color:var(--dsw-alias-label-secondary)}
+.${MODEL_MENU_CLASS}__mode-label{color:var(--dsw-alias-label-tertiary)}
+.${MODEL_MENU_CLASS}__mode-value{font-weight:600;color:var(--dsw-alias-label-primary)}
+.${MODEL_MENU_CLASS}__mode-hint{flex:1 1 100%;color:var(--dsw-alias-label-tertiary)}
+.${MODEL_MENU_CLASS}__actions{display:flex;flex-wrap:wrap;gap:6px;margin-left:auto}
+.${MODEL_MENU_CLASS}__start{padding:3px 9px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:11px;cursor:pointer}
+.${MODEL_MENU_CLASS}__start:hover:enabled{background:var(--dsw-alias-interactive-bg-hover)}
+.${MODEL_MENU_CLASS}__start[aria-pressed="true"]{border-color:var(--dsw-alias-state-success-primary);color:var(--dsw-alias-state-success-primary)}
+.${MODEL_MENU_CLASS}__start:disabled{cursor:default;opacity:.55}
+.${MODEL_MENU_CLASS}__start:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:1px}
 .${MODEL_MENU_CLASS}__column{display:flex;flex:1 1 0;flex-direction:column;gap:4px;min-width:0;padding:6px;border:1px solid var(--dsw-alias-border-l3);border-radius:10px;background:var(--dsw-alias-bg-layer-2)}
 .${MODEL_MENU_CLASS}__head{display:flex;align-items:center;gap:6px;padding:2px 4px;font-size:11px;font-weight:600;color:var(--dsw-alias-label-secondary)}
 .${MODEL_MENU_CLASS}__head-icon{display:inline-flex;flex:none;color:var(--dsw-alias-label-tertiary)}
 .${MODEL_MENU_CLASS}__list{display:flex;flex-direction:column;gap:2px;max-height:300px;overflow-y:auto;overscroll-behavior:contain}
 .${MODEL_MENU_CLASS}__option{display:flex;align-items:center;gap:6px;width:100%;min-width:0;padding:5px 6px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;font-size:12px;text-align:left}
-.${MODEL_MENU_CLASS}__option-main{display:flex;align-items:center;gap:6px;flex:1 1 auto;min-width:0;padding:0;border:0;border-radius:0;background:transparent;color:inherit;font:inherit;font-size:12px;text-align:left;cursor:pointer}
+.${MODEL_MENU_CLASS}__option-main{display:flex;align-items:center;gap:6px;flex:1 1 auto;min-width:0;cursor:pointer}
 .${MODEL_MENU_CLASS}__option:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.${MODEL_MENU_CLASS}__option[aria-pressed="true"]{background:var(--dsw-alias-interactive-bg-hover)}
 .${MODEL_MENU_CLASS}__option--current{box-shadow:inset 2px 0 0 var(--dsw-alias-state-business-primary)}
-.${MODEL_MENU_CLASS}__option--ticked{background:var(--dsw-alias-interactive-bg-hover)}
-.${MODEL_MENU_CLASS}__option--disabled{opacity:.55}
-.${MODEL_MENU_CLASS}__option-main:disabled{cursor:default}
-.${MODEL_MENU_CLASS}__option-main:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px}
+.${MODEL_MENU_CLASS}__option:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px}
 .${MODEL_MENU_CLASS}__check{flex:none;width:14px;font-size:11px;line-height:1;color:var(--dsw-alias-state-business-primary)}
-.${MODEL_MENU_CLASS}__texts{display:flex;flex-direction:column;gap:1px;min-width:0}
-.${MODEL_MENU_CLASS}__provider{overflow:hidden;font-size:10px;color:var(--dsw-alias-label-tertiary);text-overflow:ellipsis;white-space:nowrap}
-.${MODEL_MENU_CLASS}__model{overflow:hidden;font-size:12px;color:var(--dsw-alias-label-primary);text-overflow:ellipsis;white-space:nowrap}
-.${MODEL_MENU_CLASS}__pending{margin-left:auto;color:var(--dsw-alias-label-tertiary)}
+.${MODEL_MENU_CLASS}__option--ticked{background:var(--dsw-alias-interactive-bg-hover)}
+.${MODEL_MENU_CLASS}__option--disabled{cursor:default;opacity:.55}
+.${MODEL_MENU_CLASS}__option--disabled .${MODEL_MENU_CLASS}__option-main{cursor:default}
+.${MODEL_MENU_CLASS}__option--stale{border:1px dashed var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2)}
+.${MODEL_MENU_CLASS}__box{flex:none;width:13px;height:13px;margin:0;accent-color:var(--dsw-alias-state-business-primary);cursor:pointer}
+.${MODEL_MENU_CLASS}__box:disabled{cursor:default}
+.${MODEL_MENU_CLASS}__starts{flex:none;margin-left:auto;font-size:10px;color:var(--dsw-alias-state-business-primary)}
 .${MODEL_MENU_CLASS}__level{flex:none;min-width:68px;max-width:108px;padding:1px 3px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:10px;cursor:pointer}
 .${MODEL_MENU_CLASS}__level:hover:enabled{border-color:var(--dsw-alias-state-business-primary)}
 .${MODEL_MENU_CLASS}__level:disabled{cursor:default;opacity:.55}
 .${MODEL_MENU_CLASS}__level:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:1px}
+.${MODEL_MENU_CLASS}__texts{display:flex;flex-direction:column;gap:1px;min-width:0}
+.${MODEL_MENU_CLASS}__provider{overflow:hidden;font-size:10px;color:var(--dsw-alias-label-tertiary);text-overflow:ellipsis;white-space:nowrap}
+.${MODEL_MENU_CLASS}__model{overflow:hidden;font-size:12px;color:var(--dsw-alias-label-primary);text-overflow:ellipsis;white-space:nowrap}
+.${MODEL_MENU_CLASS}__pending{margin-left:auto;color:var(--dsw-alias-label-tertiary)}
 .${MODEL_MENU_CLASS}__empty{margin:4px 6px;font-size:11px;color:var(--dsw-alias-label-tertiary)}
-.${MODEL_MENU_CLASS}__stale{display:flex;align-items:center;gap:6px;padding:5px 6px;border:1px dashed var(--dsw-alias-border-l2);border-radius:8px;color:var(--dsw-alias-label-secondary)}
-.${MODEL_MENU_CLASS}__stale-mark{flex:none;width:14px;font-size:11px;line-height:1;color:var(--dsw-alias-state-warn-primary)}
 .${MODEL_MENU_CLASS}__stale-tag{margin-left:auto;flex:none;font-size:10px;color:var(--dsw-alias-state-warn-primary)}
 .${MODEL_MENU_CLASS}__note{margin:0;padding:2px 4px;font-size:10px;line-height:1.45;color:var(--dsw-alias-label-tertiary)}
-.${MODEL_MENU_CLASS}__foot{display:flex;align-items:center;gap:8px;min-height:14px;padding:6px 4px 2px;font-size:11px}
+.${MODEL_MENU_CLASS}__foot{position:sticky;bottom:0;display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-height:14px;padding:6px 4px 2px;font-size:11px;background:var(--dsw-alias-bg-layer-3)}
+.${MODEL_MENU_CLASS}__foot--notice{border-top:1px solid var(--dsw-alias-border-l3)}
 .${MODEL_MENU_CLASS}__error{color:var(--dsw-alias-state-error-primary)}
 .${MODEL_MENU_CLASS}__saved{color:var(--dsw-alias-state-success-primary)}
 .${MODEL_MENU_CLASS}__hint{color:var(--dsw-alias-label-tertiary)}
@@ -615,7 +801,11 @@ interface ModelColumnProps {
   readonly pending: string | null;
   readonly loading: boolean;
   readonly t: TranslateFn;
-  readonly onPick: (kind: ModelColumnKind, route: ModelRoute | null) => void;
+  /** Replace the class's allowed set (empty = inherited only). */
+  readonly onPick: (kind: ModelColumnKind, route: readonly ModelRoute[]) => void;
+  /** Tick/untick one route in the class's allowed set. */
+  readonly onToggle: (kind: ModelColumnKind, route: ModelRoute) => void;
+  /** Store/clear one route's reasoning level (empty string = model default). */
   readonly onSetReasoning: (
     kind: ModelColumnKind,
     route: ModelRoute,
@@ -627,18 +817,26 @@ function ModelColumn(props: ModelColumnProps): JSX.Element {
   const headingId = useId();
   const { column, kind, pending, t } = props;
   const busy = pending !== null;
-  const selected = column.selected;
-  const effective = selected ?? column.default;
-  const effectiveKey = effective === null ? null : routeKey(effective);
-  const selectedKey = selected === null ? null : routeKey(selected);
-  const defaultActive = selected === null;
-  
-  
-  const staleRoute =
-    selected !== null &&
-    !column.options.some((option) => routeKey(option) === selectedKey)
-      ? selected
-      : null;
+  // ADR-0038 multi-select: `selected` is the ALLOWED SET. Nothing ticked is
+  // "inherited only" - the session has no opinion and the live policy decides.
+  const allowed = column.selected;
+  const allowedKeys = new Set(allowed.map((route) => routeKey(route)));
+  const inheritsOnly = allowed.length === 0;
+  // Step 4: a settings default fills the set when this chat has no explicit
+  // one. The routes stay ticked; the note says where they came from, and the
+  // "Inherited only" row would be misleading (clearing the dock writes an
+  // empty per-session set, which resolves back to these settings defaults).
+  const fromSettings = column.source === "settings";
+  // The ONE route a summon starts on: the first allowed route, else the
+  // inherited default. Shown as "starts here" so ticking several routes still
+  // leaves the human knowing where a summon begins.
+  const startRoute = allowed.length > 0 ? (allowed[0] ?? null) : column.default;
+  const startKey = startRoute === null ? null : routeKey(startRoute);
+  // Lock/catalog changes can leave an allowed route outside the current
+  // options. Keep every one visible as stale instead of silently dropping it.
+  const staleRoutes = allowed.filter(
+    (route) => !column.options.some((option) => routeKey(option) === routeKey(route)),
+  );
   const defaultSubtitle =
     column.default === null
       ? null
@@ -656,59 +854,99 @@ function ModelColumn(props: ModelColumnProps): JSX.Element {
         </span>
         <span>{props.title}</span>
       </div>
-      <div className={`${MODEL_MENU_CLASS}__list`}>
-        <button
-          type="button"
-          className={`${MODEL_MENU_CLASS}__option`}
-          aria-pressed={defaultActive}
-          disabled={!props.enabled || busy}
-          title={t("model.menu.default")}
-          onClick={() => props.onPick(kind, null)}
+      <p className={`${MODEL_MENU_CLASS}__note`}>{t("model.menu.allowedHint")}</p>
+      {fromSettings ? (
+        <p
+          className={`${MODEL_MENU_CLASS}__note ${MODEL_MENU_CLASS}__note--settings`}
+          data-from-settings="true"
         >
-          <span className={`${MODEL_MENU_CLASS}__check`} aria-hidden="true">
-            {defaultActive ? "✓" : ""}
-          </span>
-          <span className={`${MODEL_MENU_CLASS}__texts`}>
-            <span className={`${MODEL_MENU_CLASS}__model`}>
-              {t("model.menu.default")}
-            </span>
-            {defaultSubtitle === null ? null : (
-              <span className={`${MODEL_MENU_CLASS}__provider`}>
-                {defaultSubtitle}
-              </span>
-            )}
-          </span>
-          {pending === pendingKey(kind, null) ? (
-            <span className={`${MODEL_MENU_CLASS}__pending`} aria-hidden="true">
-              …
-            </span>
-          ) : null}
-        </button>
-        {staleRoute === null ? null : (
-          <div
-            className={`${MODEL_MENU_CLASS}__stale`}
-            role="note"
-            title={staleRoute.provider + "/" + staleRoute.model}
+          {t("model.menu.fromSettings")}
+        </p>
+      ) : null}
+      <div className={`${MODEL_MENU_CLASS}__list`}>
+        {fromSettings ? null : (
+          <button
+            type="button"
+            className={`${MODEL_MENU_CLASS}__option`}
+            aria-pressed={inheritsOnly}
+            disabled={!props.enabled || busy}
+            title={t("model.menu.inheritedOnly")}
+            onClick={() => props.onPick(kind, [])}
           >
-            <span
-              className={`${MODEL_MENU_CLASS}__stale-mark`}
-              aria-hidden="true"
-            >
-              !
+            <span className={`${MODEL_MENU_CLASS}__check`} aria-hidden="true">
+              {inheritsOnly ? "✓" : ""}
             </span>
             <span className={`${MODEL_MENU_CLASS}__texts`}>
-              <span className={`${MODEL_MENU_CLASS}__provider`}>
-                {staleRoute.provider}
-              </span>
               <span className={`${MODEL_MENU_CLASS}__model`}>
-                {staleRoute.model}
+                {t("model.menu.inheritedOnly")}
               </span>
+              {defaultSubtitle === null ? null : (
+                <span className={`${MODEL_MENU_CLASS}__provider`}>
+                  {defaultSubtitle}
+                </span>
+              )}
             </span>
-            <span className={`${MODEL_MENU_CLASS}__stale-tag`}>
-              {t("model.menu.stale")}
-            </span>
-          </div>
+            {pending === pendingKey(kind, null) ? (
+              <span className={`${MODEL_MENU_CLASS}__pending`} aria-hidden="true">
+                …
+              </span>
+            ) : null}
+          </button>
         )}
+        {staleRoutes.map((staleRoute) => {
+          const staleKey = routeKey(staleRoute);
+          const staleLabel = staleRoute.provider + "/" + staleRoute.model;
+          // A route the catalog no longer offers stays part of the set until
+          // the human drops it, so it must stay a REAL checkbox: unticking is
+          // the only way to remove a provider that left the profile. Without
+          // this the whole column answers 400 forever (the set is re-sent on
+          // every tick and level change with the dead member still in it).
+          return (
+            <div
+              key={staleKey}
+              className={[
+                `${MODEL_MENU_CLASS}__option`,
+                `${MODEL_MENU_CLASS}__option--ticked`,
+                `${MODEL_MENU_CLASS}__option--stale`,
+                !props.enabled || busy ? `${MODEL_MENU_CLASS}__option--disabled` : "",
+              ]
+                .filter((part) => part !== "")
+                .join(" ")}
+              data-stale="true"
+              title={staleLabel}
+            >
+              <label
+                className={`${MODEL_MENU_CLASS}__option-main`}
+                title={t("model.menu.stale.remove")}
+              >
+                <input
+                  type="checkbox"
+                  className={`${MODEL_MENU_CLASS}__box`}
+                  checked
+                  disabled={!props.enabled || busy}
+                  aria-label={staleLabel + " — " + t("model.menu.stale.remove")}
+                  onChange={() => props.onToggle(kind, staleRoute)}
+                />
+                <span className={`${MODEL_MENU_CLASS}__texts`}>
+                  <span className={`${MODEL_MENU_CLASS}__provider`}>
+                    {staleRoute.provider}
+                  </span>
+                  <span className={`${MODEL_MENU_CLASS}__model`}>
+                    {staleRoute.model}
+                  </span>
+                </span>
+              </label>
+              <span className={`${MODEL_MENU_CLASS}__stale-tag`}>
+                {t("model.menu.stale")}
+              </span>
+              {pending === pendingKey(kind, staleRoute) ? (
+                <span className={`${MODEL_MENU_CLASS}__pending`} aria-hidden="true">
+                  …
+                </span>
+              ) : null}
+            </div>
+          );
+        })}
         {column.options.length === 0 ? (
           <p className={`${MODEL_MENU_CLASS}__empty`} role="note">
             {props.loading ? t("model.menu.loading") : t("model.menu.empty")}
@@ -716,61 +954,55 @@ function ModelColumn(props: ModelColumnProps): JSX.Element {
         ) : (
           column.options.map((option) => {
             const key = routeKey(option);
-            const chosen = selectedKey === key;
-            const current = effectiveKey === key;
-            const storedLevel = chosen ? selected?.reasoningEffort : undefined;
+            const ticked = allowedKeys.has(key);
+            const current = startKey === key;
+            const stored = allowed.find((route) => routeKey(route) === key);
+            const storedLevel = stored?.reasoningEffort;
             const levelValue =
               storedLevel !== undefined &&
               option.reasoningEfforts?.some((level) => level.id === storedLevel)
                 ? storedLevel
                 : "";
-            const defaultLevel = option.reasoningEfforts?.find(
-              (level) => level.id === option.defaultReasoningEffort,
-            );
+            const defaultLevel =
+              option.defaultReasoningEffort === undefined
+                ? null
+                : option.reasoningEfforts?.find(
+                    (level) => level.id === option.defaultReasoningEffort,
+                  ) ?? null;
             const defaultLabel =
-              defaultLevel === undefined
+              defaultLevel === null
                 ? t("model.menu.reasoning.default")
-                : t("model.menu.reasoning.defaultNamed").replace(
-                    "{level}",
-                    reasoningLevelName(defaultLevel, t),
-                  );
+                : t("model.menu.reasoning.defaultNamed", {
+                    level: reasoningLevelName(defaultLevel, t),
+                  });
             return (
               <div
                 key={key}
                 className={[
                   `${MODEL_MENU_CLASS}__option`,
+                  ticked ? `${MODEL_MENU_CLASS}__option--ticked` : "",
                   current ? `${MODEL_MENU_CLASS}__option--current` : "",
-                  chosen ? `${MODEL_MENU_CLASS}__option--ticked` : "",
-                  !props.enabled || busy
-                    ? `${MODEL_MENU_CLASS}__option--disabled`
-                    : "",
+                  !props.enabled || busy ? `${MODEL_MENU_CLASS}__option--disabled` : "",
                 ]
-                  .filter((piece) => piece !== "")
+                  .filter((part) => part !== "")
                   .join(" ")}
                 title={option.provider + "/" + option.model}
               >
-                <button
-                  type="button"
-                  className={`${MODEL_MENU_CLASS}__option-main`}
-                  aria-pressed={chosen}
-                  aria-current={current ? "true" : undefined}
-                  disabled={!props.enabled || busy}
-                  onClick={() =>
-                    props.onPick(kind, {
-                      provider: option.provider,
-                      model: option.model,
-                      ...(chosen && levelValue !== ""
-                        ? { reasoningEffort: levelValue }
-                        : {}),
-                    })
-                  }
-                >
-                  <span
-                    className={`${MODEL_MENU_CLASS}__check`}
-                    aria-hidden="true"
-                  >
-                    {chosen ? "✓" : ""}
-                  </span>
+                <label className={`${MODEL_MENU_CLASS}__option-main`}>
+                  <input
+                    type="checkbox"
+                    className={`${MODEL_MENU_CLASS}__box`}
+                    checked={ticked}
+                    disabled={!props.enabled || busy}
+                    aria-label={option.provider + "/" + (option.label ?? option.model)}
+                    aria-current={current ? "true" : undefined}
+                    onChange={() =>
+                      props.onToggle(kind, {
+                        provider: option.provider,
+                        model: option.model,
+                      })
+                    }
+                  />
                   <span className={`${MODEL_MENU_CLASS}__texts`}>
                     <span className={`${MODEL_MENU_CLASS}__provider`}>
                       {option.provider}
@@ -779,17 +1011,22 @@ function ModelColumn(props: ModelColumnProps): JSX.Element {
                       {option.label ?? option.model}
                     </span>
                   </span>
-                </button>
+                </label>
+                {current ? (
+                  <span className={`${MODEL_MENU_CLASS}__starts`}>
+                    {t("model.menu.startsHere")}
+                  </span>
+                ) : null}
                 {option.reasoningEfforts === undefined ||
                 option.reasoningEfforts.length === 0 ? null : (
                   <select
                     className={`${MODEL_MENU_CLASS}__level`}
                     value={levelValue}
                     disabled={!props.enabled || busy}
-                    aria-label={t("model.menu.reasoning.ariaLabel").replace(
-                      "{model}",
-                      option.provider + "/" + (option.label ?? option.model),
-                    )}
+                    aria-label={t("model.menu.reasoning.ariaLabel", {
+                      model:
+                        option.provider + "/" + (option.label ?? option.model),
+                    })}
                     title={t("model.menu.reasoning.label")}
                     onChange={(event) =>
                       props.onSetReasoning(
@@ -827,24 +1064,89 @@ function ModelColumn(props: ModelColumnProps): JSX.Element {
   );
 }
 
+/**
+ * The Agent teamwork row: one status read, and the stock toggle only when the
+ * host's root gate says it is safe. A status-only row always carries its
+ * honest reason, so a team leader never appears broken.
+ */
+function TeamStatusRow(props: {
+  t: TranslateFn;
+  team: ModelMenuTeamSnapshot;
+  pending: boolean;
+  onToggle: () => void;
+}): JSX.Element {
+  const { t, team } = props;
+  const reasonKey =
+    team.reason === undefined ? null : TEAM_REASON_KEY[team.reason];
+  return (
+    <div
+      className={`${MODEL_MENU_CLASS}__team`}
+      data-team-state={team.state}
+      data-team-can-toggle={team.canToggle ? "true" : "false"}
+    >
+      <span className={`${MODEL_MENU_CLASS}__team-label`}>
+        {t("model.menu.teamwork")}
+      </span>
+      {team.canToggle ? (
+        <button
+          type="button"
+          role="switch"
+          aria-checked={team.state === "on"}
+          aria-label={t("model.menu.teamwork.toggle")}
+          className={`${MODEL_MENU_CLASS}__team-switch`}
+          disabled={props.pending}
+          onClick={props.onToggle}
+        >
+          {t(TEAM_STATE_KEY[team.state])}
+          {props.pending ? (
+            <span className={`${MODEL_MENU_CLASS}__pending`} aria-hidden="true">
+              …
+            </span>
+          ) : null}
+        </button>
+      ) : (
+        <span className={`${MODEL_MENU_CLASS}__team-status`}>
+          {t(TEAM_STATE_KEY[team.state])}
+        </span>
+      )}
+      {team.canToggle || reasonKey === null ? null : (
+        <span className={`${MODEL_MENU_CLASS}__team-hint`}>
+          {t(reasonKey)}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Build the dock component for a bound translate seat. The returned component
+ * is a plain function; the slot registry receives it directly.
+ */
 const MODE_LABEL_KEY: Record<SessionMode, string> = {
   inactive: "model.menu.mode.inactive",
   dispatcher: "model.menu.mode.dispatcher",
   "team-leader": "model.menu.mode.team-leader",
 };
 
-interface SessionModeRowProps {
-  readonly mode: SessionMode;
-  readonly canStart: boolean;
-  readonly enabled: boolean;
-  readonly t: (key: string) => string;
-  readonly onStart: (mode: SessionStartMode) => void;
-}
-
-function SessionModeRow(props: SessionModeRowProps): JSX.Element {
-  const disabled = !props.canStart || !props.enabled;
+/**
+ * The chat's MODE row: where this session stands right now, plus the two
+ * buttons that start one. This is why the dock exists in every session - the
+ * routes a user picks here are the ones a later activation will summon with.
+ *
+ * An active chat keeps both buttons visible but disabled: the class and the
+ * policy of an activation are fixed for its life (ADR-0005/ADR-0034), so the
+ * hint says so instead of offering a start that would be refused.
+ */
+function SessionModeRow(props: {
+  t: TranslateFn;
+  mode: SessionMode;
+  canStart: boolean;
+  pending: boolean;
+  onStart: (mode: SessionStartMode) => void;
+}): JSX.Element {
+  const disabled = !props.canStart || props.pending;
   return (
-    <div className={`${MODEL_MENU_CLASS}__mode`}>
+    <div className={`${MODEL_MENU_CLASS}__mode`} data-mode={props.mode}>
       <span className={`${MODEL_MENU_CLASS}__mode-label`}>
         {props.t("model.menu.mode")}
       </span>
@@ -886,14 +1188,17 @@ export function createComposerModelMenu(
   return function ComposerModelMenu(props?: unknown): JSX.Element | null {
     const sessionId = readSessionId(props);
     const useSession = readSessionReadyHook(props);
-    
-    
+    // The dock mounts before a restored session's log has finished opening;
+    // that transition is the authoritative "host is ready" signal here.
     const sessionReady = useSession === null ? true : useSession(sessionIsOpen);
     const [snapshot, setSnapshot] = useState<ModelMenuSnapshot | null>(null);
     const [open, setOpen] = useState(false);
     const [position, setPosition] = useState<MenuPosition | null>(null);
     const [pending, setPending] = useState<string | null>(null);
     const [notice, setNotice] = useState<MenuNotice>(null);
+    // The host's own sentence for a refusal (a start the activation path
+    // declined). Null falls back to the generic error copy.
+    const [noticeText, setNoticeText] = useState<string | null>(null);
     const [refreshing, setRefreshing] = useState(false);
     const [loadGeneration, setLoadGeneration] = useState(0);
     const seatRef = useRef<HTMLSpanElement | null>(null);
@@ -902,11 +1207,19 @@ export function createComposerModelMenu(
     const refreshRef = useRef<AbortController | null>(null);
     const postRef = useRef<AbortController | null>(null);
     const loadedSessionRef = useRef<string | null>(null);
+    /**
+     * The session prop as of the LATEST render, for async continuations. It is
+     * assigned during render on purpose: a passive-effect copy would still
+     * hold the old id while an in-flight response's microtask runs against a
+     * just-committed session switch.
+     */
+    const liveSessionRef = useRef<string | null>(sessionId);
+    liveSessionRef.current = sessionId;
     const readySeenRef = useRef(sessionReady);
 
-    
-    
-    
+    // Revalidate once the session reaches `open`. Without this, the first GET
+    // can land while a restored dispatcher's agent is still being resumed and
+    // the component would stay hidden until the user switches sessions.
     useEffect(() => {
       if (readySeenRef.current === sessionReady) return undefined;
       readySeenRef.current = sessionReady;
@@ -925,27 +1238,37 @@ export function createComposerModelMenu(
       let active = true;
       let attempt = 0;
       let timer: ReturnType<typeof setTimeout> | null = null;
-      
-      
+      // A readiness revalidation must not blank a menu that is already on
+      // screen; only an actual session switch resets the dock.
       if (loadedSessionRef.current !== sessionId) {
         loadedSessionRef.current = sessionId;
+        // A write in flight belongs to the chat it was sent for. Aborting on
+        // the switch (not only on unmount) keeps a late 200 from installing
+        // the previous chat's state; the live-session checks in every
+        // continuation cover a response that slipped past the abort anyway.
+        postRef.current?.abort();
+        postRef.current = null;
+        setPending(null);
         setSnapshot(null);
         setOpen(false);
         setNotice(null);
+        setNoticeText(null);
       }
       const load = (): void => {
         void fetchMenuState(sessionId, controller.signal).then((outcome) => {
-          if (!active) return;
+          // A late read belongs to the chat it was requested for: compare the
+          // response's session with the CURRENT prop, not only with `active`.
+          if (!active || liveSessionRef.current !== sessionId) return;
           if (outcome.kind === "ready") {
             setSnapshot(outcome.snapshot);
             return;
           }
-          
-          
-          
-          
-          
-          
+          // A restored dispatcher can be selected before the host's live
+          // dispatcher set contains it. Retry the startup miss a bounded
+          // number of times (the readiness effect restarts the budget with an
+          // immediate read), and settle back to hidden for a genuine
+          // ordinary/worker chat. A transient transport failure keeps any
+          // menu already on screen.
           if (attempt < MODEL_MENU_STARTUP_RETRY_MS.length) {
             const delay = MODEL_MENU_STARTUP_RETRY_MS[attempt];
             attempt += 1;
@@ -978,7 +1301,7 @@ export function createComposerModelMenu(
       setRefreshing(true);
       void fetchMenuState(sessionId, controller.signal)
         .then((outcome) => {
-          if (!active) return;
+          if (!active || liveSessionRef.current !== sessionId) return;
           if (outcome.kind === "ready") {
             setSnapshot(outcome.snapshot);
           } else if (outcome.kind === "ineligible") {
@@ -1018,13 +1341,13 @@ export function createComposerModelMenu(
             dialog.setAttribute("open", "");
           }
         } else {
-          
-          
+          // jsdom has neither method: the open attribute is enough for
+          // static markup checks.
           dialog.setAttribute("open", "");
         }
       }
-      
-      
+      // showModal() focuses the first focusable descendant itself; keep the
+      // fallback path keyboard-reachable too.
       const first = dialog.querySelector<HTMLElement>(
         "button:not(:disabled), [tabindex]:not([tabindex='-1'])",
       );
@@ -1033,16 +1356,16 @@ export function createComposerModelMenu(
       } else if (!modal) {
         dialog.focus();
       }
-      
-      
+      // Escape is handled by the document keydown listener for both modes;
+      // cancel also keeps a native close from desynchronising React state.
       const onCancel = (event: Event): void => {
         event.preventDefault();
         setOpen(false);
         buttonRef.current?.focus();
       };
-      
-      
-      
+      // A modal dialog reports a backdrop press as a click on the dialog
+      // itself. Close only when the pointer is outside the surface rect, so
+      // pressing the surface padding does not dismiss it.
       const onClick = (event: MouseEvent): void => {
         if (event.target !== dialog || event.detail === 0) return;
         const rect = dialog.getBoundingClientRect();
@@ -1063,7 +1386,7 @@ export function createComposerModelMenu(
             dialog.close();
             return;
           } catch {
-            
+            // fall through to the attribute fallback
           }
         }
         dialog.removeAttribute("open");
@@ -1130,10 +1453,10 @@ export function createComposerModelMenu(
     const buttonLabel = t("model.menu.button");
     const menuTitle = t("model.menu.title");
     const busy = pending !== null;
-    
-    
-    
-    
+    // The routes are the unlock surface. The host's `enabled` flag is only a
+    // legacy hint: a readable catalog can offer routes under a locked profile,
+    // and a stale host may still say false. Enable exactly when there is a
+    // route to pick; only a genuinely empty board shows the disabled hint.
     const controlsEnabled = modelMenuControlsEnabled(snapshot);
 
     const toggle = (): void => {
@@ -1151,44 +1474,85 @@ export function createComposerModelMenu(
       setOpen(true);
     };
 
-    const pick = (kind: ModelColumnKind, route: ModelRoute | null): void => {
+    const pick = (
+      kind: ModelColumnKind,
+      routes: readonly ModelRoute[],
+      clickedRoute: ModelRoute | null = null,
+    ): void => {
       if (pending !== null || !controlsEnabled) return;
-      
-      
+      // Send under the live session prop, read at send time: the click handler
+      // can belong to a render the switch has already superseded.
+      const target = liveSessionRef.current;
+      if (target === null) return;
+      // A pick must win over the open-time refresh: otherwise a slow GET
+      // answered before the POST could put the old selection back.
       refreshRef.current?.abort();
       const controller = new AbortController();
       postRef.current?.abort();
       postRef.current = controller;
-      setPending(pendingKey(kind, route));
+      // The pending mark rides the CLICKED row, not the selection's first
+      // route: ticking APPENDS, so routes[0] is usually a different row (and
+      // unticking the only route would put the mark on "Inherited only").
+      setPending(pendingKey(kind, clickedRoute));
       setNotice(null);
+      setNoticeText(null);
       const patch: MenuPickPatch =
-        kind === "dispatcher" ? { dispatcher: route } : { worker: route };
-      void postMenuChoice(sessionId, patch, controller.signal)
+        kind === "dispatcher" ? { dispatcher: routes } : { worker: routes };
+      void postMenuChoice(target, patch, controller.signal)
         .then((outcome) => {
           if (controller.signal.aborted) return;
+          // The session moved on while this write was in flight: the answer
+          // belongs to another chat and must not touch this one's board.
+          if (liveSessionRef.current !== target) return;
           if (outcome.kind === "ready") {
             setSnapshot(outcome.snapshot);
             setNotice("saved");
+            setNoticeText(null);
             return;
           }
           if (outcome.kind === "ineligible") {
             setSnapshot(null);
             setOpen(false);
             setNotice(null);
+            setNoticeText(null);
             return;
           }
+          // The host stated why it refused (a 400/403/503 body): show ITS
+          // sentence, and keep the generic copy only for an empty one.
           setNotice("error");
+          setNoticeText(outcome.message ?? null);
         })
         .catch(() => {
           if (!controller.signal.aborted) setNotice("error");
         })
         .finally(() => {
           if (!controller.signal.aborted) setPending(null);
-        });
+      });
     };
 
-    
-    
+    /**
+     * Tick or untick ONE route (ADR-0038 multi-select). Ticking APPENDS, so the
+     * first ticked route keeps its place as the route a summon starts on;
+     * unticking removes it, and unticking the last one leaves the empty set,
+     * which means "inherited only".
+     */
+    const toggleRoute = (kind: ModelColumnKind, route: ModelRoute): void => {
+      if (pending !== null || !controlsEnabled) return;
+      const column = snapshot.columns[kind];
+      if (column === undefined) return;
+      const key = routeKey(route);
+      const next = column.selected.some((kept) => routeKey(kept) === key)
+        ? column.selected.filter((kept) => routeKey(kept) !== key)
+        : [...column.selected, route];
+      pick(kind, next, route);
+    };
+
+    /**
+     * Store (or clear) one route's reasoning level. A level can only ride a
+     * route that is part of this chat's allowed set, so choosing one on an
+     * unticked row ticks it; clearing a level keeps the route and leaves the
+     * stored shape without `reasoningEffort`, meaning "model default".
+     */
     const setRouteReasoning = (
       kind: ModelColumnKind,
       route: ModelRoute,
@@ -1197,47 +1561,72 @@ export function createComposerModelMenu(
       if (pending !== null || !controlsEnabled) return;
       const column = snapshot.columns[kind];
       if (column === undefined) return;
+      const key = routeKey(route);
+      const index = column.selected.findIndex(
+        (kept) => routeKey(kept) === key,
+      );
       const trimmed = level.trim();
       if (trimmed === "") {
-        if (
-          column.selected === null ||
-          routeKey(column.selected) !== routeKey(route)
-        ) {
-          return;
-        }
-        pick(kind, { provider: route.provider, model: route.model });
-        return;
+        if (index < 0) return;
       }
-      pick(kind, {
-        provider: route.provider,
-        model: route.model,
-        reasoningEffort: trimmed,
-      });
+      const next = column.selected.map((kept, position) =>
+        position === index
+          ? trimmed === ""
+            ? { provider: kept.provider, model: kept.model }
+            : {
+                provider: kept.provider,
+                model: kept.model,
+                reasoningEffort: trimmed,
+              }
+          : kept,
+      );
+      if (index < 0) {
+        next.push({
+          provider: route.provider,
+          model: route.model,
+          reasoningEffort: trimmed,
+        });
+      }
+      if (sameRouteSelection(column.selected, next)) return;
+      pick(kind, next, route);
     };
 
-    const start = (mode: SessionStartMode): void => {
-      if (pending !== null || !snapshot.canStart) return;
+    const toggleTeamwork = (): void => {
+      const team = snapshot.team;
+      if (team === null || !team.canToggle || pending !== null) return;
+      const target = liveSessionRef.current;
+      if (target === null) return;
       refreshRef.current?.abort();
       const controller = new AbortController();
       postRef.current?.abort();
       postRef.current = controller;
-      setPending(pendingKey("dispatcher", null));
+      setPending("team");
       setNotice(null);
-      void postMenuChoice(sessionId, { mode }, controller.signal)
+      setNoticeText(null);
+      void postMenuChoice(
+        target,
+        { teamEnabled: team.state !== "on" },
+        controller.signal,
+      )
         .then((outcome) => {
           if (controller.signal.aborted) return;
+          if (liveSessionRef.current !== target) return;
           if (outcome.kind === "ready") {
             setSnapshot(outcome.snapshot);
-            setNotice("started");
+            setNotice("saved");
+            setNoticeText(null);
             return;
           }
           if (outcome.kind === "ineligible") {
             setSnapshot(null);
             setOpen(false);
             setNotice(null);
+            setNoticeText(null);
             return;
           }
+          // The host's own sentence, e.g. the root-only teamwork refusal.
           setNotice("error");
+          setNoticeText(outcome.message ?? null);
         })
         .catch(() => {
           if (!controller.signal.aborted) setNotice("error");
@@ -1247,6 +1636,51 @@ export function createComposerModelMenu(
         });
     };
 
+    // Start one mode for this chat: the same thing the user would otherwise
+    // type. The host runs the activation (and, for `/dsh-bot`, the command
+    // itself through its own command runtime), then answers with the new
+    // state, so the status row and the disabled buttons follow immediately.
+    const startMode = (mode: SessionStartMode): void => {
+      if (pending !== null || !snapshot.canStart) return;
+      const target = liveSessionRef.current;
+      if (target === null) return;
+      refreshRef.current?.abort();
+      const controller = new AbortController();
+      postRef.current?.abort();
+      postRef.current = controller;
+      setPending("mode");
+      setNotice(null);
+      setNoticeText(null);
+      void postMenuChoice(target, { mode }, controller.signal)
+        .then((outcome) => {
+          if (controller.signal.aborted) return;
+          if (liveSessionRef.current !== target) return;
+          if (outcome.kind === "ready") {
+            setSnapshot(outcome.snapshot);
+            setNotice("started");
+            setNoticeText(null);
+            return;
+          }
+          if (outcome.kind === "ineligible") {
+            setSnapshot(null);
+            setOpen(false);
+            setNotice(null);
+            setNoticeText(null);
+            return;
+          }
+          setNotice("error");
+          setNoticeText(outcome.message ?? null);
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setNotice("error");
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setPending(null);
+        });
+    };
+
+    // The board is built from the columns the host actually sent: one column
+    // for a team leader, two for a root dispatcher. No blank filler column.
     const columnViews = snapshot.columnKinds.flatMap((kind) => {
       const column = snapshot.columns[kind];
       if (column === undefined) return [];
@@ -1303,11 +1737,11 @@ export function createComposerModelMenu(
           >
             <div className={`${MODEL_MENU_CLASS}__title`}>{menuTitle}</div>
             <SessionModeRow
+              t={t}
               mode={snapshot.mode}
               canStart={snapshot.canStart}
-              enabled={pending === null}
-              t={t}
-              onStart={start}
+              pending={busy}
+              onStart={startMode}
             />
             <div
               className={`${MODEL_MENU_CLASS}__columns`}
@@ -1325,21 +1759,33 @@ export function createComposerModelMenu(
                   loading={refreshing}
                   t={t}
                   onPick={pick}
+                  onToggle={toggleRoute}
                   onSetReasoning={setRouteReasoning}
                 />
               ))}
             </div>
+            {snapshot.team === null ? null : (
+              <TeamStatusRow
+                t={t}
+                team={snapshot.team}
+                pending={pending === "team"}
+                onToggle={toggleTeamwork}
+              />
+            )}
             {snapshot.note === null ? null : (
               <p className={`${MODEL_MENU_CLASS}__note`}>{snapshot.note}</p>
             )}
             <div
-              className={`${MODEL_MENU_CLASS}__foot`}
+              className={
+                `${MODEL_MENU_CLASS}__foot` +
+                (notice === null ? "" : ` ${MODEL_MENU_CLASS}__foot--notice`)
+              }
               role="status"
               aria-live="polite"
             >
               {notice === "error" ? (
                 <span className={`${MODEL_MENU_CLASS}__error`}>
-                  {t("model.menu.error")}
+                  {noticeText ?? t("model.menu.error")}
                 </span>
               ) : null}
               {notice === "saved" ? (
@@ -1349,7 +1795,7 @@ export function createComposerModelMenu(
               ) : null}
               {notice === "started" ? (
                 <span className={`${MODEL_MENU_CLASS}__saved`}>
-                  {t("model.menu.started")}
+                  {t("model.menu.mode.started")}
                 </span>
               ) : null}
               {controlsEnabled ? null : (
