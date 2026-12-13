@@ -13,3 +13,7 @@ credentials.json
 credentials*.yml
 *.pem
 *.key
+
+# Worktrees and scratchpad
+worktrees/
+scratchpad/
