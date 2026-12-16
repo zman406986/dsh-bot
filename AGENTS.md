@@ -55,6 +55,8 @@ Do not rebuild dsh inference/transcript/tool runtime, remote sandbox, or peer me
 2. Owner works from 2 devices, and the two home directories differ (`TZhen…` and `TZ…`). Never hardcode a home path.
 3. Never invent jargon, codenames, or project shorthand. Talk to the human in plain, very concise language, as if he has ADHD: short sentences, concrete words, no metaphors, no private vocabulary. A term that needs explaining to a newcomer is not allowed in a sentence to the owner.
 4. Run the smallest test set that can fail. Do not run end-to-end tests when unit tests cover the change. Group tests into one run instead of starting one run per change.
+5. Keep code comments minimal: descriptive only, and only where something is hard to tell from the code. Comments carry no instructions; instructions go in docs.
+6. Keep tests minimal. A good test defines behavior, not a restrictive gate. Delete a test that only mirrors the working code or locks in an incidental value that may change in a future version.
 
 ## Worktrees and temporary files
 - New git worktrees go in `worktrees/` inside this repo — for example `git worktree add worktrees/<name> -b <branch>`. Nowhere else.
