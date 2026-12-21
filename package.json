@@ -57,7 +57,8 @@
     "check:client": "node --import tsx scripts/build-client.ts --check",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.client.json --noEmit",
     "prepare": "npm run build",
-    "prepack": "npm run build:client"
+    "prepack": "npm run build:client",
+    "check:comments": "python tools/check_comment_budget.py"
   },
   "license": "MIT",
   "repository": {
